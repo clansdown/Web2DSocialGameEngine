@@ -73,6 +73,9 @@ Regular/replay mini-game events continue to use
   system and is never used for these rewards.
 - Ongoing mode already credits its silver pool via `apply_ongoing_reward`; do
   not credit it a second time as a campaign reward.
+- Weeding ongoing boards are generated per tile count. Its base reward is
+  `max(1, tile_count / tiles_per_reward_pence)` plus the configured difficulty
+  coefficient; the selected generated `board_option` supplies the tile count.
 
 ## Client display
 

@@ -2,6 +2,7 @@
 #include <nlohmann/json.hpp>
 #include "db/postgres_sqlite_compat.hpp"
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,25 @@ std::vector<milestone_condition> parse_milestone_conditions(const nlohmann::json
 
 // The character's current value for a namespaced counter (0 when absent).
 int get_counter(sqlite::database& db, int character_id, const std::string& counter_key);
+
+// Increments a namespaced counter using the same upsert shape as mission
+// counters. `delta` may be negative, but the normal use is +1.
+void increment_counter(sqlite::database& db, int character_id,
+                       const std::string& counter_key, int delta, int64_t now);
+
+// Initial-campaign switching configuration from progression.json.
+inline constexpr const char* k_campaign_switch_counter = "campaign.switch_count";
+
+struct intro_campaign_switch_settings {
+    std::string mode = "switch";  // "switch" or "abandon"
+    bool repeatable = true;
+};
+
+intro_campaign_switch_settings parse_intro_campaign_switch(
+    const nlohmann::json& progression_config);
+
+// The mini-game that owns the intro campaign for an archetype.
+std::optional<std::string> mini_game_for_archetype(const std::string& archetype);
 
 // Grants every condition already satisfied by the character's counters
 // (idempotent per character+milestone).

@@ -640,6 +640,14 @@ export interface BaronySummary {
   member_count: number;
 }
 
+export interface CampaignSwitchState {
+  can_switch: boolean;
+  mode: 'switch' | 'abandon';
+  repeatable: boolean;
+  switch_count: number;
+  target_archetype: string | null;
+}
+
 export interface PlayerGameState {
   character_id: number;
   game_phase: GamePhase;
@@ -651,6 +659,7 @@ export interface PlayerGameState {
   last_updated: number;
   progress: MiniGameProgress[];
   available_activities: string[];
+  campaign_switch?: CampaignSwitchState;
   has_letters?: boolean;
   unread_letter?: UnreadLetter | null;
   barony_join_cooldown_until?: number;
@@ -746,12 +755,20 @@ export interface MiniGameConfig {
  * tables. The server is authoritative for rewards; the client only renders
  * these options and queries estimateOngoingRewards for expected payouts.
  */
+export interface BoardOption {
+  grid_cols: number;
+  grid_rows: number;
+  tile_count: number;
+  reward_pence: number;
+}
+
 export interface OngoingGameConfig {
   game: string;
   difficulty_options: number[];
   default_difficulty: number;
   difficulty_coeff_pence: number;
   size_options: { value: number; reward_pence: number }[];
+  board_options?: BoardOption[];
   default_size: number;
   [key: string]: unknown;
 }
@@ -906,11 +923,37 @@ export interface UITextureButton {
   padding?: string;
 }
 
+export interface BookRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BookConfig {
+  opened_image: string;
+  opened_image_width: number;
+  opened_image_height: number;
+  trigger_image: string;
+  trigger_image_width: number;
+  trigger_image_height: number;
+  page_rects: {
+    left: BookRect;
+    right: BookRect;
+  };
+  single_page_max_width_px: number;
+  single_page: {
+    crop: BookRect;
+    page: 'left' | 'right';
+  };
+}
+
 export interface UITexturesResponse {
   textures: UITexture[];
   padding_vertical_px: number;
   padding_horizontal_px: number;
   button?: UITextureButton;
+  book?: BookConfig;
 }
 
 /**
@@ -961,6 +1004,36 @@ export async function setCharacterArchetypeRequest(
     throw new Error(res.error);
   }
   return res.data as Character;
+}
+
+export interface SwitchInitialCampaignResponse {
+  id: number;
+  archetype: string;
+  switched: boolean;
+  mode: 'switch' | 'abandon';
+  progress_reset: boolean;
+  deleted_progress: number;
+  discarded_sessions: number;
+  switch_count: number;
+}
+
+/**
+ * Switches the character's initial campaign. Server-authoritative; may abandon
+ * an active session and may clear the leaving campaign's progress depending on
+ * the server's intro_campaign_switch config.
+ *
+ * @param characterId - Character whose initial campaign should change
+ * @param archetype - Target archetype ('wolf_warden' or 'assarter')
+ * @returns Switch result including whether progress was reset
+ */
+export async function switchInitialCampaignRequest(
+  characterId: number,
+  archetype: string
+): Promise<SwitchInitialCampaignResponse> {
+  return await authenticatedPost<SwitchInitialCampaignResponse>(
+    'switchInitialCampaign',
+    { character_id: characterId, archetype }
+  );
 }
 
 /**
@@ -1873,15 +1946,21 @@ export async function estimateOngoingRewards(
   characterId: number,
   miniGame: string,
   difficulty: number,
-  size: number,
-  auth: { username: string; token: string }
+  size: number | undefined,
+  auth: { username: string; token: string },
+  grid_cols?: number,
+  grid_rows?: number
 ): Promise<OngoingRewardEstimate> {
-  const res = await apiPost<OngoingRewardEstimate>('estimateOngoingRewards', {
+  const body: Record<string, unknown> = {
     character_id: characterId,
     mini_game: miniGame,
-    difficulty,
-    size
-  }, { username: auth.username, token: auth.token });
+    difficulty
+  };
+  if (size !== undefined) body.size = size;
+  if (grid_cols !== undefined) body.grid_cols = grid_cols;
+  if (grid_rows !== undefined) body.grid_rows = grid_rows;
+  const res = await apiPost<OngoingRewardEstimate>('estimateOngoingRewards', body,
+    { username: auth.username, token: auth.token });
 
   if (res.error) {
     throw new Error(res.error);

@@ -19,7 +19,7 @@ Configuration art (explicit paths / basenames in config):
   - fiefdom_building_types.json .... image, construction_image, road_tiles, race_tiles
   - portrait_frames.json ........... frames.<variant>.image
   - mini_games.json ................ <game>.image (campaign cards)
-  - ui_textures.json ............... texture_prefix (needs at least one match in images/ui)
+  - ui_textures.json ............... texture_prefix (needs at least one match in images/ui), book images
   - tower_defense/mobs.json ........ <id>.image_file
   - tower_defense/towers.json ...... <id>.image_file
   - tower_defense/units.json ....... <id>.image_file
@@ -147,6 +147,7 @@ CATEGORIES: list[art_category] = [
     art_category("campaign_images", "Campaign images", "configuration"),
     art_category("ui_vellum", "UI text textures", "configuration"),
     art_category("ui_buttons", "UI text overlay buttons", "configuration"),
+    art_category("ui_book", "UI bestiary book", "configuration"),
     art_category("td_mobs", "Tower defense — mobs", "configuration"),
     art_category("td_towers", "Tower defense — towers", "configuration"),
     art_category("td_units", "Tower defense — units", "configuration"),
@@ -156,6 +157,7 @@ CATEGORIES: list[art_category] = [
     art_category("weeding_damage", "Weeding — plant damage sprites", "configuration"),
     art_category("weeding_tools", "Weeding — tools", "configuration"),
     art_category("weeding_specials", "Weeding — specials", "configuration"),
+    art_category("weeding_rocks", "Weeding — rocks (optional)", "configuration"),
     art_category("weeding_maps", "Weeding — map backgrounds", "configuration"),
     art_category("combat_maps", "Combat — map backgrounds", "configuration"),
     art_category("combatant_animations", "Combatant sprite animations", "configuration"),
@@ -570,6 +572,22 @@ class art_collector:
                         image_path,
                         f"ui_textures.json: {component_id}.button.image",
                     )
+            book: Any = component if component_id == "book" else component.get("book")
+            if isinstance(book, dict):
+                for image_key in ("opened_image", "trigger_image"):
+                    image_value: Any = book.get(image_key)
+                    if not isinstance(image_value, str) or not image_value:
+                        continue
+                    image_path: Path = (
+                        served_path_to_disk(image_value, self.images_dir)
+                        if image_value.startswith("/images/")
+                        else self.images_dir / "ui" / image_value
+                    )
+                    self._add(
+                        "ui_book", f'"{image_value}"', "file",
+                        image_path,
+                        f"ui_textures.json: book.{image_key}",
+                    )
 
     def _collect_tower_defense(self) -> None:
         """Tower defense mobs, towers, units, projectiles, and map backgrounds."""
@@ -652,6 +670,20 @@ class art_collector:
 
         self._collect_sprite_entries(weeding_dir, "tools.json", "tools", "weeding_tools")
         self._collect_sprite_entries(weeding_dir, "specials.json", "specials", "weeding_specials")
+
+        # Rock art is optional; when configured, check the configured filename.
+        board_data: Any = load_json(weeding_dir / "board.json")
+        rock_image: Any = (
+            board_data.get("rock_image_file")
+            if isinstance(board_data, dict)
+            else None
+        )
+        if isinstance(rock_image, str) and rock_image:
+            self._add(
+                "weeding_rocks", "Rock", "file",
+                self.images_dir / "weeding" / "rocks" / rock_image,
+                "weeding/board.json: rock_image_file",
+            )
 
         for map_file in sorted((weeding_dir / "maps").glob("*.json")):
             map_data: Any = load_json(map_file)

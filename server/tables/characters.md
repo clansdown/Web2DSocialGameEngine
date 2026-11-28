@@ -60,7 +60,7 @@ CREATE UNIQUE INDEX characters_safe_name_lower_unique
   A minor viewer never receives it; the centralized `visibility::project_character_identity`
   returns `safe_display_name` instead. Custom avatar storage keys/backends are
   never returned to another player.
-- `archetype` is set via `/api/setCharacterArchetype` and determines the player's starting mini-game
+- `archetype` is set once via `/api/setCharacterArchetype` and determines the player's starting mini-game; during `initial_mission` it can be changed with `/api/switchInitialCampaign` according to `progression.json` `intro_campaign_switch`
   - `wolf_warden` → tower defense campaign
   - `assarter` → weeding campaign
 - Archetype can only be set once per character (NULL → chosen value, never changed after)

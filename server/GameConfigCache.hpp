@@ -151,6 +151,7 @@ public:
     config_handle getWeedingTools() const;
     config_handle getWeedingSpecials() const;
     config_handle getWeedingOngoing() const;
+    config_handle getWeedingBoard() const;
     config_handle getEconomyConfig() const;
     config_handle getRetinueConfig() const;
     config_handle getEquipmentConfig() const;
@@ -262,6 +263,7 @@ public:
     config_handle getWeedingTools() const { return snapshot().getWeedingTools(); }
     config_handle getWeedingSpecials() const { return snapshot().getWeedingSpecials(); }
     config_handle getWeedingOngoing() const { return snapshot().getWeedingOngoing(); }
+    config_handle getWeedingBoard() const { return snapshot().getWeedingBoard(); }
     config_handle getEconomyConfig() const { return snapshot().getEconomyConfig(); }
     config_handle getRetinueConfig() const { return snapshot().getRetinueConfig(); }
     config_handle getEquipmentConfig() const { return snapshot().getEquipmentConfig(); }

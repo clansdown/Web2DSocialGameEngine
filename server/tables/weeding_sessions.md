@@ -45,18 +45,24 @@ The `session_json` blob contains the complete game state. Example:
         {"plant_type": null, "progress": 0, "actions_needed": 0, "is_smother_crop": false, "is_blocked": true, "is_accessible": false},
         {"plant_type": "bindweed", "progress": 0, "actions_needed": 1, "is_smother_crop": false, "is_blocked": false, "is_accessible": true}
     ]],
-    "grid_size": 4,
+    "grid_cols": 5,
+    "grid_rows": 4,
     "round": 1,
     "actions_remaining": 2,
-    "pending_switch": false,
+    "last_action_was_switch": false,
     "equipped_tool": "sickle",
     "par": 12,
     "won": false,
     "score": 0,
-    "initial_weed_count": 6,
-    "map_id": "map_1"
+    "difficulty": 1,
+    "map_id": "map_1.json"
 }
 ```
+
+`grid_cols` / `grid_rows` are required and authoritative. Sessions without them
+are rejected by the turn handler. Rocks are stored per cell as `is_blocked`;
+there is no separate rock table. Resume uses the stored board and never
+re-generates rocks or plants.
 
 ## Relationships
 
@@ -66,7 +72,7 @@ The `session_json` blob contains the complete game state. Example:
 ## Usage Notes
 
 - At most one active weeding session per character (enforced by server logic)
-- Session is marked `won` when all valid squares are smother crops
+- Session is marked `won` when no non-rock cell contains a weed (empty and smother-crop cells both pass)
 - Session is marked `forfeited` when the player gives up
 - Completed sessions are NOT deleted — they persist for record-keeping
 - Active sessions are checked when starting a new game (prevents concurrent sessions)

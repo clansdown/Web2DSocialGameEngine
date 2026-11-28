@@ -86,12 +86,6 @@
     gold?: number;
     placements: SavedPlacement[];
   }
-  interface piece_cost_label_metrics {
-    center_x: number;
-    center_y: number;
-    width: number;
-  }
-
   let canvasEl: HTMLCanvasElement;
   let debugEl: HTMLDivElement;
   let loading = $state(true);
@@ -1022,51 +1016,6 @@
   }
 
   /**
-   * Draws a muted coin-with-slash marker for an unaffordable picker button.
-   *
-   * The marker communicates "cannot afford" without using an alarm-like
-   * exclamation badge.
-   *
-   * @param ctx - Canvas context
-   * @param center_x - Marker center x in board coordinates
-   * @param center_y - Marker center y in board coordinates
-   */
-  function draw_unaffordable_coin_marker(
-    ctx: CanvasRenderingContext2D,
-    center_x: number,
-    center_y: number
-  ): void {
-    ctx.save();
-
-    // Subtle dark backing keeps the muted icon legible over unit art.
-    ctx.fillStyle = 'rgba(26, 21, 23, 0.55)';
-    ctx.beginPath();
-    ctx.arc(center_x, center_y, 9, 0, Math.PI * 2);
-    ctx.fill();
-
-    const coin_radius = 6;
-    ctx.fillStyle = 'rgba(132, 64, 66, 0.18)';
-    ctx.beginPath();
-    ctx.arc(center_x, center_y, coin_radius, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(140, 72, 74, 0.9)';
-    ctx.lineWidth = 1.5;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.arc(center_x, center_y, coin_radius, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Slash across the coin: this piece cannot be afforded.
-    ctx.beginPath();
-    ctx.moveTo(center_x - 5, center_y + 5);
-    ctx.lineTo(center_x + 5, center_y - 5);
-    ctx.stroke();
-
-    ctx.restore();
-  }
-
-  /**
    * Draws the muted red tint and border over an unaffordable picker button.
    *
    * @param ctx - Canvas context
@@ -1101,14 +1050,13 @@
    * @param btn - Picker button
    * @param cost_text - Formatted cost text
    * @param ink - Resolved cost-badge ink style
-   * @returns Measured center and width of the drawn text
    */
   function draw_piece_cost_label(
     ctx: CanvasRenderingContext2D,
     btn: Button,
     cost_text: string,
     ink: td_ink_style
-  ): piece_cost_label_metrics {
+  ): void {
     ctx.save();
     ctx.font = `bold ${PIECE_COST_FONT_SIZE}px Arial, Helvetica, sans-serif`;
     ctx.textAlign = 'right';
@@ -1116,16 +1064,9 @@
 
     const right = btn.x + btn.width / 2 - PIECE_COST_INSET_X;
     const top = btn.y - btn.height / 2 + PIECE_COST_INSET_Y;
-    const width = ctx.measureText(cost_text).width;
 
     draw_td_text_with_ink(ctx, cost_text, right, top, ink);
     ctx.restore();
-
-    return {
-      center_x: right - width / 2,
-      center_y: top + PIECE_COST_FONT_SIZE / 2,
-      width
-    };
   }
 
   /**
@@ -1144,6 +1085,7 @@
     if (!sidebar_visible) return;
 
     const cost_ink = resolve_td_ink(td_hud_theme, 'cost_badge');
+    const unaffordable_ink = td_hud_theme.ink.danger ?? cost_ink;
 
     ctx.save();
     ctx.translate(-offset_x, -offset_y);
@@ -1156,15 +1098,12 @@
       const unaffordable = currentGold < cost;
 
       if (unaffordable) draw_unaffordable_button_tint(ctx, btn);
-      const metrics = draw_piece_cost_label(
+      draw_piece_cost_label(
         ctx,
         btn,
         format_piece_cost(cost),
-        cost_ink
+        unaffordable ? unaffordable_ink : cost_ink
       );
-      if (unaffordable) {
-        draw_unaffordable_coin_marker(ctx, metrics.center_x, metrics.center_y);
-      }
     }
 
     ctx.restore();

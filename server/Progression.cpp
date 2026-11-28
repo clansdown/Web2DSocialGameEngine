@@ -99,6 +99,42 @@ int get_counter(sqlite::database& db, int character_id, const std::string& count
     return value;
 }
 
+void increment_counter(sqlite::database& db, int character_id,
+                       const std::string& counter_key, int delta, int64_t now) {
+    if (counter_key.empty() || delta == 0) return;
+    db << "INSERT INTO character_counters (character_id, counter_key, value, updated_at) "
+          "VALUES (?, ?, ?, ?) ON CONFLICT(character_id, counter_key) DO UPDATE SET "
+          "value = character_counters.value + excluded.value, updated_at = excluded.updated_at;"
+       << character_id << counter_key << delta << now;
+}
+
+intro_campaign_switch_settings parse_intro_campaign_switch(
+    const nlohmann::json& progression_config) {
+    intro_campaign_switch_settings settings;
+    if (!progression_config.is_object() ||
+        !progression_config.contains("intro_campaign_switch") ||
+        !progression_config["intro_campaign_switch"].is_object()) {
+        return settings;
+    }
+    const auto& block = progression_config["intro_campaign_switch"];
+    if (block.contains("mode") && block["mode"].is_string()) {
+        const std::string mode = block["mode"].get<std::string>();
+        if (mode == "switch" || mode == "abandon") {
+            settings.mode = mode;
+        }
+    }
+    if (block.contains("repeatable") && block["repeatable"].is_boolean()) {
+        settings.repeatable = block["repeatable"].get<bool>();
+    }
+    return settings;
+}
+
+std::optional<std::string> mini_game_for_archetype(const std::string& archetype) {
+    if (archetype == "wolf_warden") return std::string("tower_defense");
+    if (archetype == "assarter") return std::string("weeding");
+    return std::nullopt;
+}
+
 void evaluate_milestone_conditions(sqlite::database& db, int character_id,
                                    const std::vector<milestone_condition>& conditions, int64_t now) {
     for (const auto& c : conditions) {

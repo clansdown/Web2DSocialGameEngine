@@ -13,7 +13,7 @@ for a textured text component. Public endpoint — no authentication required.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| component_id | string | Yes | Key in `game/config/ui_textures.json` (for example `story_text` or `game_text`) |
+| component_id | string | Yes | Key in `game/config/ui_textures.json` (for example `story_text`, `game_text`, or `book`) |
 
 ## Response
 
@@ -63,6 +63,25 @@ for a textured text component. Public endpoint — no authentication required.
 | button.min_width_px | integer | Optional minimum button width |
 | button.min_height_px | integer | Optional minimum button height |
 | button.padding | string | Optional CSS padding for the button label |
+| book | object | Optional bestiary geometry block; present for `component_id: "book"` |
+| book.opened_image | string | Opened-book image path |
+| book.opened_image_width / height | integer | Native opened-book image dimensions |
+| book.trigger_image | string | Closed-book trigger image path |
+| book.trigger_image_width / height | integer | Native trigger image dimensions |
+| book.page_rects.left / right | object | `{x,y,width,height}` page text rectangles in opened-image pixels |
+| book.single_page_max_width_px | integer | Viewport width below which the client uses the single-page crop |
+| book.single_page.crop | object | `{x,y,width,height}` source crop used for small-display single-page mode |
+| book.single_page.page | string | Which page rect the single-page mode uses: `left` or `right` |
+
+The `book` block is required by `game/config/ui_textures.json` and is returned
+for `component_id: "book"`. Its image paths are normalized to `/images/ui/...`;
+the client passes them through `asset_url()` because the field names are not
+part of the generic API URL rebasing list. The Book component has no runtime
+geometry fallback: if this block is missing or invalid, the bestiary trigger is
+hidden.
+
+For `book`, texture scanning is skipped because the component intentionally has
+no `texture_prefix`.
 
 ### Errors
 
@@ -77,6 +96,11 @@ for a textured text component. Public endpoint — no authentication required.
 ## Implementation Notes
 
 - Reads `game/config/ui_textures.json` by `component_id`.
+- Texture scanning only runs when the component declares a non-empty
+  `texture_prefix`. Components such as `book` return no texture list.
+- `component_id: "book"` treats the top-level `ui_textures.json` `book` object
+  as the component config and returns it as `data.book` directly. There is no
+  nested `book.book` key.
 - `texture_slice_px` is optional. It is an object keyed by exact image filename
   (including extension), with `vertical` and `horizontal` positive integer
   values. The server copies them onto each matching texture as

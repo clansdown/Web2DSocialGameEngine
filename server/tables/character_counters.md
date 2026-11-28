@@ -47,5 +47,6 @@ CREATE TABLE character_counters (
   `progression::evaluate_milestone_conditions`; `progression.json` `milestones`
   lists `{ id, counter, min }` conditions.
 - The namespaced key keeps the table open-ended for future counters beyond
-  kills.
+  kills. `campaign.switch_count` records successful intro-campaign switches and
+  enforces `progression.json` `intro_campaign_switch.repeatable: false`.
 - Game.db.

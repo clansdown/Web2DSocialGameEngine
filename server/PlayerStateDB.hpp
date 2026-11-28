@@ -77,7 +77,19 @@ namespace player_state_db {
 
 PlayerGameStateRow get_player_game_state(sqlite::database& db, int character_id);
 
+std::optional<std::string> get_character_archetype(sqlite::database& db, int character_id);
+
 void create_player_game_state(sqlite::database& db, int character_id);
+
+// Marks every active intro-campaign session for the character as abandoned
+// without touching mini_game_progress. Returns the number of session rows
+// affected across game_sessions and weeding_sessions.
+int abandon_active_sessions(sqlite::database& db, int character_id, int64_t timestamp);
+
+// Deletes every mini_game_progress row for one mini-game. Used only by the
+// "abandon" intro-campaign switch mode.
+int delete_mini_game_progress(sqlite::database& db, int character_id,
+                              const std::string& mini_game);
 
 void start_mini_game(sqlite::database& db, int character_id, const std::string& mini_game, int level_id, int64_t timestamp);
 

@@ -41,6 +41,13 @@ Retrieves the current player's game state including phase, active mini-game, lev
       "daily_remaining": 2,
       "lifetime_remaining": 6
     },
+    "campaign_switch": {
+      "can_switch": true,
+      "mode": "switch",
+      "repeatable": true,
+      "switch_count": 0,
+      "target_archetype": "assarter"
+    },
     "progress": [
       {
         "id": 1,
@@ -121,6 +128,7 @@ clears it. The `honor` activity (shown in `freehold_qualified`) opens the
 | `unread_support` | int | Tickets with unread player-visible messages (muted Support utility badge). |
 | `support_locked` | boolean | True when the account cannot create/reply to support tickets. |
 | `invitations` | object | Muted hub Invitations utility visibility. `enabled` is true only in `invite_only` with player generation configured; `can_generate` is false once either remaining limit is 0. |
+| `campaign_switch` | object | Intro-campaign switch state: `{ can_switch, mode, repeatable, switch_count, target_archetype }`. `mode` is `switch` (progress preserved) or `abandon` (leaving campaign's progress cleared). `can_switch` is false outside `initial_mission`, before an archetype is selected, or after a one-shot switch. |
 | `progress` | array | Array of MiniGameProgress objects for all mini-games |
 
 ### `available_activities` by phase

@@ -15,7 +15,7 @@ constexpr int64_t DAY_SECONDS = 86400;
  *
  * @param ongoing_config - The game's ongoing.json config
  * @param difficulty - Chosen difficulty (1..n, per difficulty_options)
- * @param size - Chosen size (rounds for TD, grid size for weeding)
+ * @param size - Chosen size (rounds for TD, tile count for weeding)
  * @returns int - Reward in silver pence
  */
 int compute_base_reward_pence(const nlohmann::json& ongoing_config, int difficulty, int size);

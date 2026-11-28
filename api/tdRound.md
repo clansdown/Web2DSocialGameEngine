@@ -87,10 +87,11 @@ badge.
 
 Effect dimensions are **canvas units**, not CSS pixels. Tower Defense renders
 to a fixed virtual canvas and scales the whole canvas with CSS, so text effects
-scale naturally and are not part of browser-resize relayout. The cost badge uses
-the same `money` ink as the copper readout; the player-facing currency is copper,
-not gold. Missing or malformed theme data falls back to a readable built-in
-theme.
+scale naturally and are not part of browser-resize relayout. Affordable cost
+badges use the same `money` ink as the copper readout; unaffordable badges switch
+to the configured `danger` ink and also receive the red button tint. The
+player-facing currency is copper, not gold. Missing or malformed theme data falls
+back to a readable built-in theme.
 
 ## Request — Complete Round
 

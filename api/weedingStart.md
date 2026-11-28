@@ -1,9 +1,10 @@
 # `/api/weedingStart`
 
 Starts a weeding (assarting) session. During the campaign (`level_id > 0`) the
-level config determines difficulty and allowed plants/tools. In ongoing mode
-(`level_id: 0`) the difficulty and grid size are chosen by the player and
-validated against the server's `weeding/ongoing.json` config.
+level config determines difficulty, map, allowed plants/tools, and level
+placements. In ongoing mode (`level_id: 0`) the difficulty and board shape are
+chosen by the player from server-generated `board_options` and validated
+against the server's configs.
 
 **Authentication:** Required
 
@@ -27,15 +28,22 @@ validated against the server's `weeding/ongoing.json` config.
   "character_id": 1,
   "level_id": 0,
   "difficulty": 2,
-  "grid_size": 4
+  "grid_cols": 5,
+  "grid_rows": 4
 }
 ```
 
 - `difficulty`: one of `difficulty_options` in `game/config/weeding/ongoing.json` (default 1)
-- `grid_size`: one of `size_options` in the same config (default: config default)
+- `grid_cols` / `grid_rows`: one of the generated `board_options` returned by
+  `/api/getMiniGameConfig` for weeding. Both are required.
 
-If `difficulty` or `grid_size` is not offered by the config, the server rejects
-the request (`"Invalid difficulty or grid size for ongoing weeding"`).
+If the difficulty or board shape is not offered, the server rejects the request
+(`"Invalid difficulty for ongoing weeding"` / `"Invalid board size for ongoing
+weeding"`).
+
+Campaign level definitions may also specify `board` (exact or base shape),
+`rock_probability`, explicit `rocks`, and explicit `initial_plants`. Procedural
+rocks are generated at session start when `rocks` is omitted.
 
 ## Response
 
@@ -49,7 +57,9 @@ the request (`"Invalid difficulty or grid size for ongoing weeding"`).
     "character_id": 1,
     "level_id": 0,
     "board": [],
-    "grid_size": 4,
+    "grid_cols": 5,
+    "grid_rows": 4,
+    "rock_image_file": "",
     "round": 1,
     "actions_remaining": 2,
     "equipped_tool": "sickle",
@@ -82,6 +92,13 @@ the request (`"Invalid difficulty or grid size for ongoing weeding"`).
 - Weeding turn/forfeit responses use the same `message` / `message_id` pair
   when they carry a visible status (for example `wd_all_land_cleared` and
   `wd_forfeit_status`).
-- The chosen `difficulty` and `grid_size` are stored in the session and used to
-  compute the silver reward (via the shared reward pool) when the session is won.
-- A session can be resumed with `weedingStart` while one is active.
+- `grid_cols` / `grid_rows` are required and authoritative. There is no
+  `grid_size` field.
+- The chosen difficulty and generated board (dimensions, rocks, plants) are
+  stored in the session and used to compute the silver reward when the session
+  is won. Ongoing rewards use the board tile count.
+- `rock_image_file` is the configured rock sprite filename under
+  `/images/weeding/rocks/`; an empty string means the client uses the
+  grey-circle fallback.
+- A session can be resumed with `weedingStart` while one is active. Resume uses
+  the persisted dimensions and never re-generates rocks or plants.

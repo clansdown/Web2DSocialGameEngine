@@ -79,8 +79,10 @@ The required surface map is:
 | `menu_label` | Menu fallback label when the icon is unavailable |
 
 `copper_readout` and `cost_badge` must both resolve to the `money` role so the
-readout and cost badge keep the same diagetic copper language. The linter
-enforces that mapping.
+readout and affordable cost badges keep the same diagetic copper language. The
+linter enforces that mapping. Unaffordable picker pieces override the cost badge
+with the existing `danger` role at draw time; this is an affordability-state
+override, not a separate surface.
 
 Widgets never own hex values. They resolve `surface → ink role → ink style`.
 Missing data falls back to `primary`, then to the client's built-in readable
@@ -93,8 +95,10 @@ so it can sit in the top-right corner of a picker button. It resolves the
 `cost_badge` surface and draws with the same outline/shadow ordering as
 SimpleGame: the outline casts the shadow, then the fill is drawn cleanly on top.
 
-The player-facing currency is copper. `money` ink is copper, not gold; the cost
-badge and copper readout share that role.
+The player-facing currency is copper. `money` ink is copper, not gold; affordable
+cost badges and the copper readout share that role. When `currentGold < cost`,
+the badge uses the `danger` ink and the button receives the red tint; the
+coin-with-slash marker is no longer drawn.
 
 ## Validation
 

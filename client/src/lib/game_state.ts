@@ -105,20 +105,21 @@ export async function tdRound(
  * Starts a new weeding session.
  * @param characterId - The character ID
  * @param levelId - The level ID to play (0 for ongoing mode)
- * @param options - Optional ongoing-mode settings (difficulty, grid_size)
+ * @param options - Optional ongoing-mode settings (difficulty, grid shape)
  * @returns The initial weeding session state
  */
 export async function startWeedingSession(
   characterId: number,
   levelId: number,
-  options?: { difficulty?: number; grid_size?: number }
+  options?: { difficulty?: number; grid_cols?: number; grid_rows?: number }
 ): Promise<WeedingSessionState> {
   const body: Record<string, unknown> = {
     character_id: characterId,
     level_id: levelId
   };
   if (options?.difficulty !== undefined) body.difficulty = options.difficulty;
-  if (options?.grid_size !== undefined) body.grid_size = options.grid_size;
+  if (options?.grid_cols !== undefined) body.grid_cols = options.grid_cols;
+  if (options?.grid_rows !== undefined) body.grid_rows = options.grid_rows;
   return await authenticatedPost<WeedingSessionState>('weedingStart', body);
 }
 

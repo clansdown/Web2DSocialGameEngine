@@ -4,7 +4,9 @@ export interface WeedingSessionState {
   level_id: number;
   state: 'active' | 'won' | 'forfeited';
   board: GridSquare[][];
-  grid_size: number;
+  grid_cols: number;
+  grid_rows: number;
+  rock_image_file?: string | null;
   round: number;
   actions_remaining: number;
   pending_switch: boolean;
@@ -120,9 +122,6 @@ export interface RawWeedingMapConfig {
   id: string;
   image_file: string;
   grid_bounds: GridBounds;
-  grid_size: number;
-  out_of_bounds: OobSquare[];
-  par: number;
 }
 
 export interface PlantSpriteConfig {

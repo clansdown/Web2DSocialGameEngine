@@ -13,7 +13,7 @@
   import { currentCharacter, language } from '../../lib/stores';
   import { getMiniGameConfigs } from '../../lib/game_state';
   import { estimateOngoingRewards } from '../../lib/api';
-  import type { OngoingGameConfig } from '../../lib/api';
+  import type { BoardOption, OngoingGameConfig } from '../../lib/api';
   import * as auth from '../../lib/auth';
   import { setConfig } from '../../lib/storage';
   import { loadTexts as fetchTexts } from '../../lib/text';
@@ -31,7 +31,9 @@
   let config = $state<OngoingGameConfig | null>(null);
   let loading = $state(true);
   let selectedDifficulty = $state(1);
-  let selectedSize = $state(4);
+  let selectedCols = $state(4);
+  let selectedRows = $state(4);
+  let boardOptions = $state<BoardOption[]>([]);
   let infoText = $state('');
   let rewardsText = $state('');
   let rewardEstimate = $state('');
@@ -63,7 +65,17 @@
       if (ongoing) {
         config = ongoing;
         selectedDifficulty = ongoing.default_difficulty ?? 1;
-        selectedSize = ongoing.default_size ?? ongoing.size_options[0]?.value ?? 0;
+        boardOptions = ongoing.board_options ?? [];
+        if (boardOptions.length === 0) {
+          config = null;
+          return;
+        }
+        const default_size = ongoing.default_size ?? boardOptions[0].grid_cols;
+        const default_option = boardOptions.find(
+          (option) => option.grid_cols === default_size && option.grid_rows === default_size
+        ) ?? boardOptions[0];
+        selectedCols = default_option.grid_cols;
+        selectedRows = default_option.grid_rows;
       }
     } catch {
       config = null;
@@ -101,8 +113,10 @@
         $currentCharacter.id,
         'weeding',
         selectedDifficulty,
-        selectedSize,
-        { username: creds.username, token }
+        undefined,
+        { username: creds.username, token },
+        selectedCols,
+        selectedRows
       );
       rewardEstimate = estimate.silver_formatted;
       message = '';
@@ -122,7 +136,8 @@
     try {
       await setConfig('pending_weeding_game', {
         difficulty: selectedDifficulty,
-        grid_size: selectedSize
+        grid_cols: selectedCols,
+        grid_rows: selectedRows
       });
       onStartLevel('weeding', 0);
     } catch (e) {
@@ -142,6 +157,9 @@
 
   $effect(() => {
     if (config) {
+      selectedDifficulty;
+      selectedCols;
+      selectedRows;
       refreshEstimate();
     }
   });
@@ -173,12 +191,15 @@
     <div class="mb-4">
       <div class="fw-bold mb-2">{ui['ui_wd_grid_size_label'] ?? ''}</div>
       <div class="d-flex flex-wrap gap-2">
-        {#each config.size_options as opt}
+        {#each boardOptions as opt}
           <button
-            class="btn btn-lg {selectedSize === opt.value ? 'btn-primary' : 'btn-outline-primary'}"
-            onclick={() => { selectedSize = opt.value; }}
+            class="btn btn-lg {(selectedCols === opt.grid_cols && selectedRows === opt.grid_rows) ? 'btn-primary' : 'btn-outline-primary'}"
+            onclick={() => {
+              selectedCols = opt.grid_cols;
+              selectedRows = opt.grid_rows;
+            }}
           >
-            {opt.value}&times;{opt.value}
+            {opt.grid_cols}&times;{opt.grid_rows}
           </button>
         {/each}
       </div>

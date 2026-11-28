@@ -215,11 +215,13 @@ HUD text ink comes from the Tower Defense-scoped
 kickoff/resume payload. `src/minigames/tower_defense/ui_theme.ts` normalizes the
 theme, resolves semantic surfaces (`copper_readout`, `cost_badge`,
 `picker_label`, etc.) to ink roles, and applies paint-only SimpleGame text
-effects. The copper readout and cost badge share the copper `money` role. Theme
-dimensions are canvas units: the fixed virtual canvas is CSS-scaled as a whole,
-so effects scale naturally and are **not** part of `apply_canvas_size_layout()`
-or any browser-resize relayout. The cost badge is manually drawn in `afterDraw`
-and uses the same outline/shadow ordering as SimpleGame.
+effects. Affordable cost badges and the copper readout share the copper `money`
+role; unaffordable badges override to the configured `danger` role and keep the
+red button tint. Theme dimensions are canvas units: the fixed virtual canvas is
+CSS-scaled as a whole, so effects scale naturally and are **not** part of
+`apply_canvas_size_layout()` or any browser-resize relayout. The cost badge is
+manually drawn in `afterDraw` and uses the same outline/shadow ordering as
+SimpleGame.
 
 The copper readout reserves a four-digit minimum-width sample
 (`{img:copper} 0000`) so routine gold changes do not reflow the row. The sample
@@ -447,6 +449,7 @@ The client provides three reusable display components for showing text and conte
 - The overlay's background, text, and Continue button scroll together as one textured panel. Do not put `max-height`/`overflow` on the texture container.
 - Textures are selected from the **content size**, not the currently applied frame: each candidate's final panel height is derived from the content height and safe padding, then scored by aspect ratio (with a mild height tiebreak). This keeps selection deterministic and prevents texture/height feedback loops. Textures are drawn with CSS `border-image` 9-slicing, so narrow mobile panels don't squash the ornate border. Per-file insets live in `ui_textures.json` `texture_slice_px`; see `client/src/lib/text_texture.ts`.
 - Optional button images come from `ui_textures.json` `button.image` (bare filename under `images/ui`) or the `button` prop. Set `button.image_slice_px` to use a 9-slice plaque.
+- `Book.svelte` uses the required `book` block in `ui_textures.json` for its opened image, trigger image, page rectangles, single-page crop, and width threshold. Viewports at least `single_page_max_width_px` wide use the two-page spread; only narrower displays show one cropped page (the crop ends at the book's actual gutter). Geometry is fetched through `getUITexturesRequest('book')`; there are no runtime geometry fallbacks, and the trigger stays hidden until valid config arrives. Swipe-to-turn uses Pointer Events; the Book scroll containers (`.book-overlay`, `.book-panel`, `.book-page`) set `touch-action: pan-y pinch-zoom` (with a `pan-y` fallback), and window-level `pointerup`/`pointercancel` listeners catch releases outside the panel and browser-cancelled gestures. There is no drag animation.
 
 ## Text System
 

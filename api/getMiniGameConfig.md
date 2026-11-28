@@ -132,7 +132,7 @@ Returns mini-game configuration data. Can filter by specific mini-game or return
 | `levels` | array | Level definitions with id, row, col, difficulty, reward |
 | `completion_bonus` | object | One-time rewards for completing all levels |
 | `replay_config` | object | Configuration for random generation in sandbox mode |
-| `ongoing` | object | Ongoing-mode options: `difficulty_options`, `default_difficulty`, `difficulty_coeff_pence`, `size_options` (array of `{value, reward_pence}`), `default_size`. `value` is rounds for tower_defense, grid size for weeding. Server-served so the client only offers what the server allows. |
+| `ongoing` | object | Ongoing-mode options: `difficulty_options`, `default_difficulty`, `difficulty_coeff_pence`, `size_options` (array of `{value, reward_pence}`), `default_size`, and for weeding a generated `board_options` array of `{grid_cols, grid_rows, tile_count, reward_pence}`. `value` is rounds for tower_defense. Server-served so the client only offers what the server allows. |
 
 The `levels[].reward` and `completion_bonus` values in this response are the
 **defaults** from `mini_games.json`. A campaign quest file may override them at

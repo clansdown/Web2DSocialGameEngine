@@ -69,9 +69,9 @@
 
   let sessionId = $state(0);
   let boardData: GridSquare[][] | null = $state(null);
-  let gridSize = $state(0);
   let round = $state(1);
   let actionsRemaining = $state(2);
+  let maxActions = $state(2);
   let equippedToolId = $state<string | null>(null);
   let selectedCrop = $state<string | null>(null);
   let par = $state(0);
@@ -89,6 +89,7 @@
   let tools: RawToolConfig[] = $state([]);
   let plants: RawPlantConfig[] = $state([]);
   let mapMeta: RawWeedingMapConfig | null = $state(null);
+  let rockImageFile = $state<string | null>(null);
 
   let lastTurnResponse: WeedingTurnResponse | null = $state(null);
 
@@ -108,6 +109,7 @@
 
   const BW = 1600;
   const BH = 900;
+  const TOOL_ANIM_REFERENCE_CELL_SIZE = 173.25;
 
   /**
    * Returns a localized assarter text value.
@@ -143,7 +145,7 @@
   function format_actions_status(): string {
     return format_text('ui_wd_actions_status', {
       actions: String(actionsRemaining),
-      max: '2'
+      max: String(maxActions)
     });
   }
 
@@ -278,6 +280,11 @@
       const url = asset_url(`/images/weeding/tools/${t.sprite.image_file}`);
       loads.push(loadImage(url).then((img: HTMLImageElement) => { spriteCache.set(`tool_${t.id}`, img); }));
     }
+    if (rockImageFile) {
+      loads.push(loadImage(asset_url(`/images/weeding/rocks/${rockImageFile}`)).then((img: HTMLImageElement) => {
+        spriteCache.set('rock', img);
+      }));
+    }
     await Promise.all(loads);
   }
 
@@ -290,10 +297,43 @@
     return !!plantCfg?.tools[equippedToolId];
   }
 
+  function drawRockCell(
+    ctx: CanvasRenderingContext2D,
+    center_x: number,
+    center_y: number
+  ): void {
+    const rock_image = spriteCache.get('rock');
+    if (rock_image && rock_image.complete && rock_image.naturalWidth > 0) {
+      const max_size = cellSize * 0.86;
+      const aspect = rock_image.naturalWidth / rock_image.naturalHeight;
+      const draw_w = aspect >= 1 ? max_size : max_size * aspect;
+      const draw_h = aspect >= 1 ? max_size / aspect : max_size;
+      ctx.drawImage(
+        rock_image,
+        center_x - draw_w / 2,
+        center_y - draw_h / 2,
+        draw_w,
+        draw_h
+      );
+      return;
+    }
+
+    const radius = Math.max(3, cellSize * 0.32);
+    ctx.fillStyle = '#8a8a8a';
+    ctx.beginPath();
+    ctx.arc(center_x, center_y, radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#4a4a4a';
+    ctx.lineWidth = Math.max(2, cellSize * 0.04);
+    ctx.stroke();
+  }
+
   function drawWeedingOverlay(ctx: CanvasRenderingContext2D, ox: number, oy: number): void {
     // Turn progress bar
     {
-      const progress = awaitingRound ? 1.0 : Math.min((2 - actionsRemaining) / 2, 1);
+      const progress = awaitingRound
+        ? 1.0
+        : Math.min((maxActions - actionsRemaining) / maxActions, 1);
       const barW = 280;
       const barH = 14;
       const barCX = BW / 2 - ox;
@@ -336,7 +376,7 @@
           const hh = c.hitboxHeight / 2;
           return mouse.x >= c.x - hw && mouse.x <= c.x + hw && mouse.y >= c.y - hh && mouse.y <= c.y + hh;
         });
-        const valid = !hoveredCell || isToolValidForCell(hoveredCell);
+        const valid = !hoveredCell || hoveredCell.isBlocked || isToolValidForCell(hoveredCell);
         if (!valid) {
           ctx.fillStyle = 'rgba(255,0,0,0.35)';
           ctx.fillRect(drawX, drawY, sw, sh);
@@ -353,8 +393,7 @@
       const py = cell.y - oy;
 
       if (cell.isBlocked) {
-        ctx.fillStyle = 'rgba(80,80,80,0.5)';
-        ctx.fillRect(px - hw, py - hw, cellSize, cellSize);
+        drawRockCell(ctx, px, py);
         continue;
       }
 
@@ -749,13 +788,15 @@
 
     const cellPos = { x: cell.x, y: cell.y };
     const animCfg = toolCfg.animation as any;
+    const animScale = cellSize / TOOL_ANIM_REFERENCE_CELL_SIZE;
+    const scaledAnimCfg = { ...animCfg, distance: animCfg.distance * animScale };
 
     if (animCfg.type === 'arc') {
-      console.log('[Weeding] starting arc swing', { reps: animCfg.repetitions, duration: animCfg.duration_ms, arcAngle: animCfg.arc_angle, distance: animCfg.distance });
-      doArcSwing(obj, cellPos, animCfg, animCfg.repetitions, wrappedComplete);
+      console.log('[Weeding] starting arc swing', { reps: animCfg.repetitions, duration: animCfg.duration_ms, arcAngle: animCfg.arc_angle, distance: scaledAnimCfg.distance });
+      doArcSwing(obj, cellPos, scaledAnimCfg, animCfg.repetitions, wrappedComplete);
     } else {
-      console.log('[Weeding] starting straight thrust', { reps: animCfg.repetitions, duration: animCfg.duration_ms, distance: animCfg.distance });
-      doStraightThrust(obj, cellPos, animCfg, animCfg.repetitions, wrappedComplete);
+      console.log('[Weeding] starting straight thrust', { reps: animCfg.repetitions, duration: animCfg.duration_ms, distance: scaledAnimCfg.distance });
+      doStraightThrust(obj, cellPos, scaledAnimCfg, animCfg.repetitions, wrappedComplete);
     }
   }
 
@@ -1029,6 +1070,14 @@
   }
 
   function reconcileBoard(serverBoard: GridSquare[][]): void {
+    if (serverBoard.length !== gridRows ||
+        serverBoard.some((row) => row.length !== gridCols)) {
+      const shape_error = text('ui_wd_error_generic');
+      error = shape_error;
+      onError(shape_error);
+      turnPending = false;
+      return;
+    }
     for (let y = 0; y < gridRows; ++y) {
       for (let x = 0; x < gridCols; ++x) {
         const cell = weedingCells.find((c) => c.gridX === x && c.gridY === y);
@@ -1224,7 +1273,11 @@
     try {
       // Ongoing-mode settings (if any) are stored by WeedingOngoing; consume
       // them so the session starts with the player's chosen difficulty/grid.
-      const pending = await getConfig<{ difficulty?: number; grid_size?: number }>('pending_weeding_game');
+      const pending = await getConfig<{
+        difficulty?: number;
+        grid_cols?: number;
+        grid_rows?: number;
+      }>('pending_weeding_game');
       if (pending) {
         await deleteConfig('pending_weeding_game');
       }
@@ -1246,12 +1299,15 @@
 
       sessionId = state.session_id;
       boardData = state.board;
-      gridSize = state.grid_size;
+      gridCols = state.grid_cols;
+      gridRows = state.grid_rows;
+      rockImageFile = state.rock_image_file ?? null;
+      maxActions = (state as any).actions_max ?? 2;
       round = state.round;
       actionsRemaining = state.actions_remaining;
       equippedToolId = state.equipped_tool;
       par = state.par;
-      console.log('[Weeding] startSession response:', { par: state.par, score: state.score, round: state.round, boardSize: state.grid_size });
+      console.log('[Weeding] startSession response:', { par: state.par, score: state.score, round: state.round, boardCols: gridCols, boardRows: gridRows });
       updateHUD();
       score = state.score;
       won = state.won;

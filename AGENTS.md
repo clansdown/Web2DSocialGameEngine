@@ -26,6 +26,22 @@ When working on this project:
 
 This maintains living documentation that grows with the codebase.
 
+## TODO List
+
+`TODO.md` in the repository root is the canonical backlog of actionable
+deferred work.
+
+1. **After any build/verification cycle**, read `TODO.md`.
+2. **In the final response**, report the open-item count and list the relevant
+   open items, or explicitly say there are none.
+3. **If the current change completes an item**, check it off and mention it.
+4. **Never silently delete an open item.** Remove completed items only after
+   recording the completion in the relevant docs or commit.
+5. **Use `docs/` for design decisions and `TODO.md` for actionable deferred
+   work.** Do not use the TODO list as a design document.
+
+Optional helper: `tools/todo_check.sh` prints the open items.
+
 ## Server
 
 The server is a C++23 application built with CMake that:
@@ -1019,8 +1035,8 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - Tower-defense `mobs.json`/`projectiles.json` sprite frames: `forward_vector` and `sprite_up_vector` are required, each a 2-element `-1/0/1` array, not `[0,0]`, and perpendicular (the engine maps that local frame to movement direction + screen-up)
 - `cosmetics.json` items are validated by a **deny-by-default whitelist** (`id, name, slot, tier, price_platinum, source, description, appearance, sort`; appearance keys `palette/pattern/emblem/trim`) — any unknown key is an ERROR, so a cosmetic can never carry a gameplay key (no pay-to-win; rts_design.md §15.5.1)
 - `portrait_frames.json` `frames` entries must carry `image` (a served `/images/...` path), positive integer `image_width`/`image_height`, and a `portrait` rect (`x,y >= 0`, `width,height > 0`, contained within the image); a missing frame image is a WARN until the art is authored
-- `ui_textures.json` component padding values must be non-negative integers; `texture_slice_px` is an optional object keyed by exact image filename whose `vertical`/`horizontal` values are positive integers (CSS `border-image` slices)
-- `progression.json` must carry a `mesne_lord.requirements` object (`manor_level` a non-negative integer, `milestones` an array of non-empty strings); `milestones` (optional) is an array of counter-based conditions (`{id, counter, min}`; a `slain.<class>` counter is cross-checked against `enemy_combatants.json`, unknown class = WARN); `barony.join_cooldown_days` (optional) a non-negative integer
+- `ui_textures.json` component padding values must be non-negative integers; `texture_slice_px` is an optional object keyed by exact image filename whose `vertical`/`horizontal` values are positive integers (CSS `border-image` slices); the optional `book` block must supply positive image dimensions, page rectangles contained in the opened image, a `single_page.crop` contained in the image, and `single_page.page` as `left`/`right`
+- `progression.json` must carry a `mesne_lord.requirements` object (`manor_level` a non-negative integer, `milestones` an array of non-empty strings); `milestones` (optional) is an array of counter-based conditions (`{id, counter, min}`; a `slain.<class>` counter is cross-checked against `enemy_combatants.json`, unknown class = WARN); `barony.join_cooldown_days` (optional) a non-negative integer; `intro_campaign_switch` (optional) is `{mode: "switch"|"abandon", repeatable: bool}`
 - `mini_games.json` `tower_defense.starting_gold` and per-level `starting_gold` (campaign and baron levels) must be non-negative integers when present; resolution is level override → `tower_defense.starting_gold` → `100`. `tower_defense.cost_suffix` must be a non-empty string and is the display suffix for picker costs (currently `c`)
 - `registration.json` `mode` must be `off`/`global_code`/`invite_only`; `global_code` a string (non-empty in `global_code` mode); `players_can_generate` a bool; both player limits non-negative ints (either `0` disables generation); `create_account_rate_limit` an object with bool `enabled`, positive `window_seconds`/`max_attempts_per_network`/`max_entries`/`prune_interval_seconds`, and `ipv6_prefix_bits` in 1..128. `max_entries` has **no upper bound**.
 - `reeve.json` `default_style` must exist in `styles`; each style carries numeric `category_weights` (safety/continuity/constraint/growth/polish), numeric `action_weights` (build/upgrade/convert/build_road_link/set_reserve/set_import/set_output_rate), positive `road_first_weight`, `corridor_spacing >= 1`, and `max_road_link` within `hard_limits.max_road_link`; `producer_chains` values are non-empty arrays of real building ids; `tracked_resources` are valid fiefdom resources; `breadth_target` is a positive integer; thresholds are numeric.
@@ -1029,7 +1045,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/damage_types.json` - Damage type definitions
 - `game/config/player_combatants.json` - Player unit definitions (level arrays follow the `m(L) = 1 + 0.1·(L−1)` curve: `√m` on `damage` and `max_hp`, flat defense/range/interval/speed)
 - `game/config/enemy_combatants.json` - Enemy unit definitions (includes the boss-tier `ettin`, source of the `ettin_slain` milestone); the same level curve, plus optional `requires: [{unit_class, count}]` prerequisites that warband assembly rolls up recursively
-- `game/config/progression.json` - Progression gates: `mesne_lord.requirements` (`manor_level` + `milestones`), counter-based `milestones` (`{id, counter, min}`; `slain.<class>` cross-checked against `enemy_combatants.json`), and `barony.join_cooldown_days`
+- `game/config/progression.json` - Progression gates: `mesne_lord.requirements` (`manor_level` + `milestones`), counter-based `milestones` (`{id, counter, min}`; `slain.<class>` cross-checked against `enemy_combatants.json`), `barony.join_cooldown_days`, and `intro_campaign_switch` (`mode` switch/abandon, `repeatable`)
 - `game/config/mini_games.json` - Campaign level grids/maps/rewards plus Tower Defense starting gold and picker suffix: `tower_defense.starting_gold` (optional non-negative integer, normal-play default), `tower_defense.cost_suffix` (required non-empty display string), and optional per-level `levels[].starting_gold` / `baron_levels[].starting_gold`; resolution is level override → mini-game default → `100`
 - `game/config/registration.json` - Registration gate: `mode` (`off`/`global_code`/`invite_only`), shared `global_code`, player-generation flag + UTC daily/lifetime limits, and the bounded in-memory `create_account_rate_limit` block (IPv6 prefix, max entries, prune interval). Server-only: never included in `getGameInfo`/`getAllConfigs`.
 - `game/config/reeve.json` - Server-only Reeve advisor config: `default_style`, `hard_limits` (`max_road_link`, `max_site_scan_radius`), `tracked_resources`, `breadth_target`, `thresholds`, `producer_chains` (resource → building stage chain), and `styles` (category/action weights, `road_first_weight`, `corridor_spacing`, `max_road_link`, style text ids). Producer chains are cross-checked against `fiefdom_building_types.json`. Never included in `getGameInfo`/`getAllConfigs`.
@@ -1040,7 +1056,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/tower_defense/projectiles.json` - Projectile definitions (sprite local frame: `forward_vector` + `sprite_up_vector`)
 - `game/config/tower_defense/ui_theme.json` - Tower Defense-scoped HUD text ink + cost-badge theme: semantic `ink` roles (`primary`/`money`/`danger`) with outline/shadow paint and a `surfaces` map; dimensions are canvas units, and the theme never participates in browser-resize relayout. See `server/docs/tower_defense_ui_theme.md`.
 - `game/config/manor_ui.json` - Manor UI config (`build_order` governs the build-palette button order only — it never overrides the client's display/level/affordability filters)
-- `game/config/ui_textures.json` - Textured text-panel padding + optional per-file `texture_slice_px` border-image insets for `StoryText`/`GameText`
+- `game/config/ui_textures.json` - Textured text-panel padding + optional per-file `texture_slice_px` border-image insets for `StoryText`/`GameText`, plus the required `book` geometry block (opened/trigger images, page rectangles, single-page crop, width threshold) used by the shared bestiary; there are no runtime geometry fallbacks
 - `game/config/manor_river.json` - River templates (meandering polylines `points` + band `width`; seeded per-fiefdom with 0/90/180/270° rotation — see `server/tables/fiefdom_river.md`)
 - `game/config/portrait_frames.json` - Decorative portrait overlay geometry: per-variant overlay `image`, `image_width`/`image_height`, and the pixel `portrait` rect the portrait is mapped into (frame drawn on top — see `server/docs/portrait_frames.md`)
 - `game/config/retinue.json` - Retinue tuning: `retinue_capacity_by_level` (11 entries, manor levels 0-10; the knight is free), market params (candidates per class, max candidate level offset, grace buckets), recovery (max hours, min-deploy HP), morale contributors, sell discount, `armory_capacity`/`storage_capacity`, training (teacher/book XP grants + durations)
@@ -1087,7 +1103,8 @@ python3 tools/check_art.py --json          # machine-readable
 
 - Covers explicit config references: `fiefdom_building_types.json`
   (`image`, `construction_image`, `road_tiles`, `race_tiles`),
-  `portrait_frames.json`, `mini_games.json`, `ui_textures.json`
+  `portrait_frames.json`, `mini_games.json`, `ui_textures.json` (including the
+  bestiary `book` images)
   (`texture_prefix`), tower-defense mobs/towers/units/projectiles (`image_file`,
   incl. `area_effect.image_file`) + maps (`imageFilename`), weeding
   plants (`sprite.image_file` + `damage_sprites` variants)/tools/specials/maps,
@@ -1144,11 +1161,19 @@ class contexts cover the mechanical bulk.
    - Officials: Create `images/portraits/{portrait_id}/` directories with portrait images
    - Add at least one image file (1.png, etc.) to each required subdirectory
    - Linter will warn if required directories are missing or empty
+7. **Config data-path checklist** (required for every new or changed config block):
+   - Record the exact access path: config file key → server reader → API field → client reader.
+   - Make every reader use that same shape: server handler, client loader, `tools/check_configs.py`, `tools/check_art.py`, and docs.
+   - Add a smoke/API assertion that a non-default config value reaches the consumer; a client fallback that duplicates the shipped value is not verification.
+   - When a fallback exists, prove the configured path is active separately (for example, assert the API response or change a value outside the fallback).
+   - Run the config linter, art checker, and the relevant smoke test after the change.
 
 This ensures:
 - Config files remain syntactically valid
 - Documentation stays synchronized with actual config structure
 - The linter accurately reflects validation requirements
+- Config readers (server, client, linter, art checker) agree on one access path
+- A fallback cannot hide a broken config integration
 - Images directory matches config changes
 
 ## Current Session Context
@@ -1307,8 +1332,34 @@ Build the full game progression and content system with a working tower defense 
   whole. `client/src/minigames/tower_defense/ui_theme.ts` normalizes the config,
   resolves surfaces, applies paint-only SimpleGame effects, and draws the cost
   badge with the same outline/shadow ordering. Missing/malformed data falls back
-  to a readable built-in theme. Schema/rationale:
+  to a readable built-in theme. Affordable cost badges use `money`; unaffordable
+  badges override to `danger` and keep the red button tint (the coin-with-slash
+  marker is gone). Schema/rationale:
   `server/docs/tower_defense_ui_theme.md`; API field: `api/tdRound.md`.
+- **Responsive bestiary + initial campaign switching**: `Book.svelte` now reads
+  its opened/trigger images, page rectangles, and single-page crop from the
+  `book` block in `ui_textures.json` via `getUITextures`. The block is required;
+  the trigger stays hidden until valid config arrives and there are no runtime
+  geometry fallbacks. Viewports at least `single_page_max_width_px` wide use the
+  two-page spread; only narrower displays crop the left page at the actual
+  gutter, fit `100dvh`, lock background scroll, and close on a window-level
+  Escape with focus restoration. Swipe-to-turn uses Pointer Events with
+  `touch-action: pan-y pinch-zoom` on the Book scroll containers (plus a
+  `pan-y` fallback), window-level `pointerup`/`pointercancel`, and one-shot
+  post-swipe click suppression; there is no drag animation. New
+  `POST /api/switchInitialCampaign` changes the intro path during
+  `initial_mission`; `progression.json` `intro_campaign_switch` selects
+  `switch` (preserve progress) or `abandon` (clear the leaving campaign) and
+  `repeatable` (default true). The switch abandons active sessions without
+  recording a loss, clears `current_mini_game`, and increments
+  `character_counters["campaign.switch_count"]`; `setCharacterArchetype` is now
+  initial-selection-only. `getPlayerState.campaign_switch` drives the
+  bottom-of-campaign control. **PROG-1** is complete. The `book` config is
+  top-level: `getUITextures('book')` returns `ui_textures.json`'s `book` block
+  directly (not a nested key), and both the server and `check_art.py` use that
+  same access path. API: `api/switchInitialCampaign.md`,
+  `api/getUITextures.md`; smoke: `tools/campaign_switch_smoke.sh` plus
+  `tools/book_config_smoke.mjs`.
 - **Text cache misses are not cached**: `TextManager::get_text_resolved()` only
   caches non-empty results, and the client `loadTexts()` refuses to cache a
   batch when any requested ID is empty. A newly created `game/text` file is
@@ -1319,6 +1370,29 @@ Build the full game progression and content system with a working tower defense 
   `GameText`/`StoryText` also render `htmlContent` when `id` is set; previously
   `id`-only text was fetched but the markup guarded on `text`, so the help body
   rendered blank with only the button.
+- **Assarter N×M boards, procedural rocks, and generation-first levels**:
+  `game/config/weeding/board.json` holds the global aspect tolerance, dimension
+  bounds, default rock probability, minimum open bottom cells, and campaign
+  shape default. Maps are now image + live-area `grid_bounds` only; the level
+  definition chooses a `cols × rows` shape (exact or generated base/deltas) and
+  may override `rock_probability`, `rocks`, and `initial_plants`. Campaign
+  shapes are deterministic per level; ongoing mode receives generated
+  `board_options`. The server generates rocks at session start (or applies
+  authored rocks), accepts procedural rock placements only while every non-rock
+  cell remains reachable from the bottom and the bottom-entry minimum holds, and
+  stores the result as per-cell `is_blocked`. `WeedingGameLogic` now threads
+  `weeding_board::dimensions` through accessibility, spread, win, par, actions,
+  and board diffs; sessions require `grid_cols`/`grid_rows`. The client renders
+  rectangular boards, draws rocks from the configured
+  `images/weeding/rocks/<rock_image_file>` with a grey-circle fallback, scales
+  tool animations from cell size, rejects mid-session dimension changes, and
+  offers generated ongoing board shapes. Docs:
+  `docs/assarter_design.md`, `server/docs/weeding_levels.md`; smoke:
+  `tools/weeding_smoke.sh`.
+- **TODO backlog workflow**: root `TODO.md` is the canonical deferred-work
+  backlog. `AGENTS.md` requires agents to read it after build/verification and
+  report open items; `tools/todo_check.sh` prints them. The remaining entries
+  are the Assarter par/spread follow-ups and map-art review.
 
 #### In Progress
 - (none)
@@ -1366,8 +1440,13 @@ Build the full game progression and content system with a working tower defense 
 
 ### Relevant Files
 - `client/src/components/StoryText.svelte` / `GameText.svelte` - textured text (inline + standalone `overlay` mode)
+- `client/src/components/Book.svelte` - config-driven responsive bestiary (spread + narrow-display single-page crop, Pointer Events swipe, window Escape)
+- `client/src/lib/book_layout.ts` - book config normalization, crop/page CSS geometry, layout mode/page-step helpers
+- `client/src/minigames/CampaignSwitchControl.svelte` - bottom-of-campaign intro switch control + confirmation
+- `server/docs/campaign_switch.md` - intro campaign switch config, server behavior, and data effects
+- `tools/book_config_smoke.mjs` - public `getUITextures('book')` geometry regression assertion
 - `client/src/components/TextOverlayFrame.svelte` / `TextOverlayButton.svelte` - text-overlay backdrop and optional image-backed dismiss button
-- `game/config/ui_textures.json` / `api/getUITextures.md` - texture padding, per-file `texture_slice_px` border-image insets, and optional `button` plaque config
+- `game/config/ui_textures.json` / `api/getUITextures.md` - texture padding, per-file `texture_slice_px` border-image insets, optional `button` plaque config, and the bestiary `book` geometry block
 - `client/src/lib/text_texture.ts` - shared content-driven texture selection + 9-slice layout math
 - `client/src/components/StoryText.svelte` / `GameText.svelte` - textured panels using `border-image` 9-slicing
 - `tools/install.sh` - deployment only: builds the client, uploads R2/Pages, mirrors game content, pulls the prebuilt server image, writes compose/env, restarts

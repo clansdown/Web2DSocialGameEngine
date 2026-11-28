@@ -8,12 +8,23 @@ int compute_base_reward_pence(const nlohmann::json& ongoing_config, int difficul
     if (ongoing_config.is_null()) return 0;
 
     int table_reward = 0;
+    bool found = false;
     if (ongoing_config.contains("size_options") && ongoing_config["size_options"].is_array()) {
         for (const auto& opt : ongoing_config["size_options"]) {
             if (opt.value("value", -1) == size) {
                 table_reward = opt.value("reward_pence", 0);
+                found = true;
                 break;
             }
+        }
+    }
+
+    // Weeding ongoing boards are generated from tile counts rather than a
+    // fixed size table. Configs that opt in use this tile-count fallback.
+    if (!found && ongoing_config.contains("tiles_per_reward_pence")) {
+        int tiles_per = ongoing_config.value("tiles_per_reward_pence", 0);
+        if (tiles_per > 0) {
+            table_reward = std::max(1, size / tiles_per);
         }
     }
 

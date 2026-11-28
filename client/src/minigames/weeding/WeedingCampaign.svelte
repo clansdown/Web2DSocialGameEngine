@@ -3,6 +3,7 @@
   import { loadTexts } from '../../lib/text';
   import GameText from '../../components/GameText.svelte';
   import Book from '../../components/Book.svelte';
+  import CampaignSwitchControl from '../CampaignSwitchControl.svelte';
   import MiniGameHomeButton from '../MiniGameHomeButton.svelte';
   import { asset_url } from '../../lib/public_urls';
 
@@ -142,4 +143,6 @@
       <GameText text={infoText} />
     </div>
   {/if}
+
+  <CampaignSwitchControl />
 </div>

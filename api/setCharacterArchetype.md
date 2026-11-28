@@ -44,12 +44,15 @@ Sets a character's starting path (archetype), which determines which mini-game t
 { "status": "ok", "error": "character_id required" }
 { "status": "ok", "error": "archetype must be 'wolf_warden' or 'assarter'" }
 { "status": "ok", "error": "Character does not belong to this user" }
+{ "status": "ok", "error": "archetype_already_set" }
 ```
 
 ## Notes
 
 - Archetype is stored in the `characters` table's `archetype` column
 - Can only be set once — NULL means unset, otherwise the path is chosen
+- After a path is set, use `/api/switchInitialCampaign` to change it during
+  `initial_mission`
 - The client uses this to determine which mini-game to show:
   - `wolf_warden` → tower defense
   - `assarter` → weeding

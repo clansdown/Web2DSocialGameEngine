@@ -149,6 +149,11 @@ ApiResponse handleSetCharacterArchetype(GameConfigCache& config_cache, const nlo
                                          const ClientInfo& client,
                                          const std::optional<std::string>& new_token);
 
+ApiResponse handleSwitchInitialCampaign(GameConfigCache& config_cache, const nlohmann::json& body,
+                                        const std::optional<std::string>& username,
+                                        const ClientInfo& client,
+                                        const std::optional<std::string>& new_token);
+
 ApiResponse handleGetBaronies(GameConfigCache& config_cache, const nlohmann::json& body,
                                const std::optional<std::string>& username,
                                const ClientInfo& client,
@@ -471,6 +476,7 @@ inline std::unordered_map<std::string, ApiHandler> getEndpointHandlers(GameConfi
     add("getTexts",               [&](GameConfigCache& c, Json b, Username u, Client cl, Token t) { return handleGetTexts(c, b, u, cl, t); });
     add("getCharacterTexts",      [&](GameConfigCache& c, Json b, Username u, Client cl, Token t) { return handleGetCharacterTexts(c, b, u, cl, t); });
     add("setCharacterArchetype",  [&](GameConfigCache& c, Json b, Username u, Client cl, Token t) { return handleSetCharacterArchetype(c, b, u, cl, t); });
+    add("switchInitialCampaign",  [&](GameConfigCache& c, Json b, Username u, Client cl, Token t) { return handleSwitchInitialCampaign(c, b, u, cl, t); });
     add("setFiefdomImport",       [&](GameConfigCache& c, Json b, Username u, Client cl, Token t) { return handleSetFiefdomImport(c, b, u, cl, t); });
     add("setFiefdomReserve",      [&](GameConfigCache& c, Json b, Username u, Client cl, Token t) { return handleSetFiefdomReserve(c, b, u, cl, t); });
     add("setBuildingOutputRate",  [&](GameConfigCache& c, Json b, Username u, Client cl, Token t) { return handleSetBuildingOutputRate(c, b, u, cl, t); });

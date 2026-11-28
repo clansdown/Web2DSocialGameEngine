@@ -660,7 +660,8 @@ On startup, the server loads game configuration and image data from the
     - `mini_games.json` - Mini-game definitions including level grids, default campaign rewards, replay config, and an optional `image` field (client-facing card image path)
     - `tower_defense/spawn_schedules/` and `weeding/*_marche.json` - Campaign quest files. They may override the default level reward (`levels.<id>.reward` then `default_level_reward`) and the one-time `completion_bonus`; see `docs/mini_game_rewards.md`
     - `tower_defense/ongoing.json` - Ongoing-mode options for Tower Defense (difficulty/size availability + silver reward tables)
-    - `weeding/ongoing.json` - Ongoing-mode options for Assarting (difficulty/size availability + silver reward tables)
+    - `weeding/board.json` - Global Assarter board-generation settings (aspect tolerance, dimension bounds, rock probability, bottom-entry minimum)
+    - `weeding/ongoing.json` - Ongoing-mode options for Assarting (difficulty, generated board rules, tile-count silver rewards)
      - `economy.json` - Economy config including the `currency` block (old-English ratios: 12 pence/shillling, 20 shillings/pound, 240 pence/gold), `import_prices` (per-resource cost to buy shortfalls — plain numbers are gold prices, money objects `{gold, shillings, pence}` are paid from the silver-pence wallet, e.g. `grain: {"shillings": 1}`; prices deflate as production scales up, anchored to grain), `export_prices` (optional per-resource explicit sell prices, same money-form as import_prices), `export_sell_multipliers` (optional per-resource sell ratios of the import price — e.g. `ironwork: 0.25` sells at 25% of import), `export_sell_multiplier` (0.5 default; excess above reserve sells at `export_prices` → `export_sell_multipliers` → `export_sell_multiplier` × import price), `default_reserves` (per-resource stockpile minimums), `starting_resources` (per-resource starting balances for a newly created fiefdom — currently gold 5, all others 0), `combatant_upkeep_priority`, and `reward_pools` (diminishing-returns limits)
     - `tower_defense/maps/` - Tower defense map metadata JSON files (per-file mtime; reloads in place and via SIGHUP)
     - `combat/rulesets.json` - Realtime combat mission rules (mode, death handling, caps, duration — see `docs/combat_rulesets.md`)
@@ -704,8 +705,11 @@ shillings/pound). The server is authoritative for rewards:
 
 - Options (available difficulties/sizes) and base reward tables come from
   `tower_defense/ongoing.json` and `weeding/ongoing.json`; the server rejects
-  any `difficulty`/`rounds`/`grid_size` not offered by these configs.
-- Reward formula: `base_pence = size_reward_pence + difficulty_coeff_pence × (difficulty − 1)`.
+  any difficulty or board option not offered by these configs. Weeding board
+  options are generated from the map live-area aspect and the global board
+  settings.
+- Reward formula for Tower Defense: `base_pence = size_reward_pence + difficulty_coeff_pence × (difficulty − 1)`.
+  Weeding uses its generated tile count: `max(1, tile_count / tiles_per_reward_pence)` plus the difficulty coefficient.
 - The client queries `/api/estimateOngoingRewards` (read-only) to preview the
   expected payout, which is adjusted for the character's reward pool.
 - **Diminishing returns** are enforced entirely server-side and shared across
@@ -714,7 +718,7 @@ shillings/pound). The server is authoritative for rewards:
   gives the first 15 wins full rewards, the next 5 half (rounded down, min 1
   penny), and everything after a quarter (rounded down, min 1 penny).
 - Payouts are computed at completion from server-owned session data (TD:
-  `game_sessions.difficulty`/`total_rounds`; weeding: session `difficulty`/`grid_size`)
+  `game_sessions.difficulty`/`total_rounds`; weeding: session `difficulty` + `grid_cols`/`grid_rows`)
   and credited to the fiefdom's `silver_pence` balance when the character has a
   fiefdom (during `land_patent`, pre-manor, rewards are display-only).
 

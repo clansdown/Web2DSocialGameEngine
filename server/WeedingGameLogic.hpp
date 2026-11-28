@@ -5,14 +5,10 @@
 #include <set>
 #include <random>
 #include "GameConfigCache.hpp"
+#include "WeedingBoard.hpp"
 
 // Forward declare sqlite
 namespace sqlite { class database; }
-
-struct WeedingBoard {
-    int grid_size;
-    nlohmann::json board;  // 2D array: each cell = { plant_type, progress, actions_needed, is_smother_crop, is_blocked, is_accessible }
-};
 
 struct WeedingActionRequest {
     std::string action_type;  // "use_tool", "switch_tool", "plant", "forfeit"
@@ -38,26 +34,38 @@ struct WeedingActionResult {
 
 namespace weeding_logic {
 
-// Initialize a fresh board for a given level
+// Initialize a fresh board for a given level instance. Rocks are either the
+// explicit authored list or procedurally generated from rock_probability.
 nlohmann::json initialize_board(
     const config_snapshot& config_cache,
-    int grid_size,
-    const std::vector<std::pair<int, int>>& out_of_bounds,
+    const weeding_board::dimensions& dims,
+    const std::vector<std::pair<int, int>>& explicit_rocks,
+    const std::vector<weeding_board::plant_placement>& explicit_plants,
     int difficulty,
     const nlohmann::json& allowed_weeds,
+    double rock_probability,
+    int min_open_bottom_cells,
     std::mt19937& rng
 );
 
 // Compute accessibility mask (flood-fill from bottom row through empty/smother squares)
-void compute_accessibility(nlohmann::json& board, int grid_size);
+void compute_accessibility(nlohmann::json& board, const weeding_board::dimensions& dims);
 
 // Estimate how many rounds par should be to clear all weeds
 // Includes tool switch costs (+1 per unique weed type per row) and
 // compounding plant spread penalty: base * (1 + weighted_spread)^2
-int estimate_weed_clearing_rounds(const nlohmann::json& board, int grid_size, const nlohmann::json& plants_config, int difficulty);
+int estimate_weed_clearing_rounds(
+    const nlohmann::json& board,
+    const weeding_board::dimensions& dims,
+    const nlohmann::json& plants_config,
+    int difficulty);
 
 // Validate that a target square is accessible
-bool is_accessible(const nlohmann::json& board, int grid_size, int x, int y);
+bool is_accessible(
+    const nlohmann::json& board,
+    const weeding_board::dimensions& dims,
+    int x,
+    int y);
 
 // Process a single action and return updated state
 WeedingActionResult process_action(
@@ -68,13 +76,20 @@ WeedingActionResult process_action(
     bool track_changes = true
 );
 
-// Run plant spread on an empty-squares
-void run_plant_spread(nlohmann::json& board, int grid_size, const nlohmann::json& plants_config, std::mt19937& rng);
+// Run plant spread on empty squares
+void run_plant_spread(
+    nlohmann::json& board,
+    const weeding_board::dimensions& dims,
+    const nlohmann::json& plants_config,
+    std::mt19937& rng);
 
 // Check win: no non-blocked cell has a weed (empty or smother crop = win)
-bool check_win(const nlohmann::json& board, int grid_size);
+bool check_win(const nlohmann::json& board, const weeding_board::dimensions& dims);
 
 // Extract board_changes from a diff between old and new board states
-std::vector<nlohmann::json> extract_board_changes(const nlohmann::json& old_board, const nlohmann::json& new_board, int grid_size);
+std::vector<nlohmann::json> extract_board_changes(
+    const nlohmann::json& old_board,
+    const nlohmann::json& new_board,
+    const weeding_board::dimensions& dims);
 
 } // namespace weeding_logic

@@ -153,6 +153,7 @@ config_handle config_snapshot::getWeedingPlants() const { return get("weeding/pl
 config_handle config_snapshot::getWeedingTools() const { return get("weeding/tools.json"); }
 config_handle config_snapshot::getWeedingSpecials() const { return get("weeding/specials.json"); }
 config_handle config_snapshot::getWeedingOngoing() const { return get("weeding/ongoing.json"); }
+config_handle config_snapshot::getWeedingBoard() const { return get("weeding/board.json"); }
 config_handle config_snapshot::getEconomyConfig() const { return get("economy.json"); }
 config_handle config_snapshot::getRetinueConfig() const { return get("retinue.json"); }
 config_handle config_snapshot::getEquipmentConfig() const { return get("equipment.json"); }
@@ -343,6 +344,7 @@ bool GameConfigCache::initialize(const std::string& config_dir) {
         "weeding/tools.json",
         "weeding/specials.json",
         "weeding/ongoing.json",
+        "weeding/board.json",
         "economy.json",
         "retinue.json",
         "equipment.json",

@@ -119,6 +119,53 @@ PlayerGameStateRow get_player_game_state(sqlite::database& db, int character_id)
     return state;
 }
 
+std::optional<std::string> get_character_archetype(sqlite::database& db, int character_id) {
+    std::optional<std::string> archetype;
+    db << "SELECT archetype FROM characters WHERE id = ?;"
+       << character_id
+       >> [&](std::optional<std::string> value) { archetype = std::move(value); };
+    return archetype;
+}
+
+int abandon_active_sessions(sqlite::database& db, int character_id, int64_t timestamp) {
+    int game_count = 0;
+    db << "SELECT COUNT(*) FROM game_sessions "
+          "WHERE character_id = ? AND state = 'active';"
+       << character_id >> [&](int count) { game_count = count; };
+
+    int weeding_count = 0;
+    db << "SELECT COUNT(*) FROM weeding_sessions "
+          "WHERE character_id = ? AND state = 'active';"
+       << character_id >> [&](int count) { weeding_count = count; };
+
+    if (game_count > 0) {
+        db << "UPDATE game_sessions SET state = 'abandoned', last_activity = ? "
+              "WHERE character_id = ? AND state = 'active';"
+           << timestamp << character_id;
+    }
+    if (weeding_count > 0) {
+        db << "UPDATE weeding_sessions SET state = 'abandoned', last_activity = ? "
+              "WHERE character_id = ? AND state = 'active';"
+           << timestamp << character_id;
+    }
+    return game_count + weeding_count;
+}
+
+int delete_mini_game_progress(sqlite::database& db, int character_id,
+                              const std::string& mini_game) {
+    if (mini_game.empty()) return 0;
+    int count = 0;
+    db << "SELECT COUNT(*) FROM mini_game_progress "
+          "WHERE character_id = ? AND mini_game = ?;"
+       << character_id << mini_game >> [&](int value) { count = value; };
+    if (count > 0) {
+        db << "DELETE FROM mini_game_progress "
+              "WHERE character_id = ? AND mini_game = ?;"
+           << character_id << mini_game;
+    }
+    return count;
+}
+
 void create_player_game_state(sqlite::database& db, int character_id) {
     auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 

@@ -2626,6 +2626,214 @@ class ConfigValidator:
 
         return valid
 
+    def _validate_ui_book(self, file: Path, book: object) -> bool:
+        """Validate the geometry used by the shared bestiary Book component."""
+        if not isinstance(book, dict):
+            self._add_issue(file, 1, None, "'book' must be an object", Severity.ERROR)
+            return False
+
+        valid: bool = True
+        allowed: set[str] = {
+            "opened_image",
+            "opened_image_width",
+            "opened_image_height",
+            "trigger_image",
+            "trigger_image_width",
+            "trigger_image_height",
+            "page_rects",
+            "single_page_max_width_px",
+            "single_page",
+        }
+        for key in book:
+            if key not in allowed:
+                self._add_issue(
+                    file, 1, None,
+                    f"'book.{key}' is not a recognized geometry key",
+                    Severity.ERROR,
+                )
+                valid = False
+
+        for image_key in ("opened_image", "trigger_image"):
+            image_value: object = book.get(image_key)
+            if not isinstance(image_value, str) or not image_value:
+                self._add_issue(
+                    file, 1, None,
+                    f"'book.{image_key}' must be a non-empty string",
+                    Severity.ERROR,
+                )
+                valid = False
+
+        for dimension_key in (
+            "opened_image_width",
+            "opened_image_height",
+            "trigger_image_width",
+            "trigger_image_height",
+        ):
+            dimension: object = book.get(dimension_key)
+            if (
+                isinstance(dimension, bool)
+                or not isinstance(dimension, int)
+                or dimension <= 0
+            ):
+                self._add_issue(
+                    file, 1, None,
+                    f"'book.{dimension_key}' must be a positive integer",
+                    Severity.ERROR,
+                )
+                valid = False
+
+        max_width: object = book.get("single_page_max_width_px")
+        if (
+            isinstance(max_width, bool)
+            or not isinstance(max_width, int)
+            or max_width <= 0
+        ):
+            self._add_issue(
+                file, 1, None,
+                "'book.single_page_max_width_px' must be a positive integer",
+                Severity.ERROR,
+            )
+            valid = False
+
+        opened_width: object = book.get("opened_image_width")
+        opened_height: object = book.get("opened_image_height")
+        if (
+            isinstance(opened_width, bool)
+            or not isinstance(opened_width, int)
+            or opened_width <= 0
+            or isinstance(opened_height, bool)
+            or not isinstance(opened_height, int)
+            or opened_height <= 0
+        ):
+            return False
+
+        def validate_rect(rect: object, path: str, bounds_w: int, bounds_h: int) -> bool:
+            if not isinstance(rect, dict):
+                self._add_issue(file, 1, None, f"'{path}' must be an object", Severity.ERROR)
+                return False
+            ok = True
+            values: dict[str, float] = {}
+            for field in ("x", "y", "width", "height"):
+                value: object = rect.get(field)
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    self._add_issue(
+                        file, 1, None,
+                        f"'{path}.{field}' must be a number",
+                        Severity.ERROR,
+                    )
+                    ok = False
+                    continue
+                values[field] = float(value)
+            if not ok:
+                return False
+            if values["width"] <= 0 or values["height"] <= 0:
+                self._add_issue(
+                    file, 1, None,
+                    f"'{path}.width' and '{path}.height' must be positive",
+                    Severity.ERROR,
+                )
+                ok = False
+            if values["x"] < 0 or values["y"] < 0:
+                self._add_issue(
+                    file, 1, None,
+                    f"'{path}.x' and '{path}.y' must be non-negative",
+                    Severity.ERROR,
+                )
+                ok = False
+            if values["x"] + values["width"] > bounds_w + 0.001:
+                self._add_issue(
+                    file, 1, None,
+                    f"'{path}' extends past the opened image width",
+                    Severity.ERROR,
+                )
+                ok = False
+            if values["y"] + values["height"] > bounds_h + 0.001:
+                self._add_issue(
+                    file, 1, None,
+                    f"'{path}' extends past the opened image height",
+                    Severity.ERROR,
+                )
+                ok = False
+            return ok
+
+        page_rects: object = book.get("page_rects")
+        left_rect: object = None
+        right_rect: object = None
+        if not isinstance(page_rects, dict):
+            self._add_issue(
+                file, 1, None,
+                "'book.page_rects' must be an object with left/right entries",
+                Severity.ERROR,
+            )
+            valid = False
+        else:
+            left_rect = page_rects.get("left")
+            right_rect = page_rects.get("right")
+            valid = validate_rect(
+                left_rect, "book.page_rects.left", int(opened_width), int(opened_height)
+            ) and valid
+            valid = validate_rect(
+                right_rect, "book.page_rects.right", int(opened_width), int(opened_height)
+            ) and valid
+
+        single: object = book.get("single_page")
+        crop: object = None
+        page_name: object = None
+        if not isinstance(single, dict):
+            self._add_issue(
+                file, 1, None,
+                "'book.single_page' must be an object",
+                Severity.ERROR,
+            )
+            valid = False
+        else:
+            crop = single.get("crop")
+            page_name = single.get("page")
+            if page_name not in ("left", "right"):
+                self._add_issue(
+                    file, 1, None,
+                    "'book.single_page.page' must be 'left' or 'right'",
+                    Severity.ERROR,
+                )
+                valid = False
+            valid = validate_rect(
+                crop, "book.single_page.crop", int(opened_width), int(opened_height)
+            ) and valid
+
+        if (
+            isinstance(crop, dict)
+            and page_name in ("left", "right")
+            and isinstance(page_rects, dict)
+        ):
+            selected_page: object = page_rects.get(page_name)
+            if isinstance(selected_page, dict):
+                try:
+                    crop_x = float(crop.get("x", 0))
+                    crop_y = float(crop.get("y", 0))
+                    crop_w = float(crop.get("width", 0))
+                    crop_h = float(crop.get("height", 0))
+                    page_x = float(selected_page.get("x", 0))
+                    page_y = float(selected_page.get("y", 0))
+                    page_w = float(selected_page.get("width", 0))
+                    page_h = float(selected_page.get("height", 0))
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    if (
+                        page_x < crop_x
+                        or page_y < crop_y
+                        or page_x + page_w > crop_x + crop_w + 0.001
+                        or page_y + page_h > crop_y + crop_h + 0.001
+                    ):
+                        self._add_issue(
+                            file, 1, None,
+                            "'book.single_page.page' rect must fit inside the crop",
+                            Severity.ERROR,
+                        )
+                        valid = False
+
+        return valid
+
     def validate_ui_textures(self, file: Path, content: str) -> bool:
         """Validate ui_textures.json (textured panel padding and slice insets).
 
@@ -2633,6 +2841,9 @@ class ConfigValidator:
         the source-image border slices used by CSS border-image; the values must
         be positive integers. The component-level padding remains the text safe
         area and is also the fallback when a texture has no per-file entry.
+
+        The special `book` component uses source-image page rectangles and a
+        single-page crop instead of a texture prefix; see `_validate_ui_book`.
         """
         data: JsonDataType = self._validate_json(content, file)
         if data is None:
@@ -2643,6 +2854,14 @@ class ConfigValidator:
             return False
 
         valid: bool = True
+        if "book" not in data:
+            self._add_issue(
+                file, 1, None,
+                "Missing required 'book' geometry block",
+                Severity.ERROR,
+            )
+            valid = False
+
         for component_id, component in data.items():
             if not isinstance(component_id, str) or not component_id:
                 self._add_issue(file, 1, None, "Component ids must be non-empty strings", Severity.ERROR)
@@ -2655,6 +2874,10 @@ class ConfigValidator:
                     Severity.ERROR,
                 )
                 valid = False
+                continue
+
+            if component_id == "book":
+                valid = self._validate_ui_book(file, component) and valid
                 continue
 
             prefix = component.get("texture_prefix")
@@ -4783,6 +5006,326 @@ class ConfigValidator:
                 elif len(text_outro) == 0:
                     self._add_issue(file, 1, None, f"Level '{level_key}'.text_outro must not be empty", Severity.ERROR)
 
+            map_name: object = level_data.get("map")
+            if isinstance(map_name, str) and map_name:
+                map_path: Path = file.parent / "maps" / map_name
+                if not map_path.exists():
+                    self._add_issue(file, 1, None, f"Level '{level_key}'.map references missing file '{map_name}'", Severity.ERROR)
+
+            self._validate_weeding_level_generation(file, level_key, level_data)
+
+    def validate_weeding_board_config(self, file: Path) -> None:
+        """Validate weeding/board.json (global Assarter board settings)."""
+        try:
+            content: str = file.read_text(encoding="utf-8")
+        except Exception as e:
+            self._add_issue(file, 1, None, f"Failed to read file: {e}", Severity.ERROR)
+            return
+
+        data: object = self._validate_json(content, file)
+        if data is None:
+            return
+        if not isinstance(data, dict):
+            self._add_issue(file, 1, None, "Expected object with board settings", Severity.ERROR)
+            return
+
+        tolerance: object = data.get("aspect_ratio_tolerance")
+        if not isinstance(tolerance, (int, float)) or tolerance < 0:
+            self._add_issue(file, 1, None, "'aspect_ratio_tolerance' must be a non-negative number", Severity.ERROR)
+
+        min_dim: object = data.get("min_grid_dimension")
+        max_dim: object = data.get("max_grid_dimension")
+        if not isinstance(min_dim, int) or min_dim < 1:
+            self._add_issue(file, 1, None, "'min_grid_dimension' must be a positive integer", Severity.ERROR)
+        if not isinstance(max_dim, int) or max_dim < 1:
+            self._add_issue(file, 1, None, "'max_grid_dimension' must be a positive integer", Severity.ERROR)
+        if isinstance(min_dim, int) and isinstance(max_dim, int) and min_dim > max_dim:
+            self._add_issue(file, 1, None, "'min_grid_dimension' must be <= 'max_grid_dimension'", Severity.ERROR)
+
+        rock_prob: object = data.get("default_rock_probability")
+        if not isinstance(rock_prob, (int, float)) or rock_prob < 0 or rock_prob > 1:
+            self._add_issue(file, 1, None, "'default_rock_probability' must be a number in 0..1", Severity.ERROR)
+
+        min_bottom: object = data.get("min_open_bottom_cells")
+        if not isinstance(min_bottom, int) or min_bottom < 1:
+            self._add_issue(file, 1, None, "'min_open_bottom_cells' must be a positive integer", Severity.ERROR)
+
+        rock_image: object = data.get("rock_image_file")
+        if rock_image is not None and not isinstance(rock_image, str):
+            self._add_issue(file, 1, None, "'rock_image_file' must be a string", Severity.ERROR)
+
+        campaign = data.get("campaign_board")
+        if campaign is not None:
+            if not isinstance(campaign, dict):
+                self._add_issue(file, 1, None, "'campaign_board' must be an object", Severity.ERROR)
+            else:
+                self._validate_weeding_shape_rule(file, "campaign_board", campaign, allow_exact=False)
+
+        self.validated_files.append(file)
+
+    def _validate_weeding_shape_rule(
+        self,
+        file: Path,
+        label: str,
+        rule: object,
+        allow_exact: bool
+    ) -> None:
+        if not isinstance(rule, dict):
+            self._add_issue(file, 1, None, f"'{label}' must be an object", Severity.ERROR)
+            return
+
+        has_exact = "grid_cols" in rule or "grid_rows" in rule
+        has_base = "base_cols" in rule or "base_rows" in rule
+        if has_exact and has_base:
+            self._add_issue(file, 1, None, f"'{label}' cannot mix exact grid_* and base_* fields", Severity.ERROR)
+            return
+        if has_exact:
+            if not allow_exact:
+                self._add_issue(file, 1, None, f"'{label}' must use base_* fields", Severity.ERROR)
+            cols: object = rule.get("grid_cols")
+            rows: object = rule.get("grid_rows")
+            if not isinstance(cols, int) or cols < 1:
+                self._add_issue(file, 1, None, f"'{label}.grid_cols' must be a positive integer", Severity.ERROR)
+            if not isinstance(rows, int) or rows < 1:
+                self._add_issue(file, 1, None, f"'{label}.grid_rows' must be a positive integer", Severity.ERROR)
+            return
+        if has_base:
+            base_cols: object = rule.get("base_cols")
+            base_rows: object = rule.get("base_rows")
+            if not isinstance(base_cols, int) or base_cols < 1:
+                self._add_issue(file, 1, None, f"'{label}.base_cols' must be a positive integer", Severity.ERROR)
+            if not isinstance(base_rows, int) or base_rows < 1:
+                self._add_issue(file, 1, None, f"'{label}.base_rows' must be a positive integer", Severity.ERROR)
+            for key in ("max_col_delta", "max_row_delta"):
+                value: object = rule.get(key, 0)
+                if not isinstance(value, int) or value < 0:
+                    self._add_issue(file, 1, None, f"'{label}.{key}' must be a non-negative integer", Severity.ERROR)
+            return
+        self._add_issue(file, 1, None, f"'{label}' must define grid_cols/grid_rows or base_cols/base_rows", Severity.ERROR)
+
+    def validate_weeding_map(self, file: Path) -> None:
+        """Validate a weeding map: image plus a normalized live-area rectangle."""
+        try:
+            content: str = file.read_text(encoding="utf-8")
+        except Exception as e:
+            self._add_issue(file, 1, None, f"Failed to read file: {e}", Severity.ERROR)
+            return
+
+        data: object = self._validate_json(content, file)
+        if data is None:
+            return
+        if not isinstance(data, dict):
+            self._add_issue(file, 1, None, "Expected object with map metadata", Severity.ERROR)
+            return
+
+        if not isinstance(data.get("id"), str) or not data.get("id"):
+            self._add_issue(file, 1, None, "Missing required string 'id'", Severity.ERROR)
+        if not isinstance(data.get("image_file"), str) or not data.get("image_file"):
+            self._add_issue(file, 1, None, "Missing required string 'image_file'", Severity.ERROR)
+
+        bounds: object = data.get("grid_bounds")
+        if not isinstance(bounds, dict):
+            self._add_issue(file, 1, None, "Missing required object 'grid_bounds'", Severity.ERROR)
+        else:
+            values: dict[str, float] = {}
+            for key in ("x", "y", "width", "height"):
+                value: object = bounds.get(key)
+                if not isinstance(value, (int, float)):
+                    self._add_issue(file, 1, None, f"'grid_bounds.{key}' must be a number", Severity.ERROR)
+                    continue
+                values[key] = float(value)
+            if len(values) == 4:
+                if values["x"] < 0 or values["y"] < 0:
+                    self._add_issue(file, 1, None, "'grid_bounds.x/y' must be non-negative", Severity.ERROR)
+                if values["width"] <= 0 or values["height"] <= 0:
+                    self._add_issue(file, 1, None, "'grid_bounds.width/height' must be positive", Severity.ERROR)
+                if values["x"] + values["width"] > 1.0001 or values["y"] + values["height"] > 1.0001:
+                    self._add_issue(file, 1, None, "'grid_bounds' must fit inside the normalized 0..1 canvas", Severity.ERROR)
+
+        self.validated_files.append(file)
+
+    def _load_weeding_board_settings(self, level_file: Path) -> dict[str, float]:
+        defaults: dict[str, float] = {
+            "aspect_ratio_tolerance": 0.30,
+            "min_grid_dimension": 3,
+            "max_grid_dimension": 12,
+        }
+        board_file: Path = level_file.parent / "board.json"
+        if not board_file.exists():
+            return defaults
+        try:
+            data: object = json.loads(board_file.read_text(encoding="utf-8"))
+        except Exception:
+            return defaults
+        if not isinstance(data, dict):
+            return defaults
+        for key in defaults:
+            value: object = data.get(key)
+            if isinstance(value, (int, float)):
+                defaults[key] = float(value)
+        return defaults
+
+    def _weeding_rocks_connected(
+        self,
+        cols: int,
+        rows: int,
+        rocks: set[tuple[int, int]]
+    ) -> tuple[bool, int]:
+        bottom = rows - 1
+        open_bottom = sum(1 for x in range(cols) if (x, bottom) not in rocks)
+        if open_bottom == 0:
+            return False, 0
+        visited: set[tuple[int, int]] = set()
+        queue: list[tuple[int, int]] = [
+            (x, bottom) for x in range(cols) if (x, bottom) not in rocks
+        ]
+        visited.update(queue)
+        while queue:
+            x, y = queue.pop()
+            for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+                nx, ny = x + dx, y + dy
+                if nx < 0 or nx >= cols or ny < 0 or ny >= rows:
+                    continue
+                if (nx, ny) in rocks or (nx, ny) in visited:
+                    continue
+                visited.add((nx, ny))
+                queue.append((nx, ny))
+        total_open = cols * rows - len(rocks)
+        return len(visited) == total_open, open_bottom
+
+    def _validate_weeding_level_generation(
+        self,
+        file: Path,
+        level_key: str,
+        level_data: dict[str, object]
+    ) -> None:
+        board_rule: object = level_data.get("board")
+        exact_cols: int | None = None
+        exact_rows: int | None = None
+
+        if board_rule is not None:
+            self._validate_weeding_shape_rule(
+                file, f"Level '{level_key}'.board", board_rule, allow_exact=True
+            )
+            if isinstance(board_rule, dict) and "grid_cols" in board_rule and "grid_rows" in board_rule:
+                cols_value: object = board_rule.get("grid_cols")
+                rows_value: object = board_rule.get("grid_rows")
+                if isinstance(cols_value, int) and isinstance(rows_value, int):
+                    exact_cols = cols_value
+                    exact_rows = rows_value
+
+        rock_probability: object = level_data.get("rock_probability")
+        if rock_probability is not None:
+            if not isinstance(rock_probability, (int, float)) or rock_probability < 0 or rock_probability > 1:
+                self._add_issue(file, 1, None, f"Level '{level_key}'.rock_probability must be a number in 0..1", Severity.ERROR)
+
+        rocks: set[tuple[int, int]] = set()
+        rocks_value: object = level_data.get("rocks")
+        if rocks_value is not None:
+            if not isinstance(rocks_value, list):
+                self._add_issue(file, 1, None, f"Level '{level_key}'.rocks must be an array", Severity.ERROR)
+            else:
+                for idx, rock in enumerate(rocks_value):
+                    if not isinstance(rock, dict):
+                        self._add_issue(file, 1, None, f"Level '{level_key}'.rocks[{idx}] must be an object", Severity.ERROR)
+                        continue
+                    x_value: object = rock.get("x")
+                    y_value: object = rock.get("y")
+                    if not isinstance(x_value, int) or x_value < 0 or not isinstance(y_value, int) or y_value < 0:
+                        self._add_issue(file, 1, None, f"Level '{level_key}'.rocks[{idx}] requires non-negative integer x/y", Severity.ERROR)
+                        continue
+                    if exact_cols is not None and exact_rows is not None:
+                        if x_value >= exact_cols or y_value >= exact_rows:
+                            self._add_issue(file, 1, None, f"Level '{level_key}'.rocks[{idx}] is outside the board", Severity.ERROR)
+                    rocks.add((x_value, y_value))
+
+        plants_by_id: dict[str, object] = {}
+        plants_file: Path = file.parent / "plants.json"
+        if plants_file.exists():
+            try:
+                plants_data: object = json.loads(plants_file.read_text(encoding="utf-8"))
+            except Exception:
+                plants_data = None
+            if isinstance(plants_data, dict):
+                plants_by_id = {
+                    str(plant_id): plant_cfg
+                    for plant_id, plant_cfg in plants_data.items()
+                }
+
+        plants_value: object = level_data.get("initial_plants")
+        seen_plants: set[tuple[int, int]] = set()
+        if plants_value is not None:
+            if not isinstance(plants_value, list):
+                self._add_issue(file, 1, None, f"Level '{level_key}'.initial_plants must be an array", Severity.ERROR)
+            else:
+                for idx, plant in enumerate(plants_value):
+                    if not isinstance(plant, dict):
+                        self._add_issue(file, 1, None, f"Level '{level_key}'.initial_plants[{idx}] must be an object", Severity.ERROR)
+                        continue
+                    x_value: object = plant.get("x")
+                    y_value: object = plant.get("y")
+                    plant_id: object = plant.get("plant")
+                    if not isinstance(plant_id, str) or not plant_id:
+                        self._add_issue(file, 1, None, f"Level '{level_key}'.initial_plants[{idx}].plant must be a non-empty string", Severity.ERROR)
+                    elif plant_id not in plants_by_id:
+                        self._add_issue(file, 1, None, f"Level '{level_key}'.initial_plants[{idx}].plant '{plant_id}' is not defined in plants.json", Severity.ERROR)
+                    else:
+                        plant_cfg: object = plants_by_id[plant_id]
+                        is_smother: bool = (
+                            isinstance(plant_cfg, dict)
+                            and bool(plant_cfg.get("is_smother_crop"))
+                        )
+                        allowed_weeds: object = level_data.get("allowed_weeds")
+                        allowed_smother: object = level_data.get("allowed_smother_crops")
+                        if is_smother and isinstance(allowed_smother, list) and plant_id not in allowed_smother:
+                            self._add_issue(file, 1, None, f"Level '{level_key}'.initial_plants[{idx}].plant '{plant_id}' is not in allowed_smother_crops", Severity.ERROR)
+                        if not is_smother and isinstance(allowed_weeds, list) and plant_id not in allowed_weeds:
+                            self._add_issue(file, 1, None, f"Level '{level_key}'.initial_plants[{idx}].plant '{plant_id}' is not in allowed_weeds", Severity.ERROR)
+                    if not isinstance(x_value, int) or x_value < 0 or not isinstance(y_value, int) or y_value < 0:
+                        self._add_issue(file, 1, None, f"Level '{level_key}'.initial_plants[{idx}] requires non-negative integer x/y", Severity.ERROR)
+                        continue
+                    if exact_cols is not None and exact_rows is not None:
+                        if x_value >= exact_cols or y_value >= exact_rows:
+                            self._add_issue(file, 1, None, f"Level '{level_key}'.initial_plants[{idx}] is outside the board", Severity.ERROR)
+                    if (x_value, y_value) in seen_plants:
+                        self._add_issue(file, 1, None, f"Level '{level_key}' has duplicate initial plant at ({x_value},{y_value})", Severity.ERROR)
+                    seen_plants.add((x_value, y_value))
+                    if (x_value, y_value) in rocks:
+                        self._add_issue(file, 1, None, f"Level '{level_key}' initial plant at ({x_value},{y_value}) overlaps a rock", Severity.ERROR)
+
+        if exact_cols is not None and exact_rows is not None:
+            connected, open_bottom = self._weeding_rocks_connected(exact_cols, exact_rows, rocks)
+            if not connected:
+                self._add_issue(file, 1, None, f"Level '{level_key}' rocks isolate cells from the bottom row", Severity.ERROR)
+            if open_bottom < 1:
+                self._add_issue(file, 1, None, f"Level '{level_key}' rocks close the entire bottom row", Severity.ERROR)
+
+            map_name: object = level_data.get("map")
+            if isinstance(map_name, str) and map_name:
+                map_path: Path = file.parent / "maps" / map_name
+                if map_path.exists():
+                    try:
+                        map_data: object = json.loads(map_path.read_text(encoding="utf-8"))
+                    except Exception:
+                        map_data = None
+                    if isinstance(map_data, dict):
+                        bounds: object = map_data.get("grid_bounds")
+                        if isinstance(bounds, dict):
+                            width: object = bounds.get("width")
+                            height: object = bounds.get("height")
+                            if isinstance(width, (int, float)) and isinstance(height, (int, float)) and width > 0 and height > 0:
+                                live_aspect: float = (float(width) * 1600.0) / (float(height) * 900.0)
+                                grid_aspect: float = float(exact_cols) / float(exact_rows)
+                                error: float = abs((grid_aspect / live_aspect) - 1.0)
+                                settings = self._load_weeding_board_settings(file)
+                                tolerance: float = settings["aspect_ratio_tolerance"]
+                                if error > tolerance:
+                                    self._add_issue(
+                                        file, 1, None,
+                                        f"Level '{level_key}' board shape {exact_cols}x{exact_rows} is outside the map aspect tolerance ({error:.2f} > {tolerance:.2f})",
+                                        Severity.ERROR
+                                    )
+
     def _validate_sprite_frame(
         self,
         file: Path,
@@ -4984,6 +5527,17 @@ class ConfigValidator:
         default_size: object = data.get("default_size")
         if isinstance(default_size, int) and default_size not in seen_sizes:
             self._add_issue(file, 1, None, f"'default_size' {default_size} not in size_options", Severity.ERROR)
+
+        board_generation: object = data.get("board_generation")
+        if board_generation is not None:
+            self._validate_weeding_shape_rule(
+                file, "board_generation", board_generation, allow_exact=False
+            )
+
+        tiles_per_reward: object = data.get("tiles_per_reward_pence")
+        if tiles_per_reward is not None:
+            if not isinstance(tiles_per_reward, int) or tiles_per_reward < 1:
+                self._add_issue(file, 1, None, "'tiles_per_reward_pence' must be a positive integer", Severity.ERROR)
 
         self.validated_files.append(file)
 
@@ -7104,6 +7658,30 @@ class ConfigValidator:
                 if not isinstance(cooldown, int) or isinstance(cooldown, bool) or cooldown < 0:
                     self._add_issue(file, 1, None, "'barony.join_cooldown_days' must be a non-negative integer", Severity.ERROR)
 
+        campaign_switch: object = data.get("intro_campaign_switch")
+        if campaign_switch is not None:
+            if not isinstance(campaign_switch, dict):
+                self._add_issue(
+                    file, 1, None,
+                    "'intro_campaign_switch' must be an object",
+                    Severity.ERROR,
+                )
+            else:
+                mode: object = campaign_switch.get("mode")
+                if mode is not None and mode not in ("switch", "abandon"):
+                    self._add_issue(
+                        file, 1, None,
+                        "'intro_campaign_switch.mode' must be 'switch' or 'abandon'",
+                        Severity.ERROR,
+                    )
+                repeatable: object = campaign_switch.get("repeatable")
+                if repeatable is not None and not isinstance(repeatable, bool):
+                    self._add_issue(
+                        file, 1, None,
+                        "'intro_campaign_switch.repeatable' must be a boolean",
+                        Severity.ERROR,
+                    )
+
         self.validated_files.append(file)
 
     def validate_all(
@@ -7263,6 +7841,19 @@ class ConfigValidator:
             weeding_tools_file: Path = game_config_dir / "weeding" / "tools.json"
             if weeding_tools_file.exists():
                 self.validate_weeding_tools(weeding_tools_file)
+
+            weeding_board_file: Path = game_config_dir / "weeding" / "board.json"
+            if weeding_board_file.exists():
+                self.validate_weeding_board_config(weeding_board_file)
+            else:
+                self._add_issue(weeding_board_file, 1, None, "Config file not found", Severity.ERROR)
+
+            weeding_maps_dir: Path = game_config_dir / "weeding" / "maps"
+            if weeding_maps_dir.exists():
+                for weeding_map_file in sorted(weeding_maps_dir.glob("*.json")):
+                    self.validate_weeding_map(weeding_map_file)
+            else:
+                self._add_issue(weeding_maps_dir, 1, None, "Map directory not found", Severity.ERROR)
 
             # Validate ongoing-mode configs (server-served difficulty/size/rewards)
             td_ongoing_file: Path = game_config_dir / "tower_defense" / "ongoing.json"

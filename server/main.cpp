@@ -176,8 +176,8 @@ void log_sql(const std::string& context, const std::string& sql) {
  * Fetches the stored difficulty and size for the character's most recent
  * ongoing (level 0) session of the given mini-game. TD reads game_sessions
  * (difficulty + total_rounds); weeding reads the weeding session JSON
- * (difficulty + grid_size). Used by the generic endMiniGame path to compute
- * ongoing rewards from server-owned session data.
+ * (difficulty + grid_cols/grid_rows) and returns the tile count used by the
+ * ongoing reward formula.
  */
 static std::optional<std::pair<int, int>> fetch_ongoing_session_params(sqlite::database& db,
                                                                        int character_id,
@@ -203,9 +203,13 @@ static std::optional<std::pair<int, int>> fetch_ongoing_session_params(sqlite::d
             if (!found) return std::nullopt;
             json j = json::parse(session_json);
             int difficulty = j.value("difficulty", 1);
-            int grid_size = j.value("grid_size", 0);
-            if (grid_size <= 0) return std::nullopt;
-            return std::make_pair(difficulty, grid_size);
+            if (!j.contains("grid_cols") || !j.contains("grid_rows")) {
+                return std::nullopt;
+            }
+            const int cols = j["grid_cols"].get<int>();
+            const int rows = j["grid_rows"].get<int>();
+            if (cols <= 0 || rows <= 0) return std::nullopt;
+            return std::make_pair(difficulty, cols * rows);
         }
     } catch (const std::exception& e) {
         log_error("fetch_ongoing_session_params", e.what());
@@ -284,6 +288,41 @@ static bool character_owned_by(sqlite::database& db, const std::optional<std::st
         return false;
     }
     return true;
+}
+
+static bool is_valid_intro_archetype(const std::string& archetype) {
+    return archetype == "wolf_warden" || archetype == "assarter";
+}
+
+static nlohmann::json build_campaign_switch_state(
+    sqlite::database& db,
+    int character_id,
+    const PlayerGameStateRow& state,
+    const nlohmann::json& progression_config) {
+    const auto settings = progression::parse_intro_campaign_switch(progression_config);
+    const auto archetype = player_state_db::get_character_archetype(db, character_id);
+    const int switch_count = progression::get_counter(
+        db, character_id, progression::k_campaign_switch_counter);
+
+    std::optional<std::string> target_archetype;
+    if (archetype) {
+        if (*archetype == "wolf_warden") target_archetype = "assarter";
+        else if (*archetype == "assarter") target_archetype = "wolf_warden";
+    }
+
+    const bool can_switch =
+        archetype.has_value() &&
+        state.game_phase == "initial_mission" &&
+        (settings.repeatable || switch_count == 0);
+
+    nlohmann::json result;
+    result["can_switch"] = can_switch;
+    result["mode"] = settings.mode;
+    result["repeatable"] = settings.repeatable;
+    result["switch_count"] = switch_count;
+    result["target_archetype"] =
+        target_archetype ? nlohmann::json(*target_archetype) : nlohmann::json(nullptr);
+    return result;
 }
 
 // Defined later in this file; used by the lazy baron-promotion check in
@@ -2126,6 +2165,8 @@ ApiResponse handleGetPlayerState(GameConfigCache& config_cache, const json& body
         }
         state.available_activities = activities;
         response.data = state.toJson();
+        response.data["campaign_switch"] = build_campaign_switch_state(
+            db, character_id, state, config_cache.getProgression());
         response.data["is_staff"] = staff_ctx.is_staff();
         response.data["unread_notifications"] =
             staff::StaffStore::instance().unread_notifications(account_id);
@@ -3634,6 +3675,186 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
     return response;
 }
 
+static weeding_board::settings load_weeding_board_settings(GameConfigCache& config_cache) {
+    weeding_board::settings settings;
+    const auto cfg = config_cache.getWeedingBoard();
+    if (!cfg.is_object()) return settings;
+    const auto& j = *cfg;
+    settings.aspect_ratio_tolerance =
+        j.value("aspect_ratio_tolerance", settings.aspect_ratio_tolerance);
+    settings.min_grid_dimension =
+        j.value("min_grid_dimension", settings.min_grid_dimension);
+    settings.max_grid_dimension =
+        j.value("max_grid_dimension", settings.max_grid_dimension);
+    settings.default_rock_probability =
+        j.value("default_rock_probability", settings.default_rock_probability);
+    settings.min_open_bottom_cells =
+        j.value("min_open_bottom_cells", settings.min_open_bottom_cells);
+    settings.rock_image_file = j.value("rock_image_file", std::string{});
+    return settings;
+}
+
+static weeding_board::shape_rule parse_weeding_shape_rule(const json& block) {
+    weeding_board::shape_rule rule;
+    if (!block.is_object()) return rule;
+    rule.base_cols = block.value("base_cols", 0);
+    rule.base_rows = block.value("base_rows", 0);
+    rule.max_col_delta = block.value("max_col_delta", 0);
+    rule.max_row_delta = block.value("max_row_delta", 0);
+    return rule;
+}
+
+static weeding_board::shape_rule default_campaign_shape_rule(GameConfigCache& config_cache) {
+    weeding_board::shape_rule rule;
+    rule.base_cols = 4;
+    rule.base_rows = 4;
+    const auto cfg = config_cache.getWeedingBoard();
+    if (cfg.is_object() && cfg->contains("campaign_board") &&
+        (*cfg)["campaign_board"].is_object()) {
+        rule = parse_weeding_shape_rule((*cfg)["campaign_board"]);
+    }
+    return rule;
+}
+
+static std::vector<std::pair<int, int>> parse_weeding_rocks(const json& level_def) {
+    std::vector<std::pair<int, int>> rocks;
+    if (!level_def.is_object() || !level_def.contains("rocks") ||
+        !level_def["rocks"].is_array()) {
+        return rocks;
+    }
+    for (const auto& entry : level_def["rocks"]) {
+        if (entry.contains("x") && entry.contains("y") &&
+            entry["x"].is_number_integer() && entry["y"].is_number_integer()) {
+            rocks.push_back({entry["x"].get<int>(), entry["y"].get<int>()});
+        }
+    }
+    return rocks;
+}
+
+static std::vector<weeding_board::plant_placement> parse_weeding_plant_placements(
+    const json& level_def) {
+    std::vector<weeding_board::plant_placement> placements;
+    if (!level_def.is_object() || !level_def.contains("initial_plants") ||
+        !level_def["initial_plants"].is_array()) {
+        return placements;
+    }
+    for (const auto& entry : level_def["initial_plants"]) {
+        if (!entry.contains("x") || !entry.contains("y") ||
+            !entry["x"].is_number_integer() || !entry["y"].is_number_integer() ||
+            !entry.contains("plant") || !entry["plant"].is_string()) {
+            continue;
+        }
+        placements.push_back({
+            entry["x"].get<int>(),
+            entry["y"].get<int>(),
+            entry["plant"].get<std::string>()
+        });
+    }
+    return placements;
+}
+
+static weeding_board::dimensions resolve_campaign_dimensions(
+    GameConfigCache& config_cache,
+    const json& level_def,
+    const json& map_meta,
+    int level_id) {
+    const auto settings = load_weeding_board_settings(config_cache);
+    const double live_aspect = weeding_board::live_area_aspect(map_meta);
+    if (live_aspect <= 0.0) {
+        throw std::runtime_error("Map has an invalid grid_bounds live area");
+    }
+
+    weeding_board::shape_rule rule = default_campaign_shape_rule(config_cache);
+    if (level_def.is_object() && level_def.contains("board") &&
+        level_def["board"].is_object()) {
+        const auto& board_block = level_def["board"];
+        if (board_block.contains("grid_cols") && board_block.contains("grid_rows")) {
+            const weeding_board::dimensions exact{
+                board_block.value("grid_cols", 0),
+                board_block.value("grid_rows", 0)
+            };
+            if (!weeding_board::board_dimensions_valid(settings, exact) ||
+                !weeding_board::board_shape_fits(settings, live_aspect, exact.cols, exact.rows)) {
+                throw std::runtime_error("Level board shape is outside the map aspect tolerance");
+            }
+            return exact;
+        }
+        if (board_block.contains("base_cols") && board_block.contains("base_rows")) {
+            rule = parse_weeding_shape_rule(board_block);
+        }
+    }
+
+    const auto resolved = weeding_board::resolve_campaign_shape(
+        settings, rule, live_aspect, level_id);
+    if (!resolved.has_value()) {
+        throw std::runtime_error("No valid board shape for this map/aspect");
+    }
+    return *resolved;
+}
+
+static std::vector<weeding_board::board_option> load_weeding_board_options(
+    GameConfigCache& config_cache,
+    const std::string& map_filename = "") {
+    std::vector<weeding_board::board_option> options;
+    const auto ongoing = config_cache.getWeedingOngoing();
+    if (!ongoing.is_object()) return options;
+    const std::string effective_map = map_filename.empty()
+        ? ongoing->value("map", std::string("map_1.json"))
+        : map_filename;
+    const auto map_opt = config_cache.loadWeedingMap(effective_map);
+    if (!map_opt.has_value()) return options;
+
+    const auto settings = load_weeding_board_settings(config_cache);
+    const double live_aspect = weeding_board::live_area_aspect(*map_opt);
+    if (live_aspect <= 0.0) return options;
+
+    weeding_board::shape_rule rule;
+    if (ongoing->contains("board_generation") &&
+        (*ongoing)["board_generation"].is_object()) {
+        rule = parse_weeding_shape_rule((*ongoing)["board_generation"]);
+    }
+    const int tiles_per_reward = ongoing->value("tiles_per_reward_pence", 0);
+    return weeding_board::generate_ongoing_options(
+        settings, rule, live_aspect, tiles_per_reward);
+}
+
+static std::optional<weeding_board::board_option> find_weeding_board_option(
+    const std::vector<weeding_board::board_option>& options,
+    int cols,
+    int rows) {
+    for (const auto& option : options) {
+        if (option.dims.cols == cols && option.dims.rows == rows) {
+            return option;
+        }
+    }
+    return std::nullopt;
+}
+
+static bool ongoing_difficulty_allowed(const json& ongoing_config, int difficulty) {
+    if (!ongoing_config.contains("difficulty_options") ||
+        !ongoing_config["difficulty_options"].is_array()) {
+        return true;
+    }
+    for (const auto& entry : ongoing_config["difficulty_options"]) {
+        if (entry.is_number_integer() && entry.get<int>() == difficulty) return true;
+    }
+    return false;
+}
+
+static json board_options_to_json(
+    const std::vector<weeding_board::board_option>& options) {
+    json result = json::array();
+    for (const auto& option : options) {
+        result.push_back({
+            {"grid_cols", option.dims.cols},
+            {"grid_rows", option.dims.rows},
+            {"tile_count", option.tile_count},
+            {"reward_pence", option.reward_pence}
+        });
+    }
+    return result;
+}
+
 ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
                                 const ClientInfo& client,
@@ -3689,9 +3910,6 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                         map_meta["id"] = "map_1";
                         map_meta["image_file"] = "map_1.png";
                         map_meta["grid_bounds"] = {{"x", 0.18}, {"y", 0.18}, {"width", 0.59}, {"height", 0.73}};
-                        map_meta["grid_size"] = 4;
-                        map_meta["out_of_bounds"] = json::array();
-                        map_meta["par"] = sj.value("par", 12);
                     }
 
                     // Convert configs to arrays
@@ -3794,9 +4012,18 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                     // Build response from session state + fresh configs
                     response.data["session_id"] = sess.id;
                     response.data["character_id"] = character_id;
+                    if (!sj.contains("grid_cols") || !sj.contains("grid_rows")) {
+                        response.error = "Session is missing board dimensions";
+                        return response;
+                    }
+                    const int session_cols = sj["grid_cols"].get<int>();
+                    const int session_rows = sj["grid_rows"].get<int>();
                     response.data["level_id"] = sess.level_id;
                     response.data["board"] = sj["board"];
-                    response.data["grid_size"] = sj["grid_size"];
+                    response.data["grid_cols"] = session_cols;
+                    response.data["grid_rows"] = session_rows;
+                    response.data["rock_image_file"] =
+                        load_weeding_board_settings(config_cache).rock_image_file;
                     response.data["round"] = sj.value("round", 1);
                     response.data["actions_remaining"] = sj.value("actions_remaining", 2);
                     response.data["equipped_tool"] = sj.value("equipped_tool", "sickle");
@@ -3893,16 +4120,20 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
         const auto specials_handle = config_cache.getWeedingSpecials();
         const auto& specials = *specials_handle;
 
-        // Determine difficulty and map
+        // Determine difficulty, map, and level rules.
+        weeding_board::settings board_settings = load_weeding_board_settings(config_cache);
         int difficulty = 1;
-        int ongoing_grid_size_override = 0;
         std::string map_filename = "map_1.json";
         nlohmann::json map_meta;
+        json level_def = json::object();
         json allowed_weeds;
         json allowed_tools_list;
         json allowed_smother_crops;
         json text_intro_val;
         json text_outro_val;
+        double rock_probability = board_settings.default_rock_probability;
+        std::vector<std::pair<int, int>> explicit_rocks;
+        std::vector<weeding_board::plant_placement> explicit_plants;
 
         if (level_id > 0) {
             // Resolve level config file (wildlands_marche.json or great_wildlands_marche.json)
@@ -3917,6 +4148,7 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                         std::string lid_str = std::to_string(level_id);
                         if (level_config.contains("levels") && level_config["levels"].contains(lid_str)) {
                             const auto& lvl = level_config["levels"][lid_str];
+                            level_def = lvl;
                             map_filename = lvl.value("map", map_filename);
                             difficulty = lvl.value("difficulty", 1);
                             if (lvl.contains("allowed_weeds") && lvl["allowed_weeds"].is_array()) {
@@ -3930,29 +4162,31 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                             }
                             if (lvl.contains("text_intro")) text_intro_val = lvl["text_intro"];
                             if (lvl.contains("text_outro")) text_outro_val = lvl["text_outro"];
+                            if (lvl.contains("rock_probability") && lvl["rock_probability"].is_number()) {
+                                rock_probability = lvl["rock_probability"].get<double>();
+                            }
+                            explicit_rocks = parse_weeding_rocks(lvl);
+                            explicit_plants = parse_weeding_plant_placements(lvl);
                         }
                     }
                 }
             }
             if (difficulty < 1) difficulty = 1;
         } else {
-            // Ongoing (level 0): difficulty and grid size selected by the player,
-            // validated against the server's ongoing config
-            difficulty = body.value("difficulty", 1);
-            int requested_grid_size = body.value("grid_size", 0);
+            // Ongoing (level 0): difficulty and board option selected by the player.
             const auto ongoing_config = resolve_ongoing_config(config_cache, "weeding");
             if (ongoing_config.isNull()) {
                 response.error = "Ongoing weeding config unavailable";
                 return response;
             }
-            int default_size = ongoing_config->value("default_size", 4);
-            if (requested_grid_size <= 0) requested_grid_size = default_size;
-            if (!ongoing_rewards::validate_ongoing_options(*ongoing_config, difficulty, requested_grid_size)) {
-                response.error = "Invalid difficulty or grid size for ongoing weeding";
+            difficulty = body.value("difficulty", ongoing_config->value("default_difficulty", 1));
+            if (!ongoing_difficulty_allowed(*ongoing_config, difficulty)) {
+                response.error = "Invalid difficulty for ongoing weeding";
                 return response;
             }
-            map_filename = "map_1.json";
-            ongoing_grid_size_override = requested_grid_size;
+            map_filename = ongoing_config->value("map", std::string("map_1.json"));
+            rock_probability = ongoing_config->value(
+                "rock_probability", board_settings.default_rock_probability);
         }
 
         auto map_opt = config_cache.loadWeedingMap(map_filename);
@@ -3963,41 +4197,59 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
             map_meta["id"] = "map_1";
             map_meta["image_file"] = "map_1.png";
             map_meta["grid_bounds"] = {{"x", 0.18}, {"y", 0.18}, {"width", 0.59}, {"height", 0.73}};
-            map_meta["grid_size"] = 4;
-            map_meta["out_of_bounds"] = json::array();
-            map_meta["par"] = 12;
         }
 
-        int grid_size = map_meta["grid_size"].get<int>();
-        if (ongoing_grid_size_override > 0) {
-            grid_size = ongoing_grid_size_override;
-            map_meta["grid_size"] = grid_size;
-        }
-
-        // Parse out_of_bounds
-        std::vector<std::pair<int, int>> out_of_bounds;
-        if (map_meta.contains("out_of_bounds") && map_meta["out_of_bounds"].is_array()) {
-            for (const auto& oob : map_meta["out_of_bounds"]) {
-                if (oob.contains("x") && oob.contains("y")) {
-                    out_of_bounds.push_back({oob["x"].get<int>(), oob["y"].get<int>()});
-                }
+        weeding_board::dimensions dims;
+        if (level_id > 0) {
+            dims = resolve_campaign_dimensions(config_cache, level_def, map_meta, level_id);
+        } else {
+            const auto ongoing_config = resolve_ongoing_config(config_cache, "weeding");
+            const auto board_options = load_weeding_board_options(config_cache, map_filename);
+            if (board_options.empty()) {
+                response.error = "No valid ongoing board sizes for this map";
+                return response;
             }
+
+            const int requested_cols = body.value("grid_cols", 0);
+            const int requested_rows = body.value("grid_rows", 0);
+            if (requested_cols <= 0 || requested_rows <= 0) {
+                response.error = "grid_cols and grid_rows required for ongoing weeding";
+                return response;
+            }
+
+            const auto option = find_weeding_board_option(
+                board_options, requested_cols, requested_rows);
+            if (!option.has_value()) {
+                response.error = "Invalid board size for ongoing weeding";
+                return response;
+            }
+            dims = option->dims;
         }
 
         // Initialize RNG
         std::mt19937 rng(static_cast<unsigned>(now + character_id + level_id));
 
         // Initialize board
-        nlohmann::json board = weeding_logic::initialize_board(config_cache.snapshot(), grid_size, out_of_bounds, difficulty, allowed_weeds, rng);
+        nlohmann::json board = weeding_logic::initialize_board(
+            config_cache.snapshot(),
+            dims,
+            explicit_rocks,
+            explicit_plants,
+            difficulty,
+            allowed_weeds,
+            rock_probability,
+            board_settings.min_open_bottom_cells,
+            rng);
 
         // Compute par
-        int par = weeding_logic::estimate_weed_clearing_rounds(board, grid_size, plants, difficulty);
+        int par = weeding_logic::estimate_weed_clearing_rounds(board, dims, plants, difficulty);
         if (par < 1) par = 1;
 
         // Build initial session state JSON
         json session_json;
         session_json["board"] = board;
-        session_json["grid_size"] = grid_size;
+        session_json["grid_cols"] = dims.cols;
+        session_json["grid_rows"] = dims.rows;
         session_json["difficulty"] = difficulty;
         session_json["round"] = 1;
         session_json["actions_remaining"] = 2;
@@ -4082,7 +4334,9 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
         response.data["character_id"] = character_id;
         response.data["level_id"] = level_id;
         response.data["board"] = board;
-        response.data["grid_size"] = grid_size;
+        response.data["grid_cols"] = dims.cols;
+        response.data["grid_rows"] = dims.rows;
+        response.data["rock_image_file"] = board_settings.rock_image_file;
         response.data["round"] = 1;
         response.data["actions_remaining"] = 2;
         response.data["equipped_tool"] = "sickle";
@@ -4254,8 +4508,21 @@ ApiResponse handleWeedingTurn(GameConfigCache& config_cache, const json& body,
         auto& result = *last_result;
 
         // Extract single diff from before all actions to after all actions
-        int gs = session.session_json["grid_size"].get<int>();
-        auto final_changes = weeding_logic::extract_board_changes(old_board, session.session_json["board"], gs);
+        if (!session.session_json.contains("grid_cols") ||
+            !session.session_json.contains("grid_rows")) {
+            response.error = "Session is missing board dimensions";
+            return response;
+        }
+        const weeding_board::dimensions turn_dims{
+            session.session_json["grid_cols"].get<int>(),
+            session.session_json["grid_rows"].get<int>()
+        };
+        if (turn_dims.cols <= 0 || turn_dims.rows <= 0) {
+            response.error = "Session has invalid board dimensions";
+            return response;
+        }
+        auto final_changes = weeding_logic::extract_board_changes(
+            old_board, session.session_json["board"], turn_dims);
 
         auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 
@@ -4334,7 +4601,7 @@ ApiResponse handleWeedingTurn(GameConfigCache& config_cache, const json& body,
 
             // Ongoing (level 0) games pay silver from the shared reward pool
             if (level_rewards.empty() && session.level_id == 0) {
-                int wd_size = session.session_json.value("grid_size", 0);
+                const int wd_size = turn_dims.cols * turn_dims.rows;
                 int wd_difficulty = session.session_json.value("difficulty", 1);
                 fill_ongoing_rewards(config_cache, db, level_rewards, response.data,
                                      character_id, "weeding", wd_difficulty, wd_size, true, now);
@@ -4676,6 +4943,13 @@ ApiResponse handleGetMiniGameConfig(GameConfigCache& config_cache, const json& b
             const auto ongoing_config = resolve_ongoing_config(config_cache, mini_game);
             if (!ongoing_config.isNull()) {
                 response.data[mini_game]["ongoing"] = *ongoing_config;
+                if (mini_game == "weeding") {
+                    const auto options = load_weeding_board_options(config_cache);
+                    if (!options.empty()) {
+                        response.data[mini_game]["ongoing"]["board_options"] =
+                            board_options_to_json(options);
+                    }
+                }
             }
         } else {
             response.error = "Unknown mini_game: " + mini_game;
@@ -4690,6 +4964,11 @@ ApiResponse handleGetMiniGameConfig(GameConfigCache& config_cache, const json& b
         }
         if (!wd_ongoing.isNull() && response.data.contains("weeding")) {
             response.data["weeding"]["ongoing"] = *wd_ongoing;
+            const auto options = load_weeding_board_options(config_cache);
+            if (!options.empty()) {
+                response.data["weeding"]["ongoing"]["board_options"] =
+                    board_options_to_json(options);
+            }
         }
     }
 
@@ -4733,6 +5012,32 @@ ApiResponse handleEstimateOngoingRewards(GameConfigCache& config_cache, const js
     int difficulty = body.value("difficulty", ongoing_config->value("default_difficulty", 1));
     int size = body.value("size", ongoing_config->value("default_size", 0));
 
+    if (mini_game == "weeding") {
+        const auto options = load_weeding_board_options(config_cache);
+        if (options.empty()) {
+            response.error = "No valid ongoing board sizes for this map";
+            return response;
+        }
+
+        const int cols = body.value("grid_cols", 0);
+        const int rows = body.value("grid_rows", 0);
+        if (cols <= 0 || rows <= 0) {
+            response.error = "grid_cols and grid_rows required for ongoing weeding";
+            return response;
+        }
+
+        const auto option = find_weeding_board_option(options, cols, rows);
+        if (!option.has_value()) {
+            response.error = "Invalid board size for ongoing weeding";
+            return response;
+        }
+        if (!ongoing_difficulty_allowed(*ongoing_config, difficulty)) {
+            response.error = "Invalid difficulty for ongoing weeding";
+            return response;
+        }
+        size = option->tile_count;
+    }
+
     int base = ongoing_rewards::compute_base_reward_pence(*ongoing_config, difficulty, size);
 
     const auto& economy = config_cache.getEconomyConfig();
@@ -4775,6 +5080,22 @@ ApiResponse handleEstimateOngoingRewards(GameConfigCache& config_cache, const js
 // Global TextManager instance, set during startup
 TextManager* g_text_manager = nullptr;
 
+static json normalize_ui_book_block(const json& raw_book) {
+    if (!raw_book.is_object()) return json::object();
+    json book = raw_book;
+    for (const char* image_key : {"opened_image", "trigger_image"}) {
+        if (!book.contains(image_key) || !book[image_key].is_string()) {
+            continue;
+        }
+        std::string image = book[image_key].get<std::string>();
+        if (image.empty()) continue;
+        if (image.front() != '/') {
+            book[image_key] = "/images/ui/" + image;
+        }
+    }
+    return book;
+}
+
 ApiResponse handleGetUITextures(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
                                 const ClientInfo& client,
@@ -4792,7 +5113,7 @@ ApiResponse handleGetUITextures(GameConfigCache& config_cache, const json& body,
     json button = json::object();
     json texture_slices = json::object();
 
-    std::string texture_prefix = "text_silk_";
+    std::string texture_prefix;
     int padding_vertical_px = 60;
     int padding_horizontal_px = 60;
 
@@ -4853,6 +5174,9 @@ ApiResponse handleGetUITextures(GameConfigCache& config_cache, const json& body,
                         button["padding"] = button_cfg["padding"].get<std::string>();
                     }
                 }
+                if (component_id == "book") {
+                    response.data["book"] = normalize_ui_book_block(cfg[component_id]);
+                }
             }
         }
     } catch (const std::exception& e) {
@@ -4861,30 +5185,32 @@ ApiResponse handleGetUITextures(GameConfigCache& config_cache, const json& body,
 
     try {
         std::error_code ec;
-        for (const auto& entry : std::filesystem::directory_iterator(g_images_dir + "/ui", ec)) {
-            if (!entry.is_regular_file()) continue;
-            std::string filename = entry.path().filename().string();
-            if (filename.rfind(texture_prefix, 0) != 0) continue;
+        if (!texture_prefix.empty()) {
+            for (const auto& entry : std::filesystem::directory_iterator(g_images_dir + "/ui", ec)) {
+                if (!entry.is_regular_file()) continue;
+                std::string filename = entry.path().filename().string();
+                if (filename.rfind(texture_prefix, 0) != 0) continue;
 
-            auto dims = get_image_dimensions(entry.path().string());
-            if (dims.width <= 0 || dims.height <= 0) continue;
+                auto dims = get_image_dimensions(entry.path().string());
+                if (dims.width <= 0 || dims.height <= 0) continue;
 
-            json tex;
-            tex["url"] = "/images/ui/" + filename;
-            tex["width"] = dims.width;
-            tex["height"] = dims.height;
-            if (texture_slices.contains(filename) && texture_slices[filename].is_object()) {
-                const json& slice = texture_slices[filename];
-                if (slice.contains("vertical") && slice["vertical"].is_number_integer()) {
-                    int vertical = slice["vertical"].get<int>();
-                    if (vertical > 0) tex["slice_vertical_px"] = vertical;
+                json tex;
+                tex["url"] = "/images/ui/" + filename;
+                tex["width"] = dims.width;
+                tex["height"] = dims.height;
+                if (texture_slices.contains(filename) && texture_slices[filename].is_object()) {
+                    const json& slice = texture_slices[filename];
+                    if (slice.contains("vertical") && slice["vertical"].is_number_integer()) {
+                        int vertical = slice["vertical"].get<int>();
+                        if (vertical > 0) tex["slice_vertical_px"] = vertical;
+                    }
+                    if (slice.contains("horizontal") && slice["horizontal"].is_number_integer()) {
+                        int horizontal = slice["horizontal"].get<int>();
+                        if (horizontal > 0) tex["slice_horizontal_px"] = horizontal;
+                    }
                 }
-                if (slice.contains("horizontal") && slice["horizontal"].is_number_integer()) {
-                    int horizontal = slice["horizontal"].get<int>();
-                    if (horizontal > 0) tex["slice_horizontal_px"] = horizontal;
-                }
+                textures.push_back(tex);
             }
-            textures.push_back(tex);
         }
     } catch (const std::exception& e) {
         std::cerr << "[handleGetUITextures] Failed to scan images/ui: " << e.what() << std::endl;
@@ -5332,7 +5658,7 @@ ApiResponse handleSetCharacterArchetype(GameConfigCache& config_cache, const jso
     }
 
     std::string archetype = body.value("archetype", "");
-    if (archetype != "wolf_warden" && archetype != "assarter") {
+    if (!is_valid_intro_archetype(archetype)) {
         response.error = "archetype must be 'wolf_warden' or 'assarter'";
         return response;
     }
@@ -5362,7 +5688,18 @@ ApiResponse handleSetCharacterArchetype(GameConfigCache& config_cache, const jso
         return response;
     }
 
-    db << "UPDATE characters SET archetype = ? WHERE id = ?;"
+    std::optional<std::string> existing_archetype;
+    db << "SELECT archetype FROM characters WHERE id = ?;"
+       << character_id
+       >> [&](std::optional<std::string> value) {
+              existing_archetype = std::move(value);
+          };
+    if (existing_archetype.has_value()) {
+        response.error = "archetype_already_set";
+        return response;
+    }
+
+    db << "UPDATE characters SET archetype = ? WHERE id = ? AND archetype IS NULL;"
        << archetype << character_id;
 
     // Return updated character data
@@ -5394,6 +5731,126 @@ ApiResponse handleSetCharacterArchetype(GameConfigCache& config_cache, const jso
     }
 
     return response;
+}
+
+ApiResponse handleSwitchInitialCampaign(GameConfigCache& config_cache, const json& body,
+                                        const std::optional<std::string>& username,
+                                        const ClientInfo& client,
+                                        const std::optional<std::string>& new_token)
+{
+    ApiResponse response;
+
+    if (!username) {
+        response.needs_auth = true;
+        return response;
+    }
+
+    if (!body.contains("character_id") || !body["character_id"].is_number_integer()) {
+        response.error = "character_id required";
+        return response;
+    }
+
+    const std::string target_archetype = body.value("archetype", "");
+    if (!is_valid_intro_archetype(target_archetype)) {
+        response.error = "archetype must be 'wolf_warden' or 'assarter'";
+        return response;
+    }
+
+    const int character_id = body["character_id"].get<int>();
+    auto& db = Database::getInstance().gameDB();
+
+    std::string ownership_error;
+    if (!character_owned_by(db, username, character_id, ownership_error)) {
+        response.error = ownership_error;
+        return response;
+    }
+
+    try {
+        GameLogic::Validation::TransactionGuard transaction(db);
+
+        std::optional<std::string> current_archetype;
+        db << "SELECT archetype FROM characters WHERE id = ? FOR UPDATE;"
+           << character_id
+           >> [&](std::optional<std::string> value) {
+                  current_archetype = std::move(value);
+              };
+
+        if (!current_archetype.has_value()) {
+            response.error = "select_archetype_first";
+            return response;
+        }
+
+        const auto now = std::chrono::system_clock::to_time_t(
+            std::chrono::system_clock::now());
+        const auto settings = progression::parse_intro_campaign_switch(
+            config_cache.getProgression());
+        const int switch_count = progression::get_counter(
+            db, character_id, progression::k_campaign_switch_counter);
+
+        if (*current_archetype == target_archetype) {
+            response.data["id"] = character_id;
+            response.data["archetype"] = *current_archetype;
+            response.data["switched"] = false;
+            response.data["mode"] = settings.mode;
+            response.data["progress_reset"] = false;
+            response.data["deleted_progress"] = 0;
+            response.data["discarded_sessions"] = 0;
+            response.data["switch_count"] = switch_count;
+            if (new_token) response.data["token"] = *new_token;
+            transaction.commit();
+            return response;
+        }
+
+        auto state = player_state_db::get_player_game_state(db, character_id);
+        if (state.game_phase != "initial_mission") {
+            response.error = "not_initial_mission";
+            return response;
+        }
+
+        if (!settings.repeatable && switch_count > 0) {
+            response.error = "switch_already_used";
+            return response;
+        }
+
+        const auto source_mini_game =
+            progression::mini_game_for_archetype(*current_archetype);
+        if (settings.mode == "abandon" && !source_mini_game.has_value()) {
+            response.error = "switch_failed";
+            return response;
+        }
+
+        const int discarded_sessions =
+            player_state_db::abandon_active_sessions(db, character_id, now);
+        player_state_db::clear_current_mini_game(db, character_id, now);
+
+        int deleted_progress = 0;
+        if (settings.mode == "abandon" && source_mini_game.has_value()) {
+            deleted_progress = player_state_db::delete_mini_game_progress(
+                db, character_id, *source_mini_game);
+        }
+
+        db << "UPDATE characters SET archetype = ? WHERE id = ?;"
+           << target_archetype << character_id;
+        progression::increment_counter(
+            db, character_id, progression::k_campaign_switch_counter, 1, now);
+
+        transaction.commit();
+
+        response.data["id"] = character_id;
+        response.data["archetype"] = target_archetype;
+        response.data["switched"] = true;
+        response.data["mode"] = settings.mode;
+        response.data["progress_reset"] = settings.mode == "abandon";
+        response.data["deleted_progress"] = deleted_progress;
+        response.data["discarded_sessions"] = discarded_sessions;
+        response.data["switch_count"] = switch_count + 1;
+        if (new_token) response.data["token"] = *new_token;
+        return response;
+    } catch (const std::exception& e) {
+        std::cerr << "[switchInitialCampaign] " << e.what() << std::endl;
+        response.error = "switch_failed";
+        return response;
+    }
 }
 
 ApiResponse handleSetFiefdomImport(GameConfigCache& config_cache, const json& body,

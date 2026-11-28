@@ -4,66 +4,63 @@
 #include <queue>
 #include <cmath>
 #include <unordered_map>
+#include <stdexcept>
 
 namespace weeding_logic {
 
 nlohmann::json initialize_board(
     const config_snapshot& config_cache,
-    int grid_size,
-    const std::vector<std::pair<int, int>>& out_of_bounds,
+    const weeding_board::dimensions& dims,
+    const std::vector<std::pair<int, int>>& explicit_rocks,
+    const std::vector<weeding_board::plant_placement>& explicit_plants,
     int difficulty,
     const nlohmann::json& allowed_weeds,
+    double rock_probability,
+    int min_open_bottom_cells,
     std::mt19937& rng)
 {
-    nlohmann::json board = nlohmann::json::array();
+    nlohmann::json board = weeding_board::initialize_empty_board(dims);
+
+    if (!explicit_rocks.empty()) {
+        weeding_board::apply_explicit_rocks(board, dims, explicit_rocks);
+        if (!weeding_board::board_topology_is_valid(
+                board, dims, min_open_bottom_cells)) {
+            throw std::runtime_error(
+                "Explicit rocks choke the bottom row or isolate cells from it");
+        }
+    } else {
+        weeding_board::generate_rocks(
+            board, dims, rock_probability, explicit_plants,
+            min_open_bottom_cells, rng);
+    }
+
     const auto plants_handle = config_cache.getWeedingPlants();
     const auto& plants = *plants_handle;
 
     if (!plants.is_object() || plants.empty()) {
-        // Fallback: empty board if no plants config
-        for (int y = 0; y < grid_size; ++y) {
-            nlohmann::json row = nlohmann::json::array();
-            for (int x = 0; x < grid_size; ++x) {
-                nlohmann::json cell = nlohmann::json::object();
-                cell["plant_type"] = nullptr;
-                cell["progress"] = 0;
-                cell["actions_needed"] = 0;
-                cell["is_smother_crop"] = false;
-                cell["is_blocked"] = false;
-                cell["is_accessible"] = false;
-                row.push_back(cell);
-            }
-            board.push_back(row);
-        }
-
-        // Mark out_of_bounds
-        for (const auto& oob : out_of_bounds) {
-            if (oob.first >= 0 && oob.first < grid_size && oob.second >= 0 && oob.second < grid_size) {
-                board[oob.second][oob.first]["is_blocked"] = true;
-            }
-        }
-        compute_accessibility(board, grid_size);
+        compute_accessibility(board, dims);
         return board;
     }
 
-    // Collect all plant IDs that are weeds (not smother crops)
+    // Collect all plant IDs that are weeds (not smother crops).
     std::vector<std::string> weed_ids;
     for (auto it = plants.begin(); it != plants.end(); ++it) {
-        if (!it.value().contains("is_smother_crop") || !it.value()["is_smother_crop"].get<bool>()) {
+        if (!it.value().contains("is_smother_crop") ||
+            !it.value()["is_smother_crop"].get<bool>()) {
             weed_ids.push_back(it.key());
         }
     }
 
-    // Select eligible weeds based on each plant's min_difficulty field
+    // Select eligible weeds based on each plant's min_difficulty field.
     std::vector<std::string> eligible_weeds;
     for (const auto& wid : weed_ids) {
-        int min_diff = plants[wid].value("min_difficulty", 1);
+        const int min_diff = plants[wid].value("min_difficulty", 1);
         if (difficulty >= min_diff) {
             eligible_weeds.push_back(wid);
         }
     }
 
-    // If allowed_weeds is specified, further filter to only included weed IDs
+    // If allowed_weeds is specified, further filter to only included weed IDs.
     if (!allowed_weeds.empty() && allowed_weeds.is_array()) {
         std::vector<std::string> filtered;
         for (const auto& w : eligible_weeds) {
@@ -77,66 +74,64 @@ nlohmann::json initialize_board(
         eligible_weeds = std::move(filtered);
     }
 
-    // Build board
     if (eligible_weeds.empty()) {
-        eligible_weeds.push_back("bindweed"); // fallback
+        eligible_weeds.push_back("bindweed");
     }
     std::uniform_int_distribution<int> weed_pick(0, (int)eligible_weeds.size() - 1);
 
-    // Partition into cells: count valid cells
-    struct Cell { int x, y; };
-    std::vector<Cell> valid_cells;
-    for (int y = 0; y < grid_size; ++y) {
-        nlohmann::json row = nlohmann::json::array();
-        for (int x = 0; x < grid_size; ++x) {
-            nlohmann::json cell = nlohmann::json::object();
-            cell["plant_type"] = nullptr;
-            cell["progress"] = 0;
-            cell["actions_needed"] = 0;
-            cell["is_smother_crop"] = false;
-            cell["is_blocked"] = false;
-            cell["is_accessible"] = false;
-            row.push_back(cell);
-
-            bool blocked = false;
-            for (const auto& oob : out_of_bounds) {
-                if (oob.first == x && oob.second == y) {
-                    blocked = true;
-                    break;
-                }
-            }
-            if (!blocked) {
-                valid_cells.push_back({x, y});
-            }
+    std::set<std::pair<int, int>> explicitly_placed;
+    for (const auto& placement : explicit_plants) {
+        if (placement.x < 0 || placement.x >= dims.cols ||
+            placement.y < 0 || placement.y >= dims.rows) {
+            throw std::runtime_error("Initial plant placement is outside the board");
         }
-        board.push_back(row);
+        if (weeding_board::is_blocked_cell(board[placement.y][placement.x])) {
+            throw std::runtime_error("Initial plant placement overlaps a rock");
+        }
+        if (!plants.contains(placement.plant_id)) {
+            throw std::runtime_error(
+                "Unknown initial plant: " + placement.plant_id);
+        }
+        const auto key = std::make_pair(placement.x, placement.y);
+        if (explicitly_placed.count(key) > 0) {
+            throw std::runtime_error("Duplicate initial plant placement");
+        }
+        explicitly_placed.insert(key);
+
+        const auto& plant_cfg = plants[placement.plant_id];
+        const bool is_smother =
+            plant_cfg.contains("is_smother_crop") &&
+            plant_cfg["is_smother_crop"].get<bool>();
+        board[placement.y][placement.x]["plant_type"] = placement.plant_id;
+        board[placement.y][placement.x]["progress"] = 0;
+        board[placement.y][placement.x]["actions_needed"] =
+            is_smother ? 0 : plant_cfg.value("hp", 100);
+        board[placement.y][placement.x]["is_smother_crop"] = is_smother;
     }
 
-    // Mark out_of_bounds
-    for (const auto& oob : out_of_bounds) {
-        if (oob.first >= 0 && oob.first < grid_size && oob.second >= 0 && oob.second < grid_size) {
-            board[oob.second][oob.first]["is_blocked"] = true;
+    // Fill the remaining non-blocked, non-authored cells with eligible weeds.
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
+            if (weeding_board::is_blocked_cell(board[y][x])) continue;
+            if (explicitly_placed.count({x, y}) > 0) continue;
+            if (!board[y][x]["plant_type"].is_null()) continue;
+
+            const std::string weed_id = eligible_weeds[weed_pick(rng)];
+            board[y][x]["plant_type"] = weed_id;
+            board[y][x]["actions_needed"] = plants[weed_id].value("hp", 100);
+            board[y][x]["progress"] = 0;
+            board[y][x]["is_smother_crop"] = false;
         }
     }
 
-    // Fill every non-blocked cell with a weed
-    for (const auto& cell : valid_cells) {
-        std::string weed_id = eligible_weeds[weed_pick(rng)];
-        board[cell.y][cell.x]["plant_type"] = weed_id;
-
-        int plant_hp = plants[weed_id].value("hp", 100);
-        board[cell.y][cell.x]["actions_needed"] = plant_hp;
-        board[cell.y][cell.x]["progress"] = 0;
-    }
-
-    compute_accessibility(board, grid_size);
+    compute_accessibility(board, dims);
     return board;
 }
 
-void compute_accessibility(nlohmann::json& board, int grid_size) {
+void compute_accessibility(nlohmann::json& board, const weeding_board::dimensions& dims) {
     // Reset accessibility
-    for (int y = 0; y < grid_size; ++y) {
-        for (int x = 0; x < grid_size; ++x) {
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
             board[y][x]["is_accessible"] = false;
         }
     }
@@ -146,8 +141,8 @@ void compute_accessibility(nlohmann::json& board, int grid_size) {
     std::set<std::pair<int, int>> visited;
 
     // Start from all bottom-row empty or smother crop squares
-    for (int x = 0; x < grid_size; ++x) {
-        int y = grid_size - 1;
+    for (int x = 0; x < dims.cols; ++x) {
+        int y = dims.rows - 1;
         if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
         bool is_empty = board[y][x]["plant_type"].is_null();
         bool is_smother = board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>();
@@ -168,7 +163,7 @@ void compute_accessibility(nlohmann::json& board, int grid_size) {
         for (int d = 0; d < 4; ++d) {
             int nx = cx + dx[d];
             int ny = cy + dy[d];
-            if (nx < 0 || nx >= grid_size || ny < 0 || ny >= grid_size) continue;
+            if (nx < 0 || nx >= dims.cols || ny < 0 || ny >= dims.rows) continue;
             if (board[ny][nx].contains("is_blocked") && board[ny][nx]["is_blocked"].get<bool>()) continue;
             if (visited.count({nx, ny})) continue;
 
@@ -182,8 +177,8 @@ void compute_accessibility(nlohmann::json& board, int grid_size) {
     }
 
     // Now mark any weed square as accessible if it has an empty/smother neighbor (including diagonally would be more forgiving... just use cardinal)
-    for (int y = 0; y < grid_size; ++y) {
-        for (int x = 0; x < grid_size; ++x) {
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
             if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
             if (board[y][x]["is_smother_crop"].get<bool>()) continue;
             bool is_weed = !board[y][x]["plant_type"].is_null();
@@ -193,7 +188,7 @@ void compute_accessibility(nlohmann::json& board, int grid_size) {
             for (int d = 0; d < 4; ++d) {
                 int nx = x + dx[d];
                 int ny = y + dy[d];
-                if (nx >= 0 && nx < grid_size && ny >= 0 && ny < grid_size) {
+                if (nx >= 0 && nx < dims.cols && ny >= 0 && ny < dims.rows) {
                     if (visited.count({nx, ny})) {
                         board[y][x]["is_accessible"] = true;
                         break;
@@ -211,8 +206,8 @@ void compute_accessibility(nlohmann::json& board, int grid_size) {
     }
 
     // Smother crops propagate the flood and are themselves accessible
-    for (int y = 0; y < grid_size; ++y) {
-        for (int x = 0; x < grid_size; ++x) {
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
             if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
             if (board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>()) {
                 board[y][x]["is_accessible"] = true;
@@ -221,14 +216,18 @@ void compute_accessibility(nlohmann::json& board, int grid_size) {
     }
 }
 
-int estimate_weed_clearing_rounds(const nlohmann::json& board, int grid_size, const nlohmann::json& plants_config, int difficulty) {
+int estimate_weed_clearing_rounds(
+    const nlohmann::json& board,
+    const weeding_board::dimensions& dims,
+    const nlohmann::json& plants_config,
+    int difficulty) {
     // Base actions: sum all weed clearing costs
     int total_base_actions = 0;
     std::unordered_map<std::string, int> weed_type_counts;
     int total_weeds = 0;
 
-    for (int y = 0; y < grid_size; ++y) {
-        for (int x = 0; x < grid_size; ++x) {
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
             if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
             if (board[y][x]["plant_type"].is_null()) continue;
             if (board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>()) continue;
@@ -260,9 +259,9 @@ int estimate_weed_clearing_rounds(const nlohmann::json& board, int grid_size, co
 
     // Tool switch costs: +1 per unique weed type per row
     int switch_costs = 0;
-    for (int y = 0; y < grid_size; ++y) {
+    for (int y = 0; y < dims.rows; ++y) {
         std::set<std::string> row_types;
-        for (int x = 0; x < grid_size; ++x) {
+        for (int x = 0; x < dims.cols; ++x) {
             if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
             if (board[y][x]["plant_type"].is_null()) continue;
             if (board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>()) continue;
@@ -299,8 +298,12 @@ int estimate_weed_clearing_rounds(const nlohmann::json& board, int grid_size, co
     return par;
 }
 
-bool is_accessible(const nlohmann::json& board, int grid_size, int x, int y) {
-    if (x < 0 || x >= grid_size || y < 0 || y >= grid_size) return false;
+bool is_accessible(
+    const nlohmann::json& board,
+    const weeding_board::dimensions& dims,
+    int x,
+    int y) {
+    if (x < 0 || x >= dims.cols || y < 0 || y >= dims.rows) return false;
     return board[y][x].contains("is_accessible") && board[y][x]["is_accessible"].get<bool>();
 }
 
@@ -340,7 +343,18 @@ WeedingActionResult process_action(
     const auto& plants = *plants_handle;
     const auto tools_handle = config_cache.getWeedingTools();
     const auto& tools = *tools_handle;
-    int grid_size = session_json["grid_size"].get<int>();
+    if (!session_json.contains("grid_cols") || !session_json.contains("grid_rows")) {
+        result.error = "Session is missing board dimensions";
+        return result;
+    }
+    const weeding_board::dimensions dims{
+        session_json["grid_cols"].get<int>(),
+        session_json["grid_rows"].get<int>()
+    };
+    if (dims.cols <= 0 || dims.rows <= 0) {
+        result.error = "Session has invalid board dimensions";
+        return result;
+    }
     auto& board = session_json["board"];
 
     // --- FORFEIT ---
@@ -388,12 +402,11 @@ WeedingActionResult process_action(
 
             if (remaining == 0) {
                 auto& board = session_json["board"];
-                int grid_size = session_json["grid_size"].get<int>();
-                run_plant_spread(board, grid_size, plants, rng);
+                run_plant_spread(board, dims, plants, rng);
                 session_json["round"] = session_json["round"].get<int>() + 1;
                 session_json["actions_remaining"] = 2;
-                compute_accessibility(board, grid_size);
-                bool won = check_win(board, grid_size);
+                compute_accessibility(board, dims);
+                bool won = check_win(board, dims);
                 session_json["won"] = won;
                 result.won = won;
             }
@@ -427,7 +440,7 @@ WeedingActionResult process_action(
         nlohmann::json& board = session_json["board"];
 
         // Bounds check
-        if (tx >= grid_size || ty >= grid_size) {
+        if (tx >= dims.cols || ty >= dims.rows) {
             result.error = "Target out of bounds";
             return result;
         }
@@ -501,7 +514,7 @@ WeedingActionResult process_action(
                     row_start = cx;
                 }
                 // Scan right in row
-                for (int cx = tx + 1; cx < grid_size; ++cx) {
+                for (int cx = tx + 1; cx < dims.cols; ++cx) {
                     if (board[ty][cx].contains("is_blocked") && board[ty][cx]["is_blocked"].get<bool>()) break;
                     if (board[ty][cx]["plant_type"].is_null() || board[ty][cx]["plant_type"].get<std::string>() != plant_type) break;
                     if (board[ty][cx].contains("is_smother_crop") && board[ty][cx]["is_smother_crop"].get<bool>()) break;
@@ -519,7 +532,7 @@ WeedingActionResult process_action(
                     col_len++;
                     col_start = cy;
                 }
-                for (int cy = ty + 1; cy < grid_size; ++cy) {
+                for (int cy = ty + 1; cy < dims.rows; ++cy) {
                     if (board[cy][tx].contains("is_blocked") && board[cy][tx]["is_blocked"].get<bool>()) break;
                     if (board[cy][tx]["plant_type"].is_null() || board[cy][tx]["plant_type"].get<std::string>() != plant_type) break;
                     if (board[cy][tx].contains("is_smother_crop") && board[cy][tx]["is_smother_crop"].get<bool>()) break;
@@ -557,21 +570,21 @@ WeedingActionResult process_action(
 
         // If actions depleted, run plant spread
         if (remaining == 0) {
-            run_plant_spread(board, grid_size, plants, rng);
+            run_plant_spread(board, dims, plants, rng);
             session_json["round"] = session_json["round"].get<int>() + 1;
             session_json["actions_remaining"] = 2;
         }
 
         // Recompute accessibility
-        compute_accessibility(board, grid_size);
+        compute_accessibility(board, dims);
 
         // Check win
-        bool won = check_win(board, grid_size);
+        bool won = check_win(board, dims);
         session_json["won"] = won;
 
         // Generate board changes
         if (track_changes) {
-            result.board_changes = extract_board_changes(old_board, board, grid_size);
+            result.board_changes = extract_board_changes(old_board, board, dims);
         }
         result.valid = true;
         result.round = session_json["round"].get<int>();
@@ -610,7 +623,7 @@ WeedingActionResult process_action(
         nlohmann::json& board = session_json["board"];
 
         // Bounds check
-        if (tx >= grid_size || ty >= grid_size) {
+        if (tx >= dims.cols || ty >= dims.rows) {
             result.error = "Target out of bounds";
             return result;
         }
@@ -679,21 +692,21 @@ WeedingActionResult process_action(
 
         // If actions depleted, run plant spread
         if (remaining == 0) {
-            run_plant_spread(board, grid_size, plants, rng);
+            run_plant_spread(board, dims, plants, rng);
             session_json["round"] = session_json["round"].get<int>() + 1;
             session_json["actions_remaining"] = 2;
         }
 
         // Recompute accessibility
-        compute_accessibility(board, grid_size);
+        compute_accessibility(board, dims);
 
         // Check win
-        bool won = check_win(board, grid_size);
+        bool won = check_win(board, dims);
         session_json["won"] = won;
 
         // Board changes
         if (track_changes) {
-            result.board_changes = extract_board_changes(old_board, board, grid_size);
+            result.board_changes = extract_board_changes(old_board, board, dims);
         }
         result.valid = true;
         result.round = session_json["round"].get<int>();
@@ -718,7 +731,11 @@ WeedingActionResult process_action(
     return result;
 }
 
-void run_plant_spread(nlohmann::json& board, int grid_size, const nlohmann::json& plants_config, std::mt19937& rng) {
+void run_plant_spread(
+    nlohmann::json& board,
+    const weeding_board::dimensions& dims,
+    const nlohmann::json& plants_config,
+    std::mt19937& rng) {
     std::uniform_real_distribution<double> dist(0.0, 1.0);
 
     const int dx[] = {0, 1, 0, -1};
@@ -728,8 +745,8 @@ void run_plant_spread(nlohmann::json& board, int grid_size, const nlohmann::json
     // be visible to cell (0,2) within the same turn's spread run.
     std::map<std::pair<int,int>, std::string> new_weeds;
 
-    for (int y = 0; y < grid_size; ++y) {
-        for (int x = 0; x < grid_size; ++x) {
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
             if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
             if (!board[y][x]["plant_type"].is_null()) continue;
             if (board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>()) continue;
@@ -738,7 +755,7 @@ void run_plant_spread(nlohmann::json& board, int grid_size, const nlohmann::json
             for (int d = 0; d < 4; ++d) {
                 int nx = x + dx[d];
                 int ny = y + dy[d];
-                if (nx < 0 || nx >= grid_size || ny < 0 || ny >= grid_size) continue;
+                if (nx < 0 || nx >= dims.cols || ny < 0 || ny >= dims.rows) continue;
                 if (board[ny][nx].contains("is_blocked") && board[ny][nx]["is_blocked"].get<bool>()) continue;
                 if (board[ny][nx]["plant_type"].is_null()) continue;
                 if (board[ny][nx].contains("is_smother_crop") && board[ny][nx]["is_smother_crop"].get<bool>()) continue;
@@ -777,9 +794,9 @@ void run_plant_spread(nlohmann::json& board, int grid_size, const nlohmann::json
     }
 }
 
-bool check_win(const nlohmann::json& board, int grid_size) {
-    for (int y = 0; y < grid_size; ++y) {
-        for (int x = 0; x < grid_size; ++x) {
+bool check_win(const nlohmann::json& board, const weeding_board::dimensions& dims) {
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
             if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
             bool is_empty = board[y][x]["plant_type"].is_null();
             bool is_smother = board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>();
@@ -790,10 +807,13 @@ bool check_win(const nlohmann::json& board, int grid_size) {
     return true;
 }
 
-std::vector<nlohmann::json> extract_board_changes(const nlohmann::json& old_board, const nlohmann::json& new_board, int grid_size) {
+std::vector<nlohmann::json> extract_board_changes(
+    const nlohmann::json& old_board,
+    const nlohmann::json& new_board,
+    const weeding_board::dimensions& dims) {
     std::vector<nlohmann::json> changes;
-    for (int y = 0; y < grid_size; ++y) {
-        for (int x = 0; x < grid_size; ++x) {
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
             if (old_board[y][x] != new_board[y][x]) {
                 nlohmann::json change = new_board[y][x];
                 change["x"] = x;
