@@ -32,5 +32,20 @@ if [ -z "${RAVENEST_GAME_DB_URL:-}" ] || \
     exit 1
 fi
 
+PUSH_CONFIG="$SCRIPT_DIR/game/config/push.json"
+if command -v python3 >/dev/null 2>&1; then
+    if ! push_check_output="$(python3 "$SCRIPT_DIR/tools/check_push_config.py" \
+            --config "$PUSH_CONFIG" --require-keys 2>&1)"; then
+        echo "warning: Web Push is disabled — game/config/push.json is missing or invalid" >&2
+        printf '%s\n' "$push_check_output" >&2
+        echo "         Generate a development keypair once with:" >&2
+        echo "           python3 $SCRIPT_DIR/tools/generate_vapid_keys.py \\" >&2
+        echo "             --config $PUSH_CONFIG --key-id dev --sub mailto:dev@localhost" >&2
+        echo "         Then restart the server. Do not deploy development keys." >&2
+    fi
+else
+    echo "warning: python3 not found; cannot check Web Push VAPID configuration" >&2
+fi
+
 cd "$DEV_RUN_DIR"
 exec "$SCRIPT_DIR/server/build/server" --content "$SCRIPT_DIR/game" "$@"

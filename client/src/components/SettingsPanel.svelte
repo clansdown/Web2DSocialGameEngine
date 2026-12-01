@@ -1,0 +1,409 @@
+<script lang="ts">
+  /**
+   * Account settings panel. Owns the device-level Web Push subscription and
+   * the current character's notification preferences.
+   *
+   * Device subscription state is account/browser-wide; preferences are
+   * character-scoped. The panel never prompts for permission on mount; only an
+   * explicit Enable click requests permission.
+   *
+   * @param onBack - Returns to the hub
+   */
+  import { onMount, onDestroy } from 'svelte';
+  import { currentCharacter } from '../lib/stores';
+  import { loadTexts } from '../lib/text';
+  import {
+    getPushConfigRequest,
+    getPushPreferencesRequest,
+    setPushPreferencesRequest
+  } from '../chat/chat_api';
+  import {
+    get_push_status,
+    enable_push,
+    disable_push,
+    type push_device_status
+  } from '../chat/push';
+  import type { push_config, push_preferences } from '../chat/chat_protocol';
+
+  interface Props {
+    onBack: () => void;
+  }
+
+  let { onBack }: Props = $props();
+
+  const TEXT_IDS: string[] = [
+    'ui_settings_back',
+    'ui_settings_title',
+    'ui_settings_loading',
+    'ui_settings_load_error',
+    'ui_settings_retry',
+    'ui_settings_action_error',
+    'ui_settings_chat_note',
+    'ui_settings_device_title',
+    'ui_settings_device_note',
+    'ui_settings_device_enable',
+    'ui_settings_device_disable',
+    'ui_settings_device_refresh',
+    'ui_settings_device_status_unsupported',
+    'ui_settings_device_status_denied',
+    'ui_settings_device_status_unsubscribed',
+    'ui_settings_device_status_subscribed',
+    'ui_settings_device_status_unavailable',
+    'ui_settings_device_denied_help',
+    'ui_settings_character_title',
+    'ui_settings_pref_push_enabled',
+    'ui_settings_pref_dm_from_friends',
+    'ui_settings_pref_group_mentions',
+    'ui_settings_pref_note'
+  ];
+
+  let texts = $state<Record<string, string>>({});
+  let loading = $state(true);
+  let load_error = $state('');
+  let action_error = $state('');
+  let push_config_value = $state<push_config | null>(null);
+  let device_status = $state<push_device_status | null>(null);
+  let prefs = $state<push_preferences | null>(null);
+  let saving_field = $state<keyof push_preferences | ''>('');
+  let device_busy = $state(false);
+  let mounted = $state(false);
+
+  let character_id = $derived($currentCharacter?.id ?? 0);
+
+  /**
+   * Returns a localized text value.
+   *
+   * @param id - Text id
+   * @returns Localized text, or an empty string while loading
+   */
+  function t(id: string): string {
+    return texts[id] ?? '';
+  }
+
+  /**
+   * Loads texts, then server push config, preferences, and browser status.
+   */
+  async function load_panel(): Promise<void> {
+    loading = true;
+    load_error = '';
+    try {
+      texts = await loadTexts(TEXT_IDS);
+    } catch (error) {
+      if (mounted) {
+        load_error = error instanceof Error ? error.message : String(error);
+        loading = false;
+      }
+      return;
+    }
+    await load_settings();
+  }
+
+  /**
+   * Loads server push config, preferences, and browser device status.
+   */
+  async function load_settings(): Promise<void> {
+    loading = true;
+    load_error = '';
+    action_error = '';
+
+    if (!character_id) {
+      loading = false;
+      load_error = 'character_required';
+      return;
+    }
+
+    try {
+      const [config, preferences] = await Promise.all([
+        getPushConfigRequest(character_id),
+        getPushPreferencesRequest(character_id)
+      ]);
+      const status = await get_push_status(character_id, config);
+      if (!mounted) return;
+      push_config_value = config;
+      prefs = preferences;
+      device_status = status;
+    } catch (error) {
+      if (mounted) {
+        load_error = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (mounted) loading = false;
+    }
+  }
+
+  /**
+   * Persists one preference with an optimistic update and rollback on failure.
+   *
+   * @param field - Preference field
+   * @param value - New boolean value
+   */
+  async function update_preference(
+    field: keyof push_preferences,
+    value: boolean
+  ): Promise<void> {
+    if (!prefs || saving_field !== '') return;
+    const previous = prefs;
+    prefs = { ...prefs, [field]: value };
+    saving_field = field;
+    action_error = '';
+
+    const patch: Partial<push_preferences> = {};
+    patch[field] = value;
+    try {
+      const saved = await setPushPreferencesRequest(character_id, patch);
+      if (mounted) prefs = saved;
+    } catch (error) {
+      if (mounted) {
+        prefs = previous;
+        action_error = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (mounted) saving_field = '';
+    }
+  }
+
+  /**
+   * Enables push on this device. The config is already loaded, so the
+   * permission prompt happens before any network or service-worker await.
+   */
+  async function enable_device(): Promise<void> {
+    const config = push_config_value;
+    if (device_busy || config === null || !config.enabled || !config.public_key) return;
+    device_busy = true;
+    action_error = '';
+    try {
+      const status = await enable_push(character_id, config.public_key);
+      if (mounted) device_status = status;
+    } catch (error) {
+      if (mounted) {
+        action_error = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (mounted) device_busy = false;
+    }
+  }
+
+  /**
+   * Disables push on this device and removes the server endpoint.
+   */
+  async function disable_device(): Promise<void> {
+    if (device_busy) return;
+    device_busy = true;
+    action_error = '';
+    try {
+      const status = await disable_push(character_id, push_config_value ?? undefined);
+      if (mounted) device_status = status;
+    } catch (error) {
+      if (mounted) {
+        action_error = error instanceof Error ? error.message : String(error);
+        try {
+          device_status = await get_push_status(character_id);
+        } catch {
+          /* keep the last known device status */
+        }
+      }
+    } finally {
+      if (mounted) device_busy = false;
+    }
+  }
+
+  /**
+   * Returns the text id for the current device state.
+   *
+   * @returns Text id
+   */
+  function device_status_text_id(): string {
+    switch (device_status?.state) {
+      case 'unsupported':
+        return 'ui_settings_device_status_unsupported';
+      case 'denied':
+        return 'ui_settings_device_status_denied';
+      case 'subscribed':
+        return 'ui_settings_device_status_subscribed';
+      case 'unavailable':
+        return 'ui_settings_device_status_unavailable';
+      default:
+        return 'ui_settings_device_status_unsubscribed';
+    }
+  }
+
+  /**
+   * Returns whether the Enable button should be shown and active.
+   *
+   * @returns True when the browser can prompt and server push is configured
+   */
+  function can_enable_device(): boolean {
+    const status = device_status;
+    const config = push_config_value;
+    return !device_busy &&
+      status !== null &&
+      status.state === 'unsubscribed' &&
+      status.permission !== 'denied' &&
+      config !== null &&
+      config.enabled &&
+      config.public_key.length > 0;
+  }
+
+  /**
+   * Returns whether the Disable button should be shown and active.
+   *
+   * @returns True when a browser subscription exists
+   */
+  function can_disable_device(): boolean {
+    const status = device_status;
+    return !device_busy && status !== null && status.subscribed;
+  }
+
+  /**
+   * Returns whether the device already has a subscription that can be
+   * re-registered with the server. This repairs the case where the browser
+   * subscription succeeded but the server POST failed, or the browser was
+   * previously used by another account.
+   *
+   * @returns True when permission is granted, a subscription exists, and
+   *   server push is configured
+   */
+  function can_refresh_device(): boolean {
+    const status = device_status;
+    const config = push_config_value;
+    return !device_busy &&
+      status !== null &&
+      status.subscribed &&
+      status.permission === 'granted' &&
+      config !== null &&
+      config.enabled &&
+      config.public_key.length > 0;
+  }
+
+  onMount(() => {
+    mounted = true;
+    void load_panel();
+  });
+
+  onDestroy(() => {
+    mounted = false;
+  });
+</script>
+
+<div class="container py-4">
+  <div class="d-flex align-items-center gap-2 mb-3">
+    <button class="btn btn-sm btn-outline-secondary" onclick={onBack}>
+      &larr; {t('ui_settings_back')}
+    </button>
+    <h2 class="h4 mb-0">{t('ui_settings_title')}</h2>
+  </div>
+
+  {#if loading}
+    <div class="d-flex align-items-center gap-2 text-secondary">
+      <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+      <span>{t('ui_settings_loading')}</span>
+    </div>
+  {:else if load_error}
+    <div class="alert alert-warning">
+      <div>{t('ui_settings_load_error')}</div>
+      <div class="small mt-1"><code>{load_error}</code></div>
+      <button class="btn btn-sm btn-outline-secondary mt-2" onclick={load_panel}>
+        {t('ui_settings_retry')}
+      </button>
+    </div>
+  {:else}
+    {#if action_error}
+      <div class="alert alert-warning" role="alert">
+        <div>{t('ui_settings_action_error')}</div>
+        <div class="small mt-1"><code>{action_error}</code></div>
+      </div>
+    {/if}
+
+    <div class="row g-3">
+      <div class="col-lg-6">
+        <div class="card h-100">
+          <div class="card-body">
+            <h3 class="h5">{t('ui_settings_device_title')}</h3>
+            <p class="text-secondary small">{t('ui_settings_device_note')}</p>
+
+            <div class="alert alert-secondary py-2" aria-live="polite">
+              {t(device_status_text_id())}
+            </div>
+
+            {#if device_status?.state === 'denied'}
+              <p class="small text-secondary">{t('ui_settings_device_denied_help')}</p>
+            {/if}
+
+            <div class="d-flex flex-wrap gap-2">
+              {#if can_enable_device()}
+                <button class="btn btn-sm btn-primary" onclick={enable_device} disabled={device_busy}>
+                  {t('ui_settings_device_enable')}
+                </button>
+              {/if}
+              {#if can_refresh_device()}
+                <button class="btn btn-sm btn-outline-primary" onclick={enable_device} disabled={device_busy}>
+                  {t('ui_settings_device_refresh')}
+                </button>
+              {/if}
+              {#if can_disable_device()}
+                <button class="btn btn-sm btn-outline-secondary" onclick={disable_device} disabled={device_busy}>
+                  {t('ui_settings_device_disable')}
+                </button>
+              {/if}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-lg-6">
+        <div class="card h-100">
+          <div class="card-body">
+            <h3 class="h5">{t('ui_settings_character_title')}</h3>
+            <p class="text-secondary small">{t('ui_settings_pref_note')}</p>
+
+            {#if prefs}
+              <div class="form-check form-switch mb-2">
+                <input
+                  class="form-check-input"
+                  type="checkbox"
+                  id="push-enabled"
+                  checked={prefs.push_enabled}
+                  disabled={saving_field !== ''}
+                  onchange={(event) => update_preference('push_enabled', event.currentTarget.checked)}
+                />
+                <label class="form-check-label" for="push-enabled">
+                  {t('ui_settings_pref_push_enabled')}
+                </label>
+              </div>
+
+              <div class="form-check form-switch mb-2">
+                <input
+                  class="form-check-input"
+                  type="checkbox"
+                  id="push-dm-from-friends"
+                  checked={prefs.dm_from_friends}
+                  disabled={saving_field !== ''}
+                  onchange={(event) => update_preference('dm_from_friends', event.currentTarget.checked)}
+                />
+                <label class="form-check-label" for="push-dm-from-friends">
+                  {t('ui_settings_pref_dm_from_friends')}
+                </label>
+              </div>
+
+              <div class="form-check form-switch mb-2">
+                <input
+                  class="form-check-input"
+                  type="checkbox"
+                  id="push-group-mentions"
+                  checked={prefs.group_mentions}
+                  disabled={saving_field !== ''}
+                  onchange={(event) => update_preference('group_mentions', event.currentTarget.checked)}
+                />
+                <label class="form-check-label" for="push-group-mentions">
+                  {t('ui_settings_pref_group_mentions')}
+                </label>
+              </div>
+            {/if}
+
+            <p class="text-secondary small mb-0 mt-3">{t('ui_settings_chat_note')}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
+</div>

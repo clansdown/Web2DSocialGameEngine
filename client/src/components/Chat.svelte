@@ -28,7 +28,6 @@
     language_prefs,
     friend_presence_entry
   } from '../chat/chat_protocol';
-  import { register_push } from '../chat/push';
   import { navigate } from '../lib/router';
   import {
     staffGetContextRequest,
@@ -51,8 +50,10 @@
     'ui_chat_offline', 'ui_chat_create_group', 'ui_chat_group_name', 'ui_chat_invite',
     'ui_chat_leave', 'ui_chat_members', 'ui_chat_friends', 'ui_chat_accept', 'ui_chat_decline',
     'ui_chat_block', 'ui_chat_unblock', 'ui_chat_mute', 'ui_chat_unmute', 'ui_chat_sticky',
-    'ui_chat_settings', 'ui_chat_language_prefs', 'ui_chat_push_enable',
-    'ui_chat_push_group_mentions', 'ui_chat_loading', 'ui_chat_error', 'ui_chat_chars_left',
+    'ui_chat_settings', 'ui_chat_language_prefs', 'ui_chat_push_settings',
+    'ui_chat_notify_label', 'ui_chat_notify_all', 'ui_chat_notify_mentions',
+    'ui_chat_notify_none', 'ui_chat_notify_note',
+    'ui_chat_loading', 'ui_chat_error', 'ui_chat_chars_left',
     'ui_chat_too_long', 'ui_chat_too_many_lines', 'ui_chat_send_failed', 'ui_chat_no_messages',
     'ui_chat_cancel', 'ui_chat_markdown_hint', 'ui_chat_safe_message',
     'ui_staff_badge', 'ui_staff_chat_tools', 'ui_staff_character_id', 'ui_staff_ban',
@@ -651,6 +652,23 @@
     }
   }
 
+  /**
+   * Updates the current chat's push notification level.
+   *
+   * @param level - 'all', 'mentions', or 'none'
+   */
+  async function set_notify_level(level: string): Promise<void> {
+    if (!activeMembership || !active_chat_id) return;
+    try {
+      await api.setChatSettingsRequest(character_id, active_chat_id, {
+        notify_level: level
+      });
+      await poll_once();
+    } catch (e) {
+      actionError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   async function accept_friend(target_character_id: number): Promise<void> {
     try {
       await api.acceptFriendRequestRequest(character_id, target_character_id);
@@ -696,15 +714,6 @@
         ...(langPrefs as language_prefs),
         disabled_languages: is_disabled ? disabled.filter((l) => l !== lang) : [...disabled, lang]
       };
-    } catch (e) {
-      actionError = e instanceof Error ? e.message : String(e);
-    }
-  }
-
-  async function enable_push(): Promise<void> {
-    try {
-      const ok = await register_push(character_id);
-      actionError = ok ? '' : 'Push notifications are not available';
     } catch (e) {
       actionError = e instanceof Error ? e.message : String(e);
     }
@@ -1221,9 +1230,30 @@
           </label>
         {/each}
       </div>
+      {#if activeMembership}
+        <div class="mb-2">
+          <label class="form-label text-secondary small mb-1" for="chat-notify-level">
+            {t('ui_chat_notify_label')}
+          </label>
+          <select
+            id="chat-notify-level"
+            class="form-select form-select-sm"
+            value={activeMembership.notify_level}
+            onchange={(event) => set_notify_level(event.currentTarget.value)}
+          >
+            <option value="all">{t('ui_chat_notify_all')}</option>
+            <option value="mentions">{t('ui_chat_notify_mentions')}</option>
+            <option value="none">{t('ui_chat_notify_none')}</option>
+          </select>
+          <div class="form-text">{t('ui_chat_notify_note')}</div>
+        </div>
+      {/if}
       <div class="mb-2">
-        <button class="btn btn-sm btn-outline-primary" onclick={enable_push}>
-          {t('ui_chat_push_enable')}
+        <button
+          class="btn btn-sm btn-link p-0"
+          onclick={() => navigate({ type: 'activity', id: 'settings', rest: [] })}
+        >
+          {t('ui_chat_push_settings')}
         </button>
       </div>
     </div>

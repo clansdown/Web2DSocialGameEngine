@@ -480,7 +480,7 @@ CREATE TABLE IF NOT EXISTS chat_members (
     left_at BIGINT,
     sticky INTEGER NOT NULL DEFAULT 0,
     muted INTEGER NOT NULL DEFAULT 0,
-    notify_level TEXT NOT NULL DEFAULT 'all',
+    notify_level TEXT NOT NULL DEFAULT 'mentions',
     last_read_seq BIGINT NOT NULL DEFAULT 0,
     unread_count INTEGER NOT NULL DEFAULT 0,
     change_id BIGINT NOT NULL,

@@ -21,7 +21,7 @@ device).
   "data": {
     "cursor": 10432,
     "chats": [ { "id": "c_ab..", "type": "direct", "name": "", "owner_character_id": 0, "direct_key": "12:34", "members_can_invite": false, "created_at": 0, "name_changed_at": 0, "archived": false, "last_seq": 5, "source_kind": "", "source_id": 0 } ],
-    "memberships": [ { "chat_id": "c_ab..", "role": "member", "sticky": false, "muted": false, "notify_level": "all", "last_read_seq": 4, "unread_count": 1, "joined_at": 0, "left_at": 0, "change_id": 10430 } ],
+    "memberships": [ { "chat_id": "c_ab..", "role": "member", "sticky": false, "muted": false, "notify_level": "mentions", "last_read_seq": 4, "unread_count": 1, "joined_at": 0, "left_at": 0, "change_id": 10430 } ],
     "last_messages": { "c_ab..": { "id": "m_..", "seq": 5, "body": "hi" } },
     "characters": { "34": { "display_name": "Bob", "portrait_url": "/api/avatar/34" } },
     "wildlands_chat_id": "c_wl..",

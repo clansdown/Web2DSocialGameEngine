@@ -73,6 +73,7 @@
 #include "avatars/CloudflarePurge.hpp"
 #include "CosmeticsDB.hpp"
 #include "chat/ChatService.hpp"
+#include "chat/PushDispatcher.hpp"
 #include "chat/PushSender.hpp"
 #include "staff/StaffActionEngine.hpp"
 #include "staff/StaffAuth.hpp"
@@ -10451,6 +10452,7 @@ int main(int argc, char* argv[]) {
     reload_config->addReloadCallback([reload_config](const config_reload_result&) {
         const auto push_handle = reload_config->snapshot().getPushConfig();
         chat::PushSender::instance().configure(*push_handle);
+        chat::PushDispatcher::instance().configure(*push_handle);
         if (g_text_manager) {
             g_text_manager->clear_cache();
         }
@@ -10559,7 +10561,7 @@ int main(int argc, char* argv[]) {
     staff::StaffActionEngine::instance().recover_interrupted_actions();
 
     // Chat: bind the config cache and materialize barony/dukedom membership.
-    chat::ChatService::instance().initialize(&mini_games.config_cache());
+    chat::ChatService::instance().initialize(&mini_games.config_cache(), &text_manager);
     try {
         chat::ChatService::instance().reconcile_alliances();
     } catch (const std::exception& e) {
@@ -10592,6 +10594,8 @@ int main(int argc, char* argv[]) {
     }
 
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    // Push workers use libcurl, so start them only after global curl init.
+    chat::PushDispatcher::instance().start();
     avatar_store avatar_storage(*avatar_config);
     std::size_t avatar_upload_threads = 2;
     std::size_t avatar_maintenance_threads = 1;
@@ -10661,6 +10665,7 @@ int main(int argc, char* argv[]) {
     g_combat_manager.set_replay_dir(combat_replay_dir);
     if (!combat_replay_file.empty()) {
         avatar_uploads.shutdown();
+        chat::PushDispatcher::instance().shutdown();
         curl_global_cleanup();
         return run_combat_replay(combat_replay_file);
     }
@@ -11355,6 +11360,7 @@ int main(int argc, char* argv[]) {
     if (g_file_pool) g_file_pool->shutdown();
     if (g_loop_dispatcher) g_loop_dispatcher->shutdown();
     if (g_http_pool) g_http_pool->shutdown();
+    chat::PushDispatcher::instance().shutdown();
     avatar_uploads.shutdown();
     g_combat_manager.shutdown();
     g_http_pool.reset();

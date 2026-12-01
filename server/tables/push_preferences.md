@@ -18,3 +18,5 @@ CREATE TABLE push_preferences (
 - Defaults: push on, DMs from friends on, group mentions **off**.
 - Absence of a row is treated as the defaults.
 - `push_enabled = 0` suppresses all push for that character.
+- `setPushPreferences` is a partial update: omitted fields keep their stored
+  (or default) values. `getPushPreferences` always returns all three fields.

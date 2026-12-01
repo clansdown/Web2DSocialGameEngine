@@ -3,26 +3,15 @@
 // POSTed to the subscription endpoint via libcurl. Subscriptions are keyed on
 // account; the payload names the addressed character.
 #include <nlohmann/json.hpp>
+#include <cstdint>
 #include <mutex>
 #include <string>
 
+#include "chat/PushTypes.hpp"
+
 namespace chat {
 
-struct push_subscription {
-    std::string id;
-    std::string endpoint;
-    std::string p256dh;
-    std::string auth;
-    std::string vapid_key_id;
-};
-
-struct push_message {
-    std::string title;
-    std::string body;
-    std::string chat_id;
-    std::string character_id;
-    std::string url;
-};
+struct push_send_result;
 
 class PushSender {
 public:
@@ -51,8 +40,10 @@ public:
     enum class outcome { ok, retryable, gone, not_configured };
 
     // Encrypts + delivers one notification. `gone` means the subscription is
-    // dead (404/410) and should be deleted.
-    outcome send(const push_subscription& subscription, const push_message& message);
+    // dead (404/410) and should be deleted. `resolved_ip`, `audience`, and
+    // `test_endpoint` on the subscription must be filled by PushEndpointPolicy.
+    push_send_result send(const push_subscription& subscription,
+                          const push_message& message, int timeout_ms);
 
 private:
     PushSender() = default;
@@ -63,6 +54,13 @@ private:
     std::string current_key_id_;
     int ttl_ = 2419200;
     mutable std::mutex mutex_;
+};
+
+struct push_send_result {
+    PushSender::outcome outcome = PushSender::outcome::retryable;
+    long http_status = 0;
+    int curl_code = 0;
+    int64_t elapsed_ms = 0;
 };
 
 }  // namespace chat

@@ -12,6 +12,15 @@ Status: implemented for N×M boards and procedural rocks.
 | `game/config/weeding/great_wildlands_marche.json` | Baron levels 10–25. |
 | `game/config/weeding/ongoing.json` | Ongoing-mode difficulty and generated board rules. |
 
+## Current campaign maps
+
+Wildlands-Marche levels 1–9 use `map_1`–`map_9` in order. Great Wildlands-Marche
+levels 10–25 cycle through `map_10`, then `map_1`–`map_10` again.
+
+The initial campaign keeps the default 4×4 board through level 7, uses 5×4 at
+level 8, and 5×5 at level 9. Later campaign levels default to 4×4. Ongoing mode
+uses `map_1.json` unless `ongoing.json` specifies another `map`.
+
 ## Map
 
 ```json

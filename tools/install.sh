@@ -351,6 +351,31 @@ preflight_public_origins() {
     fi
 }
 
+# Server config/content mirrors must never ship a push.json without a usable
+# VAPID key. This runs before the build so a misconfigured deploy fails before
+# any local or remote write.
+preflight_push_config() {
+    [ "${RUN_SERVER:-0}" = "1" ] || return 0
+    case "$SERVER_CONTENT_SCOPE" in
+        full | all | config) ;;
+        *) return 0 ;;
+    esac
+
+    command -v python3 >/dev/null 2>&1 ||
+        die "python3 is required to validate Web Push VAPID keys"
+
+    local push_config="$ENGINE_ROOT/game/config/push.json"
+    if git -C "$ENGINE_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+        if git -C "$ENGINE_ROOT" ls-files --error-unmatch "game/config/push.json" >/dev/null 2>&1; then
+            die "game/config/push.json is tracked by git; remove it from the index and keep VAPID keys private"
+        fi
+    fi
+
+    python3 "$ENGINE_ROOT/tools/check_push_config.py" \
+        --config "$push_config" --require-keys || die \
+        "Web Push deploy gate failed; fix game/config/push.json (see the checker output above)"
+}
+
 # Resolve the server deployment mode. The default is the bundled Docker stack;
 # existing host-managed installs set systemd explicitly.
 resolve_server_deploy_mode() {
@@ -716,6 +741,7 @@ preflight() {
 
     preflight_git
     preflight_public_origins
+    preflight_push_config
 }
 
 preflight_git() {

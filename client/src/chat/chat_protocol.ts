@@ -175,6 +175,18 @@ export interface push_config {
   key_id: string;
 }
 
+export interface push_preferences {
+  push_enabled: boolean;
+  dm_from_friends: boolean;
+  group_mentions: boolean;
+}
+
+export interface push_subscription_result {
+  endpoint: string;
+  subscribed: boolean;
+  test_queued?: boolean;
+}
+
 export interface friend_presence_entry {
   character_id: number;
   online: boolean;

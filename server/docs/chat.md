@@ -77,7 +77,7 @@ Per-endpoint docs live in `api/`.
 | Groups | `createGroupChat`, `inviteToGroup`, `acceptGroupInvite`, `declineGroupInvite`, `leaveChat`, `transferGroupOwnership`, `setGroupModerator`, `kickMember`, `renameGroup`, `setGroupInvitePolicy` |
 | Moderation | `banFromChat`, `unbanFromChat`, `getModerationLog` |
 | Presence | `chatHeartbeat`, `getFriendPresence`, `setChatTyping` |
-| Push | `getPushConfig`, `subscribePush`, `unsubscribePush`, `setPushPreferences` |
+| Push | `getPushConfig`, `getPushPreferences`, `subscribePush`, `unsubscribePush`, `setPushPreferences` |
 | Staff | `staffGetIdentityHistory`, `staffLockIdentity`, `staffSearchChats` (see `api/staff.md`) |
 
 ## Polling protocol
@@ -140,9 +140,15 @@ translation target to it.
 POSTs via libcurl. Subscriptions are keyed on **account**; the payload names the
 addressed character. Eligibility: not wildlands; not chat-muted; author not
 person-muted/blocked; DMs push for friends (per pref) or `notify_level='all'`;
-group/barony/dukedom push only with the `group_mentions` opt-in and a mention
-(or `notify_level='all'`). The service worker (`client/public/sw.js`) suppresses
-the OS notification when a client window is focused (per-device dedupe).
+group/barony/dukedom push for mentions when `group_mentions` is on, or for any
+message when `notify_level='all'`. New memberships default to
+`notify_level='mentions'`; existing rows keep their stored value. Chat settings
+exposes the per-chat All/Mentions/None level. `all` explicitly overrides the
+global DM/group preference for that chat. Delivery is asynchronous: the send
+handler only enqueues an immutable event; a dedicated push dispatcher resolves
+recipients and performs the network requests. The service worker
+(`client/public/sw.js`) suppresses the OS notification when a client window is
+focused (per-device dedupe).
 
 Push bodies are translated exactly as the recipient would see the message when
 viewing it: to their display language (`users.language`), skipping when the
@@ -150,6 +156,15 @@ source matches the display language or the recipient disabled that source
 language. Push performs a cached lookup only; a miss enqueues background work and
 sends the original body. It never performs sidecar or LLM I/O inline. The
 recipient still sees the translation when they open the chat.
+
+Setup, key generation, multi-server consistency, and the deploy gate are in
+`server/docs/web_push.md`. Server config/content deploys run
+`tools/check_push_config.py --require-keys` and refuse a missing or invalid
+`game/config/push.json` before any remote write. The chat-mute check is enforced
+in `dispatch_push` (not only unread accounting), matching
+`api/setChatSettings.md`. Per-character push preferences are read by
+`dispatch_push` and exposed through `getPushPreferences` /
+`setPushPreferences` in the account settings panel.
 
 ## Moderation, staff, and admin
 

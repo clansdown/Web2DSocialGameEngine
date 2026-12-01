@@ -12,6 +12,8 @@ import type {
   chat_search_entry,
   language_prefs,
   push_config,
+  push_preferences,
+  push_subscription_result,
   friend_presence_result
 } from './chat_protocol';
 
@@ -318,16 +320,33 @@ export function getPushConfigRequest(character_id: number): Promise<push_config>
   return authenticatedPost<push_config>('getPushConfig', { character_id });
 }
 
+export function getPushPreferencesRequest(character_id: number): Promise<push_preferences> {
+  return authenticatedPost<push_preferences>('getPushPreferences', { character_id });
+}
+
 export function subscribePushRequest(
   character_id: number,
   subscription: { endpoint: string; p256dh: string; auth: string }
-): Promise<unknown> {
-  return authenticatedPost('subscribePush', { character_id, ...subscription });
+): Promise<push_subscription_result> {
+  return authenticatedPost<push_subscription_result>('subscribePush', {
+    character_id,
+    ...subscription
+  });
+}
+
+export function unsubscribePushRequest(
+  character_id: number,
+  endpoint: string
+): Promise<push_subscription_result> {
+  return authenticatedPost<push_subscription_result>('unsubscribePush', {
+    character_id,
+    endpoint
+  });
 }
 
 export function setPushPreferencesRequest(
   character_id: number,
-  prefs: { push_enabled?: boolean; dm_from_friends?: boolean; group_mentions?: boolean }
-): Promise<unknown> {
-  return authenticatedPost('setPushPreferences', { character_id, ...prefs });
+  prefs: Partial<push_preferences>
+): Promise<push_preferences> {
+  return authenticatedPost<push_preferences>('setPushPreferences', { character_id, ...prefs });
 }

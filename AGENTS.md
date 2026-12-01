@@ -472,6 +472,7 @@ Server-authoritative chat (direct/group/barony/dukedom/wildlands), per-character
 membership, aggregate delta polling, integrated translation, Web Push, and admin
 identity locks. Full reference: `server/docs/chat.md`. Config:
 `game/config/chat.json`, `chat_admins.json`, `translation.json`, `push.json`.
+Web Push setup and the deploy gate: `server/docs/web_push.md`.
 
 - **Core**: `getChats`, `getChatMessages`, `pollChats`, `pollWildlands`,
   `sendChatMessage`, `editChatMessage`, `deleteChatMessage`, `markChatRead`,
@@ -488,8 +489,8 @@ identity locks. Full reference: `server/docs/chat.md`. Config:
   `setGroupModerator`, `kickMember`, `renameGroup`, `setGroupInvitePolicy`
 - **Moderation**: `banFromChat`, `unbanFromChat`, `getModerationLog`
 - **Presence**: `chatHeartbeat`, `getFriendPresence`, `setChatTyping`
-- **Push**: `getPushConfig`, `subscribePush`, `unsubscribePush`,
-  `setPushPreferences`
+- **Push**: `getPushConfig`, `getPushPreferences`, `subscribePush`,
+  `unsubscribePush`, `setPushPreferences`
 - **Staff**: `staffGetIdentityHistory`, `staffLockIdentity` (see `api/staff.md`)
 
 Each endpoint has a doc in `api/`; the SQL tables are documented under
@@ -1073,7 +1074,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/chat.json` - Chat limits/policy: per-type `limits` (max chars/lines), group policy, friend caps, `mods_see_blocked`, and the `rate_limit` block (1/s, 30/min, 100/5min + escalation/decay)
 - `game/config/chat_admins.json` - Admin account-id allowlist (`account_ids`) for the chat moderation/admin endpoints
 - `game/config/translation.json` - Translation sidecar connection (`sidecar_url`, `enabled`, `detection_confidence_threshold`, `request_timeout_ms`)
-- `game/config/push.json` - Web Push VAPID keyring (`vapid.current` + `vapid.keys`), `sub`, `default_ttl`
+- `game/config/push.json` - Web Push VAPID keyring (`vapid.current` + `vapid.keys`), `sub`, `default_ttl`, and optional `delivery` (queue/workers, coalescing, retry/backoff, endpoint caps, standard-domain rate-limit exemptions, per-backend domain token buckets, test-mode loopback). Keys are generated once with `tools/generate_vapid_keys.py`; server config/content deploys run `tools/check_push_config.py --require-keys`, refuse missing/invalid keys, and reject `allow_insecure_test_endpoints`. See `server/docs/web_push.md`.
 - `game/config/analyzer_manor_strategies.json` - **Analyzer-only** config: weighted manor build policies (heuristics) with optional min-ratio constraints, consumed by `game_balance_analyzer --sim`. Not a game config — see the `analyzer_` prefix convention below.
 
 **`analyzer_` prefix convention:** Config files used **only** by the `game_balance_analyzer` tool (never by the game/server) live in `game/config/` and MUST be prefixed with `analyzer_` (e.g. `analyzer_manor_strategies.json`) so they are not confused with real game config. Any future analyzer-only config follows the same convention and is added to this list + validated in `tools/check_configs.py`.
@@ -1459,6 +1460,13 @@ Build the full game progression and content system with a working tower defense 
 - `tools/push_assets.sh` - R2 assets (`images`, `sounds`, `music`) + server `game/images/`
 - `tools/push_text.sh` - `game/text/` mirror + reload (clears the text cache)
 - `tools/push_server_content.sh` - all `game/` content mirror + reload
+- `tools/generate_vapid_keys.py` / `tools/check_push_config.py` / `tools/push_config.py` - Web Push VAPID generation, shared validation, and the server-deploy key gate
+- `tools/push_config_smoke.sh` - VAPID generator/checker regression (empty keys, force, malformed material, delivery-block validation, production test-mode rejection)
+- `tools/push_policy_test.sh` - focused endpoint classification, standard-domain matching, test-mode loopback, and token-bucket regression
+- `tools/push_sender_test.sh` - standalone OpenSSL EC key import, RFC 8291 encryption, VAPID signing, and loopback POST regression
+- `server/docs/web_push.md` - Web Push setup, deploy gate, multi-server key consistency, and rotation rules
+- `client/src/components/SettingsPanel.svelte` / `client/src/chat/push.ts` - account settings device push controls, per-character preferences, permission-first enable
+- `api/getPushPreferences.md` / `api/setPushPreferences.md` - effective/partial per-character push preference API
 - `publish_engine_server_image.sh` - developer-only image publishing: clean-tree check, build, immutable tag + `latest`, print tag/digest
 - `.deploy.example` / `.publish_engine.example` - deployment config vs developer publishing credentials templates
 - `tools/verify_deployment.sh` - read-only Docker deployment verifier (mounted content, uploads, health, port, bundled PostgreSQL); copied to `${SERVER_PATH}/tools/` by `tools/install.sh`

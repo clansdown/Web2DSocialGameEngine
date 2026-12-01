@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <iostream>
 #include <map>
 #include <set>
 #include <vector>
@@ -12,10 +14,12 @@
 #include "Database.hpp"
 #include "GameConfigCache.hpp"
 #include "MonthlyPass.hpp"
+#include "TextManager.hpp"
 #include "Visibility.hpp"
 #include "chat/ChatDB.hpp"
 #include "chat/MadladTranslationEngine.hpp"
 #include "chat/Presence.hpp"
+#include "chat/PushDispatcher.hpp"
 #include "chat/PushSender.hpp"
 #include "chat/StubLlmTranslationEngine.hpp"
 #include "staff/StaffActionEngine.hpp"
@@ -37,6 +41,19 @@ size_t utf8_length(const std::string& s) {
         if ((c & 0xC0) != 0x80) count++;
     }
     return count;
+}
+
+// Truncate to a UTF-8 code-point boundary. Push payloads are JSON, so cutting
+// through a multi-byte sequence would make nlohmann::json::dump() throw and
+// silently lose the notification.
+std::string utf8_truncate(const std::string& value, size_t max_bytes) {
+    if (value.size() <= max_bytes) return value;
+    size_t end = max_bytes;
+    while (end > 0 &&
+           (static_cast<unsigned char>(value[end]) & 0xC0) == 0x80) {
+        --end;
+    }
+    return value.substr(0, end);
 }
 
 int line_count(const std::string& s) {
@@ -66,6 +83,100 @@ int cfg_int(const json& j, const char* key, int fallback) {
     }
     return fallback;
 }
+
+int64_t now_milliseconds() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+// ── Push preference helpers ─────────────────────────────────────────────────
+// The defaults are defined once here. Both the preferences API and dispatch
+// push read through load_push_preference_values(), so a missing row can never
+// mean different things in different code paths.
+struct push_preference_values {
+    bool push_enabled = true;
+    bool dm_from_friends = true;
+    bool group_mentions = false;
+};
+
+struct push_preference_patch {
+    std::optional<bool> push_enabled;
+    std::optional<bool> dm_from_friends;
+    std::optional<bool> group_mentions;
+
+    bool empty() const {
+        return !push_enabled.has_value() && !dm_from_friends.has_value() &&
+               !group_mentions.has_value();
+    }
+};
+
+push_preference_values load_push_preference_values(int64_t character_id) {
+    push_preference_values values;
+    ChatDB::instance().db()
+        << "SELECT push_enabled, dm_from_friends, group_mentions FROM push_preferences "
+           "WHERE character_id = ?;"
+        << character_id
+        >> [&](int64_t push_enabled, int64_t dm_from_friends, int64_t group_mentions) {
+               values.push_enabled = push_enabled != 0;
+               values.dm_from_friends = dm_from_friends != 0;
+               values.group_mentions = group_mentions != 0;
+           };
+    return values;
+}
+
+void store_push_preference_patch(int64_t character_id,
+                                 const push_preference_patch& patch,
+                                 push_preference_values& values) {
+    // One statement so two partial patches from different devices cannot lose
+    // each other's fields. Bind NULL for omitted values; COALESCE keeps the
+    // stored value on update and the documented default on insert.
+    ChatDB::instance().db()
+        << "INSERT INTO push_preferences (character_id, push_enabled, dm_from_friends, "
+           "group_mentions) VALUES (?, COALESCE(?, 1), COALESCE(?, 1), COALESCE(?, 0)) "
+           "ON CONFLICT(character_id) DO UPDATE SET "
+           "push_enabled = COALESCE(?, push_preferences.push_enabled), "
+           "dm_from_friends = COALESCE(?, push_preferences.dm_from_friends), "
+           "group_mentions = COALESCE(?, push_preferences.group_mentions) "
+           "RETURNING push_enabled, dm_from_friends, group_mentions;"
+        << character_id << patch.push_enabled << patch.dm_from_friends
+        << patch.group_mentions << patch.push_enabled << patch.dm_from_friends
+        << patch.group_mentions
+        >> [&](int64_t push_enabled, int64_t dm_from_friends, int64_t group_mentions) {
+               values.push_enabled = push_enabled != 0;
+               values.dm_from_friends = dm_from_friends != 0;
+               values.group_mentions = group_mentions != 0;
+           };
+}
+
+json push_preference_values_to_json(const push_preference_values& values) {
+    json result;
+    result["push_enabled"] = values.push_enabled;
+    result["dm_from_friends"] = values.dm_from_friends;
+    result["group_mentions"] = values.group_mentions;
+    return result;
+}
+
+push_preference_patch parse_push_preference_patch(const json& body) {
+    if (!body.is_object()) throw chat_error("invalid_request");
+
+    push_preference_patch patch;
+    for (auto it = body.begin(); it != body.end(); ++it) {
+        const std::string& key = it.key();
+        // Infrastructure keys are added by the HTTP layer / actor resolution.
+        if (key == "character_id" || key == "auth") continue;
+        if (key != "push_enabled" && key != "dm_from_friends" && key != "group_mentions") {
+            throw chat_error("unknown_field");
+        }
+        if (!it.value().is_boolean()) throw chat_error("invalid_push_preference");
+        const bool value = it.value().get<bool>();
+        if (key == "push_enabled") patch.push_enabled = value;
+        else if (key == "dm_from_friends") patch.dm_from_friends = value;
+        else patch.group_mentions = value;
+    }
+    return patch;
+}
+
 
 // Resolves character display names / portrait URLs from game.db on demand.
 // Chat.db deliberately stores no names (two independent databases).
@@ -489,7 +600,7 @@ void add_member(const std::string& chat_id, int64_t character_id, const std::str
     ChatDB::instance().db()
         << "INSERT INTO chat_members (chat_id, character_id, role, joined_at, left_at, sticky, "
            "muted, notify_level, last_read_seq, unread_count, change_id) "
-           "VALUES (?, ?, ?, ?, NULL, 0, 0, 'all', 0, 0, ?) "
+           "VALUES (?, ?, ?, ?, NULL, 0, 0, 'mentions', 0, 0, ?) "
            "ON CONFLICT(chat_id, character_id) DO UPDATE SET role = excluded.role, left_at = NULL, change_id = excluded.change_id;"
         << chat_id << character_id << role << now_seconds() << change_id;
 }
@@ -561,8 +672,9 @@ void insert_system_message(const std::string& chat_id, const std::string& system
 
 // ── Service ─────────────────────────────────────────────────────────────────
 
-void ChatService::initialize(GameConfigCache* config_cache) {
+void ChatService::initialize(GameConfigCache* config_cache, TextManager* text_manager) {
     config_ = config_cache;
+    text_manager_ = text_manager;
     bool enabled = true;
     std::string sidecar_url = "http://127.0.0.1:8790";
     int timeout_ms = 2000;
@@ -580,6 +692,7 @@ void ChatService::initialize(GameConfigCache* config_cache) {
     if (config_) {
         const auto push_handle = config_->getPushConfig();
         PushSender::instance().configure(*push_handle);
+        PushDispatcher::instance().configure(*push_handle);
     }
 }
 
@@ -1356,7 +1469,7 @@ json ChatService::send_message(int64_t character_id, const std::string& chat_id,
         ? visibility::safe_message_body(*config_, safe_message_id)
         : body;
     apply_unread(chat_id, character_id, change_id, has_safe_message);
-    dispatch_push(chat_id, character_id, id, 1, push_body, source_language, safe_message_id);
+    enqueue_push(chat_id, character_id, id, 1, push_body, source_language, safe_message_id);
 
     // Monthly-pass authors fan out immediately to the languages of the people
     // actually in the room. The premium queue is not started in Phase 1, so
@@ -2269,29 +2382,105 @@ json ChatService::get_push_config(int64_t character_id) {
     return result;
 }
 
+json ChatService::get_push_preferences(int64_t character_id) {
+    return push_preference_values_to_json(load_push_preference_values(character_id));
+}
+
 json ChatService::subscribe_push(int64_t character_id, const json& body) {
-    std::string endpoint = body.value("endpoint", std::string());
-    std::string p256dh = body.value("p256dh", std::string());
-    std::string auth = body.value("auth", std::string());
+    const std::string endpoint = body.value("endpoint", std::string());
+    const std::string p256dh = body.value("p256dh", std::string());
+    const std::string auth = body.value("auth", std::string());
     if (endpoint.empty() || p256dh.empty() || auth.empty()) {
         throw chat_error("invalid_subscription");
     }
-    int64_t account = account_for_character(character_id);
+
+    push_endpoint_error endpoint_error = push_endpoint_error::none;
+    const auto endpoint_info =
+        PushDispatcher::instance().validate_endpoint(endpoint, endpoint_error);
+    if (!endpoint_info.has_value()) {
+        std::cerr << "[ChatPush] rejected subscription endpoint reason="
+                  << push_endpoint_error_name(endpoint_error) << std::endl;
+        throw chat_error("invalid_subscription");
+    }
+
+    const int64_t account = account_for_character(character_id);
     if (account <= 0) throw chat_error("account_not_found");
-    ChatDB::instance().db()
-        << "INSERT INTO push_subscriptions (id, account_id, endpoint, p256dh, auth, vapid_key_id, "
-           "created_at, last_success_at, fail_count) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0) "
-           "ON CONFLICT(account_id, endpoint) DO UPDATE SET p256dh = excluded.p256dh, "
-           "auth = excluded.auth, vapid_key_id = excluded.vapid_key_id;"
-        << generate_id("ps_") << account << endpoint << p256dh << auth
-        << PushSender::instance().key_id() << now_seconds();
+
+    int retry_after = 0;
+    if (!PushDispatcher::instance().allow_subscription(account, *endpoint_info,
+                                                       retry_after)) {
+        throw chat_error("rate_limited");
+    }
+
+    auto& db = ChatDB::instance().db();
+    std::string subscription_id;
+    bool too_many = false;
+    db << "BEGIN;";
+    try {
+        // Serialize the cap check per account. The count/insert pair otherwise
+        // races when two devices subscribe at the same time.
+        db << "SELECT pg_advisory_xact_lock(?);" << account;
+
+        int64_t existing_count = 0;
+        db << "SELECT COUNT(*) FROM push_subscriptions WHERE account_id = ?;"
+           << account >> existing_count;
+        bool endpoint_exists = false;
+        db << "SELECT 1 FROM push_subscriptions WHERE account_id = ? AND endpoint = ? "
+              "LIMIT 1;"
+           << account << endpoint
+           >> [&](int) { endpoint_exists = true; };
+
+        const std::size_t cap =
+            PushDispatcher::instance().max_subscriptions_per_account();
+        if (!endpoint_exists && existing_count >= static_cast<int64_t>(cap)) {
+            too_many = true;
+            db << "ROLLBACK;";
+        } else {
+            db << "INSERT INTO push_subscriptions (id, account_id, endpoint, p256dh, auth, "
+                  "vapid_key_id, created_at, last_success_at, fail_count) "
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0) "
+                  "ON CONFLICT(account_id, endpoint) DO UPDATE SET p256dh = excluded.p256dh, "
+                  "auth = excluded.auth, vapid_key_id = excluded.vapid_key_id "
+                  "RETURNING id;"
+               << generate_id("ps_") << account << endpoint << p256dh << auth
+               << PushSender::instance().key_id() << now_seconds()
+               >> [&](std::string id) { subscription_id = std::move(id); };
+            db << "COMMIT;";
+        }
+    } catch (...) {
+        try {
+            db << "ROLLBACK;";
+        } catch (...) {
+            // The original failure is the actionable one.
+        }
+        throw;
+    }
+
+    if (too_many) throw chat_error("too_many_subscriptions");
+    if (subscription_id.empty()) throw chat_error("invalid_subscription");
+
+    bool test_queued = false;
+    if (PushSender::instance().configured()) {
+        test_push_event test_event;
+        test_event.event_id = generate_id("te_");
+        test_event.enqueued_at_ms = now_milliseconds();
+        test_event.account_id = account;
+        test_event.character_id = character_id;
+        test_event.subscription_id = subscription_id;
+        test_event.language = display_language_for_character(character_id);
+        test_queued = PushDispatcher::instance().enqueue_test_event(
+            std::move(test_event));
+    }
+
     json result;
     result["endpoint"] = endpoint;
     result["subscribed"] = true;
+    result["test_queued"] = test_queued;
     return result;
 }
 
 json ChatService::unsubscribe_push(int64_t character_id, const std::string& endpoint) {
+    if (endpoint.empty()) throw chat_error("invalid_subscription");
     int64_t account = account_for_character(character_id);
     ChatDB::instance().db()
         << "DELETE FROM push_subscriptions WHERE account_id = ? AND endpoint = ?;"
@@ -2303,32 +2492,50 @@ json ChatService::unsubscribe_push(int64_t character_id, const std::string& endp
 }
 
 json ChatService::set_push_preferences(int64_t character_id, const json& body) {
-    int push_enabled = body.value("push_enabled", true) ? 1 : 0;
-    int dm_from_friends = body.value("dm_from_friends", true) ? 1 : 0;
-    int group_mentions = body.value("group_mentions", false) ? 1 : 0;
-    ChatDB::instance().db()
-        << "INSERT OR REPLACE INTO push_preferences (character_id, push_enabled, dm_from_friends, "
-           "group_mentions) VALUES (?, ?, ?, ?);"
-        << character_id << push_enabled << dm_from_friends << group_mentions;
-    json result;
-    result["push_enabled"] = push_enabled != 0;
-    result["dm_from_friends"] = dm_from_friends != 0;
-    result["group_mentions"] = group_mentions != 0;
-    return result;
+    const push_preference_patch patch = parse_push_preference_patch(body);
+    if (patch.empty()) {
+        return push_preference_values_to_json(load_push_preference_values(character_id));
+    }
+    push_preference_values values;
+    store_push_preference_patch(character_id, patch, values);
+    return push_preference_values_to_json(values);
 }
 
-// Push uses the stored-or-queued translation for the recipient's display
-// language. A cache miss enqueues background work and sends the original text;
-// push never performs sidecar or LLM I/O inline.
-void ChatService::dispatch_push(const std::string& chat_id, int64_t author,
-                                const std::string& message_id, int64_t message_version,
-                                const std::string& body,
-                                const std::string& source_language,
-                                const std::string& safe_message_id) {
+
+// Enqueue an immutable message snapshot. This runs on the HTTP worker and
+// deliberately performs no recipient lookup, translation, or network I/O.
+void ChatService::enqueue_push(const std::string& chat_id, int64_t author,
+                               const std::string& message_id, int64_t message_version,
+                               const std::string& body,
+                               const std::string& source_language,
+                               const std::string& safe_message_id) {
     if (!PushSender::instance().configured()) return;
+
+    chat_push_event event;
+    event.event_id = generate_id("pe_");
+    event.enqueued_at_ms = now_milliseconds();
+    event.chat_id = chat_id;
+    event.author_character_id = author;
+    event.message_id = message_id;
+    event.message_version = message_version;
+    event.body = body;
+    event.source_language = source_language;
+    event.safe_message_id = safe_message_id;
+    event.contains_at_token = body.find('@') != std::string::npos;
+
+    if (!PushDispatcher::instance().enqueue_chat_event(std::move(event))) {
+        std::cerr << "[ChatPush] event rejected while dispatcher is stopping" << std::endl;
+    }
+}
+
+std::vector<push_delivery> ChatService::build_chat_push_deliveries(
+    const chat_push_event& event) {
+    std::vector<push_delivery> deliveries;
+    if (!PushSender::instance().configured()) return deliveries;
+
     ChatMeta meta;
-    if (!load_chat_meta(chat_id, meta)) return;
-    if (meta.type == "wildlands") return;
+    if (!load_chat_meta(event.chat_id, meta)) return deliveries;
+    if (meta.type == "wildlands") return deliveries;
 
     auto& db = ChatDB::instance().db();
     struct Recipient {
@@ -2336,42 +2543,35 @@ void ChatService::dispatch_push(const std::string& chat_id, int64_t author,
         std::string notify_level;
     };
     std::vector<Recipient> recipients;
+    // Chat-mute suppresses all push, including mentions (api/setChatSettings.md).
     db << "SELECT character_id, notify_level FROM chat_members "
-          "WHERE chat_id = ? AND character_id != ? AND left_at IS NULL;"
-       << chat_id << author
+          "WHERE chat_id = ? AND character_id != ? AND left_at IS NULL AND muted = 0;"
+       << event.chat_id << event.author_character_id
        >> [&](int64_t cid, std::string level) { recipients.push_back({cid, level}); };
 
     for (const auto& recipient : recipients) {
         if (recipient.notify_level == "none") continue;
-        if (is_blocked_either(author, recipient.character_id)) continue;
-        if (is_person_muted(recipient.character_id, author)) continue;
+        if (is_blocked_either(event.author_character_id, recipient.character_id)) continue;
+        if (is_person_muted(recipient.character_id, event.author_character_id)) continue;
         const bool recipient_is_adult = visibility::character_is_adult(recipient.character_id);
         // Custom content is invisible to minors and must never notify them.
-        if (safe_message_id.empty() && !recipient_is_adult) continue;
+        if (event.safe_message_id.empty() && !recipient_is_adult) continue;
 
-        int push_enabled = 1;
-        int dm_from_friends = 1;
-        int group_mentions = 0;
-        db << "SELECT push_enabled, dm_from_friends, group_mentions FROM push_preferences "
-              "WHERE character_id = ?;"
-           << recipient.character_id
-           >> [&](int64_t pe, int64_t dm, int64_t gm) {
-                  push_enabled = static_cast<int>(pe);
-                  dm_from_friends = static_cast<int>(dm);
-                  group_mentions = static_cast<int>(gm);
-              };
-        if (!push_enabled) continue;
+        const push_preference_values preferences =
+            load_push_preference_values(recipient.character_id);
+        if (!preferences.push_enabled) continue;
 
         bool eligible = false;
         if (meta.type == "direct") {
-            if (dm_from_friends && are_friends(author, recipient.character_id)) eligible = true;
-            if (recipient.notify_level == "all") eligible = true;
-        } else if (group_mentions) {
-            if ((!safe_message_id.empty() && recipient.notify_level == "all") ||
-                (!body.empty() && body_mentions(body, recipient.character_id)) ||
-                recipient.notify_level == "all") {
+            if (preferences.dm_from_friends &&
+                are_friends(event.author_character_id, recipient.character_id)) {
                 eligible = true;
             }
+            if (recipient.notify_level == "all") eligible = true;
+        } else if (recipient.notify_level == "all" ||
+                   (preferences.group_mentions && !event.body.empty() &&
+                    body_mentions(event.body, recipient.character_id))) {
+            eligible = true;
         }
         if (!eligible) continue;
 
@@ -2391,23 +2591,27 @@ void ChatService::dispatch_push(const std::string& chat_id, int64_t author,
         // message when viewing it: display language, respecting their per-source
         // language prefs, using stored-or-queued translations only.
         std::string display_language = display_language_for_character(recipient.character_id);
-        std::string push_body = safe_message_id.empty()
-            ? body.substr(0, 200)
-            : (config_ ? visibility::safe_message_body(*config_, safe_message_id).substr(0, 200)
+        std::string push_body = event.safe_message_id.empty()
+            ? utf8_truncate(event.body, 200)
+            : (config_ ? utf8_truncate(
+                              visibility::safe_message_body(*config_,
+                                                            event.safe_message_id),
+                              200)
                        : std::string());
-        if (safe_message_id.empty()) {
-            json cached = translation_for(message_id, display_language);
+        if (event.safe_message_id.empty()) {
+            json cached = translation_for(event.message_id, display_language);
             if (!cached.is_null() && cached.contains("body") && cached["body"].is_string()) {
-                push_body = cached["body"].get<std::string>().substr(0, 200);
-            } else if (!display_language.empty() && display_language != source_language &&
-                       language_enabled(recipient.character_id, source_language)) {
+                push_body = utf8_truncate(cached["body"].get<std::string>(), 200);
+            } else if (!display_language.empty() &&
+                       display_language != event.source_language &&
+                       language_enabled(recipient.character_id, event.source_language)) {
                 translation_job job;
-                job.message_id = message_id;
-                job.chat_id = chat_id;
-                job.text = body;
-                job.source_language = source_language;
+                job.message_id = event.message_id;
+                job.chat_id = event.chat_id;
+                job.text = event.body;
+                job.source_language = event.source_language;
                 job.target_language = display_language;
-                job.message_version = message_version;
+                job.message_version = event.message_version;
                 job.tier = translation_tier_for_viewer(recipient.character_id, now_seconds());
                 enqueue_translation(job);
             }
@@ -2416,23 +2620,63 @@ void ChatService::dispatch_push(const std::string& chat_id, int64_t author,
         push_message message;
         message.title = "Ravenest";
         message.body = push_body;
-        message.chat_id = chat_id;
+        message.chat_id = event.chat_id;
         message.character_id = std::to_string(recipient.character_id);
-        message.url = "/#/activity/chat/" + chat_id;
+        message.url = "/#/activity/chat/" + event.chat_id;
 
         for (const auto& subscription : subscriptions) {
-            auto outcome = PushSender::instance().send(subscription, message);
-            if (outcome == PushSender::outcome::gone) {
-                db << "DELETE FROM push_subscriptions WHERE id = ?;" << subscription.id;
-            } else if (outcome == PushSender::outcome::ok) {
-                db << "UPDATE push_subscriptions SET last_success_at = ? WHERE id = ?;"
-                   << now_seconds() << subscription.id;
-            } else if (outcome == PushSender::outcome::retryable) {
-                db << "UPDATE push_subscriptions SET fail_count = fail_count + 1 WHERE id = ?;"
-                   << subscription.id;
-            }
+            push_delivery delivery;
+            delivery.kind = push_event_kind::chat_message;
+            delivery.event_id = event.event_id;
+            delivery.enqueued_at_ms = event.enqueued_at_ms;
+            delivery.account_id = account;
+            delivery.character_id = recipient.character_id;
+            delivery.subscription = subscription;
+            delivery.message = message;
+            deliveries.push_back(std::move(delivery));
         }
     }
+
+    return deliveries;
+}
+
+std::optional<push_delivery> ChatService::build_test_push_delivery(
+    const test_push_event& event) {
+    if (!PushSender::instance().configured() || !text_manager_) return std::nullopt;
+
+    const std::string language = event.language.empty() ? "en" : event.language;
+    const std::string title = text_manager_->get_text(language, "push_test_title");
+    const std::string body = text_manager_->get_text(language, "push_test_body");
+    if (title.empty() || body.empty()) {
+        std::cerr << "[ChatPush] test push text is missing" << std::endl;
+        return std::nullopt;
+    }
+
+    push_subscription subscription;
+    bool found = false;
+    ChatDB::instance().db()
+        << "SELECT id, endpoint, p256dh, auth, COALESCE(vapid_key_id, '') "
+           "FROM push_subscriptions WHERE id = ? AND account_id = ?;"
+        << event.subscription_id << event.account_id
+        >> [&](std::string id, std::string endpoint, std::string p256dh, std::string auth,
+               std::string key_id) {
+               subscription = push_subscription{id, endpoint, p256dh, auth, key_id};
+               found = true;
+           };
+    if (!found) return std::nullopt;
+
+    push_delivery delivery;
+    delivery.kind = push_event_kind::test_notification;
+    delivery.event_id = event.event_id;
+    delivery.enqueued_at_ms = event.enqueued_at_ms;
+    delivery.account_id = event.account_id;
+    delivery.character_id = event.character_id;
+    delivery.subscription = std::move(subscription);
+    delivery.message.title = title;
+    delivery.message.body = body;
+    delivery.message.character_id = std::to_string(event.character_id);
+    delivery.message.url = "/#/activity/settings";
+    return delivery;
 }
 
 // ── Groups ──────────────────────────────────────────────────────────────────

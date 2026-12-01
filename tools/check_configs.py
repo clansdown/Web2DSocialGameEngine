@@ -36,6 +36,8 @@ from typing import (
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+from push_config import validate_push_config
+
 
 class Severity(Enum):
     """Severity level for linter issues."""
@@ -7276,38 +7278,20 @@ class ConfigValidator:
         self.validated_files.append(file)
 
     def validate_push(self, file: Path, content: str) -> None:
-        """Validate push.json (VAPID keyring + Web Push defaults)."""
+        """Validate push.json (VAPID keyring + Web Push defaults).
+
+        Empty selected keys are warnings so the normal config linter can run
+        before a developer generates local keys.  The hard deploy gate is
+        tools/check_push_config.py --require-keys.
+        """
         data = self._validate_json(content, file)
         if data is None:
             return
-        if not isinstance(data, dict):
-            self._add_issue(file, 1, None, "Expected an object", Severity.ERROR)
-            return
-        vapid = data.get("vapid")
-        if not isinstance(vapid, dict):
-            self._add_issue(file, 1, None, "'vapid' must be an object", Severity.ERROR)
-        else:
-            current = vapid.get("current")
-            keys = vapid.get("keys")
-            if not isinstance(current, str) or not current:
-                self._add_issue(file, 1, None, "vapid.current must be a non-empty string", Severity.ERROR)
-            if not isinstance(keys, dict) or not keys:
-                self._add_issue(file, 1, None, "vapid.keys must be a non-empty object", Severity.ERROR)
-            elif isinstance(current, str) and current not in keys:
-                self._add_issue(file, 1, None, "vapid.current must name a key in vapid.keys", Severity.ERROR)
-            if isinstance(keys, dict):
-                for kid, entry in keys.items():
-                    if not isinstance(entry, dict):
-                        self._add_issue(file, 1, None, f"vapid.keys.{kid} must be an object", Severity.ERROR)
-                        continue
-                    for field in ("public", "private"):
-                        if not isinstance(entry.get(field), str):
-                            self._add_issue(file, 1, None, f"vapid.keys.{kid}.{field} must be a string", Severity.ERROR)
-        if not isinstance(data.get("sub"), str) or not data.get("sub"):
-            self._add_issue(file, 1, None, "'sub' must be a non-empty string", Severity.ERROR)
-        ttl = data.get("default_ttl")
-        if not isinstance(ttl, int) or isinstance(ttl, bool) or ttl <= 0:
-            self._add_issue(file, 1, None, "'default_ttl' must be a positive integer", Severity.ERROR)
+        result = validate_push_config(data, require_keys=False)
+        for error in result.errors:
+            self._add_issue(file, 1, None, error, Severity.ERROR)
+        for warning in result.warnings:
+            self._add_issue(file, 1, None, warning, Severity.WARN)
         self.validated_files.append(file)
 
     def validate_registration(self, file: Path, content: str) -> None:

@@ -29,4 +29,7 @@ All setting fields are optional.
 
 ## Notes
 
+- New memberships default to `mentions`; existing rows keep their stored value.
+- `all` explicitly overrides the character's global `dm_from_friends` /
+  `group_mentions` push preference for that chat. `mentions` respects them.
 - A chat-mute suppresses all notifications, including @mentions.

@@ -140,6 +140,8 @@ provide an inbound rsync path.
 On the build host:
 
 - Node.js and npm (the version expected by `client/package.json`);
+- Python 3 (config/asset checks and the Web Push VAPID deploy gate);
+- OpenSSL (generate Web Push VAPID keys);
 - `rsync`;
 - Git;
 - AWS CLI v2 (for the R2 upload);
@@ -907,12 +909,16 @@ tools/push_config_files.sh
 ```
 
 The wrapper mirrors `game/config/` and invokes the reload helper over SSH. You
-can do the same manually:
+can do the same manually, but validate the Web Push deploy gate first:
 
 ```bash
+python3 tools/check_push_config.py --config game/config/push.json --require-keys
 rsync -a --chmod=D755,F644 game/config/ user@server:/srv/ravenest/game/config/
 ssh user@server /srv/ravenest/tools/reload_deployment.sh
 ```
+
+`push_config_files.sh` runs the same check automatically. See
+`server/docs/web_push.md` for VAPID generation and multi-server key consistency.
 
 The helper sends SIGHUP through compose (tini forwards it to the server), waits
 for `[GameConfigCache] Reload complete:`, and exits non-zero on
@@ -997,11 +1003,15 @@ The scripts do not print database URLs or passwords.
 
 The image contains the compiled server only. Game content remains a separate
 mount: compose maps `${SERVER_PATH}/game` to `/app/game` read-only. To deploy
-content manually:
+content manually, run the Web Push gate first:
 
 ```bash
+python3 tools/check_push_config.py --config game/config/push.json --require-keys
 rsync -a game/ user@server:/srv/ravenest/game/
 ```
+
+Prefer `tools/push_server_content.sh`; it runs the gate automatically. See
+`server/docs/web_push.md`.
 
 #### Publishing the engine server image
 
@@ -1463,6 +1473,7 @@ published site is always recoverable.
 | `SERVER_DB_PASSWORD is required` | Bundled mode without a password | Set `SERVER_DB_PASSWORD` (`openssl rand -hex 24`) |
 | `SERVER_*_DB_URL values are set while SERVER_DB_MODE=bundled` | Leftover external URLs | Set `SERVER_DB_MODE=external` or clear the URLs |
 | `SERVER_DB_MODE=bundled requires SERVER_DEPLOY_MODE=docker` | systemd app with bundled DB | Use `external`, or switch the app to Docker |
+| `Web Push deploy gate failed` | `game/config/push.json` selected key is empty/invalid | Run `python3 tools/generate_vapid_keys.py --config game/config/push.json --sub mailto:ops@example.com`; see `server/docs/web_push.md` |
 | `db-init` exits non-zero | PostgreSQL not healthy, wrong password, or missing init SQL | Check `postgres`/`db-init` logs; confirm `SERVER_DB_INIT_PATH/01-databases.sql` exists |
 | Bundled app restarts before DB is ready | `db-init` dependency not merged | Confirm both `-f` compose files are used |
 | `SERVER_IMAGE must be a full repository path` | Docker mode without a registry/repository | Set `SERVER_IMAGE=ghcr.io/org/name` |

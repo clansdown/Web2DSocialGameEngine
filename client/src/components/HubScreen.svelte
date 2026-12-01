@@ -10,6 +10,7 @@
   import Adventure from './Adventure.svelte';
   import LandPatentPanel from './LandPatentPanel.svelte';
   import ProfilePanel from './ProfilePanel.svelte';
+  import SettingsPanel from './SettingsPanel.svelte';
   import LettersPanel from './LettersPanel.svelte';
   import HonorPanel from './HonorPanel.svelte';
   import BaronyPanel from './BaronyPanel.svelte';
@@ -50,6 +51,7 @@
   const COMMON_BLURB_IDS: string[] = [
     'ui_activity_coming_soon',
     'ui_support_link',
+    'ui_settings_link',
     'ui_staff_badge',
     'activity_invitations',
     'ui_activity_invitations_blurb'
@@ -58,8 +60,8 @@
   let gridActivities = $derived(activities.filter(id => id !== 'land_patent'));
   let utilityActivities = $derived(
     $playerGameState?.invitations?.can_generate
-      ? ['support', 'invitations']
-      : ['support']
+      ? ['settings', 'support', 'invitations']
+      : ['settings', 'support']
   );
 
   /**
@@ -165,6 +167,12 @@
           {blurbTexts['activity_invitations'] ?? ''}
         </button>
       {/if}
+      <button
+        class="btn btn-sm btn-outline-secondary"
+        title={blurbTexts['ui_settings_link'] ?? ''}
+        aria-label={blurbTexts['ui_settings_link'] ?? ''}
+        onclick={() => selectActivity('settings')}
+      >⚙</button>
       <button class="btn btn-sm btn-outline-secondary position-relative" onclick={() => (showNotifications = !showNotifications)}>
         🔔
         {#if unreadNotifications > 0}
@@ -236,6 +244,8 @@
   <ManorMenu onBack={goBackToHub} />
 {:else if activity === 'profile'}
   <ProfilePanel onBack={goBackToHub} />
+{:else if activity === 'settings'}
+  <SettingsPanel onBack={goBackToHub} />
 {:else if activity === 'letters'}
   <LettersPanel onBack={goBackToHub} />
 {:else if activity === 'honor'}

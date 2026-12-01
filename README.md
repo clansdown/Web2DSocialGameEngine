@@ -310,6 +310,16 @@ Use `run_server.sh` for development and manual testing:
 `run_server.sh` starts the isolated dev PostgreSQL cluster in `dev_run/postgres`
 (host port 5433) if needed, runs the server from `dev_run/` so uploads stay out
 of `game/`, and reads assets from `game/` via `--content`. Stop it with Ctrl-C.
+If `game/config/push.json` has no usable VAPID key, the script warns and starts
+with Web Push disabled; generate a development keypair once with:
+
+```bash
+python3 tools/generate_vapid_keys.py \
+  --config game/config/push.json \
+  --key-id dev --sub mailto:dev@localhost
+```
+
+See `server/docs/web_push.md` for deployment keys and multi-server consistency.
 
 Start the client dev server separately:
 

@@ -11,9 +11,11 @@
 #include <memory>
 
 #include "chat/ChatTypes.hpp"
+#include "chat/PushTypes.hpp"
 #include "chat/TranslationQueue.hpp"
 
 class GameConfigCache;
+class TextManager;
 
 namespace chat {
 
@@ -31,7 +33,7 @@ public:
         return inst;
     }
 
-    void initialize(GameConfigCache* config_cache);
+    void initialize(GameConfigCache* config_cache, TextManager* text_manager);
 
     // ── Core ───────────────────────────────────────────────────────────────
     json get_chats(int64_t character_id);
@@ -109,11 +111,20 @@ public:
 
     // ── Push ───────────────────────────────────────────────────────────────
     json get_push_config(int64_t character_id);
+    json get_push_preferences(int64_t character_id);
     json subscribe_push(int64_t character_id, const json& body);
     json unsubscribe_push(int64_t character_id, const std::string& endpoint);
     json set_push_preferences(int64_t character_id, const json& body);
 
     // ── Internals shared with handlers / push ──────────────────────────────
+    // Build delivery jobs for the dispatcher. These read the current chat,
+    // preference, relationship, translation, and subscription state; they do no
+    // network I/O.
+    std::vector<push_delivery> build_chat_push_deliveries(
+        const chat_push_event& event);
+    std::optional<push_delivery> build_test_push_delivery(
+        const test_push_event& event);
+
     // Ensure a direct chat exists between two characters; returns its id.
     std::string ensure_direct_chat(int64_t a, int64_t b);
     std::string wildlands_chat_id();
@@ -143,16 +154,17 @@ private:
     ChatService() = default;
 
     void check_rate_limit(int64_t account_id);
-    void dispatch_push(const std::string& chat_id, int64_t author, const std::string& message_id,
-                       int64_t message_version, const std::string& body,
-                       const std::string& source_language,
-                       const std::string& safe_message_id);
+    void enqueue_push(const std::string& chat_id, int64_t author,
+                      const std::string& message_id, int64_t message_version,
+                      const std::string& body, const std::string& source_language,
+                      const std::string& safe_message_id);
     translation_tier translation_tier_for_viewer(int64_t character_id, int64_t now) const;
     bool enqueue_translation(const translation_job& job);
     bool message_version_matches(const std::string& message_id,
                                  int64_t expected_version) const;
 
     GameConfigCache* config_ = nullptr;
+    TextManager* text_manager_ = nullptr;
     std::shared_ptr<TranslationEngine> baseline_engine_;
     std::shared_ptr<LlmTranslationEngine> llm_engine_;
 };

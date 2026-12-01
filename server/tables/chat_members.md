@@ -13,7 +13,7 @@ CREATE TABLE chat_members (
     left_at INTEGER,
     sticky INTEGER NOT NULL DEFAULT 0,
     muted INTEGER NOT NULL DEFAULT 0,
-    notify_level TEXT NOT NULL DEFAULT 'all',
+    notify_level TEXT NOT NULL DEFAULT 'mentions',
     last_read_seq INTEGER NOT NULL DEFAULT 0,
     unread_count INTEGER NOT NULL DEFAULT 0,
     change_id INTEGER NOT NULL,
@@ -38,5 +38,10 @@ CREATE TABLE chat_members (
 
 - Wildlands is never materialized; rows appear only if a character sets a
   setting or read state there.
+- New memberships default to `notify_level = 'mentions'`. Existing rows keep
+  their stored value.
+- `notify_level = 'all'` explicitly overrides the global `dm_from_friends` /
+  `group_mentions` preference for that chat; `mentions` respects them; `none`
+  suppresses push. Chat mute (`muted = 1`) overrides every level.
 - Rejoining a group upserts `left_at = NULL` (history retained).
 - Unread increments use the `character_relation_counts` fast path.

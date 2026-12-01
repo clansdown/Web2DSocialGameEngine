@@ -460,7 +460,13 @@ Push, and admin identity locks. Full reference: `server/docs/chat.md`.
   (`server/translation/`), with a stubbed premium LLM engine behind the same
   seam. Degrades to the original text when the sidecar is down.
 - **Push**: VAPID + RFC 8291 `aes128gcm` (`server/chat/PushSender.cpp`); the
-  service worker lives at `client/public/sw.js`.
+  service worker lives at `client/public/sw.js`. Delivery is asynchronous:
+  `sendChatMessage` enqueues an immutable event and a bounded dispatcher
+  (`server/chat/PushDispatcher.cpp`) resolves recipients, applies SSRF/domain
+  policy, retries, and prunes. VAPID and delivery config are in
+  `game/config/push.json`; server deploys require a usable selected key
+  (`tools/check_push_config.py`). Setup and multi-server rules:
+  `server/docs/web_push.md`.
 - **Config**: `game/config/chat.json`, `chat_admins.json`, `translation.json`,
   `push.json`, `safe_messages.json`, `safe_reactions.json`, `safe_gifs.json`.
 - **Minor visibility**: minors see/author only server-owned safe content. Custom
@@ -479,7 +485,7 @@ Chat endpoints: `getChats`, `getChatMessages`, `pollChats`, `pollWildlands`,
 `transferGroupOwnership`, `setGroupModerator`, `kickMember`, `renameGroup`,
 `setGroupInvitePolicy`, `banFromChat`, `unbanFromChat`, `getModerationLog`,
 `chatHeartbeat`, `getFriendPresence`, `setChatTyping`, `getPushConfig`,
-`subscribePush`, `unsubscribePush`, `setPushPreferences`,
+`getPushPreferences`, `subscribePush`, `unsubscribePush`, `setPushPreferences`,
 `adminGetIdentityHistory`, `adminLockIdentity`. Each has a doc in `api/`.
 
 ## Database Architecture

@@ -139,6 +139,8 @@ CHAT_HANDLER(handleGetFriendPresence,
 // ── Web Push ─────────────────────────────────────────────────────────────────
 CHAT_HANDLER(handleGetPushConfig,
              chat::ChatService::instance().get_push_config(actor.character_id))
+CHAT_HANDLER(handleGetPushPreferences,
+             chat::ChatService::instance().get_push_preferences(actor.character_id))
 CHAT_HANDLER(handleSubscribePush,
              chat::ChatService::instance().subscribe_push(actor.character_id, body))
 CHAT_HANDLER(handleUnsubscribePush,
@@ -377,6 +379,7 @@ void register_chat_handlers(std::unordered_map<std::string, ApiHandler>& handler
     reg("chatHeartbeat", handleChatHeartbeat);
     reg("setChatTyping", handleSetChatTyping);
     reg("getPushConfig", handleGetPushConfig);
+    reg("getPushPreferences", handleGetPushPreferences);
     reg("subscribePush", handleSubscribePush);
     reg("unsubscribePush", handleUnsubscribePush);
     reg("setPushPreferences", handleSetPushPreferences);

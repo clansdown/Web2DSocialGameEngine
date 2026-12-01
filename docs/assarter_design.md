@@ -209,6 +209,8 @@ hand-authored layouts:
 - The Great Wildlands Marche: levels 10–25, ending in the right to found a
   barony.
 - Campaign shape is fixed per level. Rocks and plants vary per play.
+- The initial campaign keeps 4×4 through level 7, opens to 5×4 at level 8, and
+  finishes at 5×5 at level 9. Later campaign levels default to 4×4.
 - Campaign rewards are configured in the quest files; currently zeroed.
 
 ### Ongoing
