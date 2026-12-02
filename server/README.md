@@ -463,9 +463,15 @@ Push, and admin identity locks. Full reference: `server/docs/chat.md`.
   service worker lives at `client/public/sw.js`. Delivery is asynchronous:
   `sendChatMessage` enqueues an immutable event and a bounded dispatcher
   (`server/chat/PushDispatcher.cpp`) resolves recipients, applies SSRF/domain
-  policy, retries, and prunes. VAPID and delivery config are in
-  `game/config/push.json`; server deploys require a usable selected key
-  (`tools/check_push_config.py`). Setup and multi-server rules:
+  policy, retries, and prunes. Eligibility is per character, but one logical push
+  is emitted per account/chat/message and fanned out to every account endpoint;
+  the payload is a JSON envelope (`title`, `body`, `summary`, `more_suffix`,
+  `icon`, `badge`, `chat_id`, `message_id`, `message_seq`, `timestamp`,
+  `preview_enabled`, `url`). Device opt-in markers live in IndexedDB; app load silently
+  re-registers an existing subscription, and the SW captures
+  `pushsubscriptionchange`. Logout does not change push state. VAPID and delivery
+  config are in `game/config/push.json`; server deploys require a usable
+  selected key (`tools/check_push_config.py`). Setup and multi-server rules:
   `server/docs/web_push.md`.
 - **Config**: `game/config/chat.json`, `chat_admins.json`, `translation.json`,
   `push.json`, `safe_messages.json`, `safe_reactions.json`, `safe_gifs.json`.

@@ -120,7 +120,7 @@ public:
     // Build delivery jobs for the dispatcher. These read the current chat,
     // preference, relationship, translation, and subscription state; they do no
     // network I/O.
-    std::vector<push_delivery> build_chat_push_deliveries(
+    push_delivery_build build_chat_push_deliveries(
         const chat_push_event& event);
     std::optional<push_delivery> build_test_push_delivery(
         const test_push_event& event);
@@ -156,6 +156,7 @@ private:
     void check_rate_limit(int64_t account_id);
     void enqueue_push(const std::string& chat_id, int64_t author,
                       const std::string& message_id, int64_t message_version,
+                      int64_t message_seq, int64_t created_at_ms,
                       const std::string& body, const std::string& source_language,
                       const std::string& safe_message_id);
     translation_tier translation_tier_for_viewer(int64_t character_id, int64_t now) const;

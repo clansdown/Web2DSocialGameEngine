@@ -203,7 +203,7 @@ values are later used as literal paths.
 | Key | Stage | Required when | Secret | Example / notes |
 |---|---|---|---|---|
 | `SITE_REPO` | Pages | Pages enabled | no | `$HOME/src/example-site` — private repo whose root is the generated site |
-| `SITE_OVERLAY` | Pages | optional | no | `$HOME/src/example-ops/pages-overlay` — copied in after the `dist` sync |
+| `SITE_OVERLAY` | Pages | optional | no | `$HOME/src/example-ops/pages-overlay` — copied in after the `dist` sync; `_headers` also ships from `client/public`, so this is only for deployment-specific robots/favicon/redirects |
 | `R2_BUCKET` | R2 | R2 enabled | no | `example-assets` |
 | `R2_ENDPOINT` | R2 | R2 enabled | no | `https://<account-id>.r2.cloudflarestorage.com` |
 | `R2_ACCESS_KEY_ID` | R2 | R2 enabled | **yes** | R2 API token access key |

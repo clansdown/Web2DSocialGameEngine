@@ -19,4 +19,6 @@ CREATE TABLE push_preferences (
 - Absence of a row is treated as the defaults.
 - `push_enabled = 0` suppresses all push for that character.
 - `setPushPreferences` is a partial update: omitted fields keep their stored
-  (or default) values. `getPushPreferences` always returns all three fields.
+  (or default) values. `getPushPreferences` returns all three per-character
+  fields plus the account-wide `include_body` from
+  `push_account_preferences`.

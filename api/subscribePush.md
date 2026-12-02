@@ -9,8 +9,13 @@ characters). Idempotent per endpoint.
 
 ```json
 { "auth": { "username": "alice", "token": "..." }, "character_id": 12,
-  "endpoint": "https://fcm.googleapis.com/...", "p256dh": "B...", "auth": "..." }
+  "endpoint": "https://fcm.googleapis.com/...", "p256dh": "B...", "auth": "...",
+  "send_test": false }
 ```
+
+`send_test` is optional and defaults to `false`. Set it to `true` only for an
+explicit first-time Enable action; app-load reconciliation, Refresh, and
+service-worker rotation sync omit it so they never send test notifications.
 
 ## Success Response
 
@@ -18,7 +23,7 @@ characters). Idempotent per endpoint.
 { "status": "ok", "data": {
   "endpoint": "https://...",
   "subscribed": true,
-  "test_queued": true
+  "test_queued": false
 } }
 ```
 

@@ -6,7 +6,8 @@
  *   createAccount ×2 → login ×2 → openDirectChat → send → poll → getMessages →
  *   edit → delete (tombstone) → markRead → push preferences → Web Push
  *   endpoint rejection → subscribe → async test ping → async delivery latency
- *   → retry → 410 prune → unsubscribe → reaction → bookmark → friends
+ *   → retry → 410 prune → unsubscribe → account-level dedupe/mute → reaction
+ *   → bookmark → friends
  *   (request/accept) → groups (create/invite/accept/leave) → moderation (ban) →
  *   block/unblock → wildlands (send/poll).
  *
@@ -17,6 +18,7 @@
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { createECDH, randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
@@ -27,7 +29,7 @@ const base = `http://127.0.0.1:${port}`;
 // observe that a request arrived and carried the expected VAPID/encoding
 // headers. It never decrypts the payload. Query parameters make retry, delay,
 // and stale-subscription paths deterministic:
-//   ?delay_ms=1500&status=500&status_after=1&gone_after=1
+//   ?delay_ms=1000&status=500&status_after=1&gone_after=1
 const push_requests = [];
 const push_attempts = new Map();
 const push_server = http.createServer((req, res) => {
@@ -60,6 +62,7 @@ const push_server = http.createServer((req, res) => {
     if (gone_after > 0 && attempt > gone_after) status = 410;
 
     push_requests.push({
+      path: key,
       headers: req.headers,
       body: Buffer.concat(chunks),
       status
@@ -100,28 +103,46 @@ function wait_ms(milliseconds) {
 }
 
 /**
- * Wait for the mock push request count.
+ * Counts mock requests for one endpoint path (pathname + query).
  *
- * @param {number} expected Expected request count. Zero polls until the quiet
- *   deadline and returns as soon as an unexpected request arrives.
- * @param {number} timeout_ms Time to wait for a positive count, or the quiet
- *   window when asserting that no request arrives.
- * @returns {Promise<number>} Final observed count.
+ * @param {string} path Endpoint path.
+ * @returns {number} Matching request count.
  */
-async function wait_for_push_count(expected, timeout_ms) {
+function push_count_for(path) {
+  return push_requests.filter((request) => request.path === path).length;
+}
+
+/**
+ * Waits for one endpoint path's request count. A zero expectation polls until
+ * the quiet deadline and returns early on an unexpected request.
+ *
+ * @param {string} path Endpoint path.
+ * @param {number} expected Expected matching count.
+ * @param {number} timeout_ms Wait/quiet window.
+ * @returns {Promise<number>} Final matching count.
+ */
+async function wait_for_push_count_for(path, expected, timeout_ms) {
   const deadline = Date.now() + timeout_ms;
   if (expected === 0) {
     while (Date.now() < deadline) {
-      if (push_requests.length > 0) return push_requests.length;
+      const count = push_count_for(path);
+      if (count > 0) return count;
       await wait_ms(25);
     }
     return 0;
   }
   while (Date.now() < deadline) {
-    if (push_requests.length >= expected) return push_requests.length;
+    const count = push_count_for(path);
+    if (count >= expected) {
+      // Let any duplicate delivery land before the caller's exact-count
+      // assertion. This is what distinguishes one account push from two
+      // per-character pushes.
+      await wait_ms(350);
+      return push_count_for(path);
+    }
     await wait_ms(25);
   }
-  return push_requests.length;
+  return push_count_for(path);
 }
 
 async function close_push_server() {
@@ -186,6 +207,60 @@ async function make_user(tag) {
   return { username, password, token, character_id, auth: { username, token } };
 }
 
+/**
+ * Moves a scratch character onto another account. There is no public
+ * multi-character creation endpoint yet, so the account-dedupe smoke test uses
+ * the disposable test database directly.
+ *
+ * @param {string} target_username Account that should own the character.
+ * @param {number} character_id Character to move.
+ */
+function move_character_to_account(target_username, character_id) {
+  const db_url = process.env.RAVENEST_GAME_DB_URL;
+  if (!db_url) {
+    fail('RAVENEST_GAME_DB_URL is required for the account-dedupe test');
+  }
+  const sql =
+    `WITH target AS (SELECT id FROM users WHERE username = '${target_username}') ` +
+    `UPDATE characters SET user_id = (SELECT id FROM target) ` +
+    `WHERE id = ${character_id} RETURNING user_id;`;
+  try {
+    execFileSync(
+      'psql',
+      [db_url, '-v', 'ON_ERROR_STOP=1', '-Atc', sql],
+      { encoding: 'utf8' }
+    );
+  } catch (error) {
+    fail(`move_character_to_account(${target_username}): ${error}`);
+  }
+}
+
+/**
+ * Creates a scratch account, moves its character onto `account`, then logs the
+ * target account back in and returns the attached character.
+ *
+ * @param {{username: string, password: string, token: string, auth: object}} account
+ * @param {string} tag Test label.
+ * @returns {Promise<{character_id: number, auth: object}>}
+ */
+async function attach_secondary_character(account, tag) {
+  const secondary = await make_user(tag);
+  move_character_to_account(account.username, secondary.character_id);
+  const login = await post('login', {
+    auth: { username: account.username, password: account.password }
+  });
+  const token = login.data?.token ?? login.token;
+  if (token) {
+    account.token = token;
+    account.auth = { username: account.username, token };
+  }
+  const characters = login.data?.characters ?? [];
+  if (!characters.some((character) => character.id === secondary.character_id)) {
+    fail(`attached character missing from login: ${JSON.stringify(login)}`);
+  }
+  return { character_id: secondary.character_id, auth: account.auth };
+}
+
 const a = await make_user('alice');
 const b = await make_user('bob');
 log(`accounts: alice=${a.character_id} bob=${b.character_id}`);
@@ -198,7 +273,8 @@ const prefs_default = data(await post('getPushPreferences', {
 expect(
   prefs_default.push_enabled === true &&
     prefs_default.dm_from_friends === true &&
-    prefs_default.group_mentions === false,
+    prefs_default.group_mentions === false &&
+    prefs_default.include_body === true,
   `default push preferences: ${JSON.stringify(prefs_default)}`
 );
 
@@ -210,8 +286,21 @@ const prefs_group = data(await post('setPushPreferences', {
 expect(
   prefs_group.group_mentions === true &&
     prefs_group.push_enabled === true &&
-    prefs_group.dm_from_friends === true,
+    prefs_group.dm_from_friends === true &&
+    prefs_group.include_body === true,
   `partial group_mentions update reset fields: ${JSON.stringify(prefs_group)}`
+);
+
+const prefs_body_off = data(await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  include_body: false
+}));
+expect(
+  prefs_body_off.include_body === false &&
+    prefs_body_off.push_enabled === true &&
+    prefs_body_off.group_mentions === true,
+  `include_body update reset fields: ${JSON.stringify(prefs_body_off)}`
 );
 
 const prefs_push_off = data(await post('setPushPreferences', {
@@ -231,7 +320,9 @@ const prefs_empty = data(await post('setPushPreferences', {
   character_id: b.character_id
 }));
 expect(
-  prefs_empty.push_enabled === false && prefs_empty.group_mentions === true,
+  prefs_empty.push_enabled === false &&
+    prefs_empty.group_mentions === true &&
+    prefs_empty.include_body === false,
   `empty preference patch changed state: ${JSON.stringify(prefs_empty)}`
 );
 
@@ -257,12 +348,14 @@ const prefs_restored = data(await post('setPushPreferences', {
   character_id: b.character_id,
   push_enabled: true,
   dm_from_friends: true,
-  group_mentions: false
+  group_mentions: false,
+  include_body: true
 }));
 expect(
   prefs_restored.push_enabled === true &&
     prefs_restored.dm_from_friends === true &&
-    prefs_restored.group_mentions === false,
+    prefs_restored.group_mentions === false &&
+    prefs_restored.include_body === true,
   `restore push preferences: ${JSON.stringify(prefs_restored)}`
 );
 log('push preferences: defaults, partial update, validation');
@@ -367,7 +460,8 @@ const subscribed = data(await post('subscribePush', {
   character_id: b.character_id,
   endpoint: `http://127.0.0.1:${push_port}/push`,
   p256dh: push_subscription.p256dh,
-  auth: push_subscription.auth
+  auth: push_subscription.auth,
+  send_test: true
 }));
 expect(subscribed.subscribed === true, `subscribePush: ${JSON.stringify(subscribed)}`);
 expect(subscribed.test_queued === true, `test ping was not queued: ${JSON.stringify(subscribed)}`);
@@ -375,7 +469,7 @@ log('subscribePush registered mock endpoint');
 
 // The test ping is asynchronous. Wait for it before clearing the mock log so it
 // cannot race the push-enabled/mute assertions below.
-const test_ping_count = await wait_for_push_count(1, 3000);
+const test_ping_count = await wait_for_push_count_for('/push', 1, 3000);
 expect(test_ping_count === 1, `expected one test ping, got ${test_ping_count}`);
 const test_ping = push_requests[0];
 expect(
@@ -389,6 +483,31 @@ expect(
 expect(test_ping.body.length > 0, 'test ping body was empty');
 push_requests.length = 0;
 log('test notification delivered');
+
+// Silent lifecycle sync must not send a test notification.
+const no_test_endpoint = `http://127.0.0.1:${push_port}/push?no_test=1`;
+const no_test_subscription = make_push_subscription();
+const noTestSubscribed = data(await post('subscribePush', {
+  auth: b.auth,
+  character_id: b.character_id,
+  endpoint: no_test_endpoint,
+  p256dh: no_test_subscription.p256dh,
+  auth: no_test_subscription.auth,
+  send_test: false
+}));
+expect(
+  noTestSubscribed.test_queued === false,
+  `send_test:false queued a test ping: ${JSON.stringify(noTestSubscribed)}`
+);
+const no_test_push_count = await wait_for_push_count_for('/push?no_test=1', 0, 500);
+expect(no_test_push_count === 0, `send_test:false produced ${no_test_push_count} push(es)`);
+await post('unsubscribePush', {
+  auth: b.auth,
+  character_id: b.character_id,
+  endpoint: no_test_endpoint
+});
+push_requests.length = 0;
+log('send_test:false skipped the test ping');
 
 await post('setPushPreferences', {
   auth: b.auth,
@@ -404,7 +523,7 @@ const disabledSend = data(await post('sendChatMessage', {
   body: 'disabled push probe'
 }));
 expect(disabledSend.id, `disabled probe send: ${JSON.stringify(disabledSend)}`);
-const disabled_push_count = await wait_for_push_count(0, 300);
+const disabled_push_count = await wait_for_push_count_for('/push', 0, 300);
 expect(disabled_push_count === 0, `push_enabled=false produced ${disabled_push_count} push(es)`);
 await post('setPushPreferences', {
   auth: b.auth,
@@ -428,7 +547,7 @@ const mutedSend = data(await post('sendChatMessage', {
   body: 'muted push probe'
 }));
 expect(mutedSend.id, `muted probe send: ${JSON.stringify(mutedSend)}`);
-const muted_push_count = await wait_for_push_count(0, 300);
+const muted_push_count = await wait_for_push_count_for('/push', 0, 300);
 expect(muted_push_count === 0, `muted chat produced ${muted_push_count} push(es)`);
 log('muted chat suppressed push');
 
@@ -447,7 +566,7 @@ const unmutedSend = data(await post('sendChatMessage', {
   body: 'unmuted push probe'
 }));
 expect(unmutedSend.id, `unmuted probe send: ${JSON.stringify(unmutedSend)}`);
-const unmuted_push_count = await wait_for_push_count(1, 2000);
+const unmuted_push_count = await wait_for_push_count_for('/push', 1, 2000);
 expect(unmuted_push_count === 1, `unmuted chat produced ${unmuted_push_count} push(es)`);
 const delivered_push = push_requests[0];
 expect(
@@ -465,17 +584,18 @@ log('unmuted chat delivered one VAPID push');
 // a second account subscription, so the message produces one immediate and one
 // delayed request.
 push_requests.length = 0;
-const delayed_endpoint = `http://127.0.0.1:${push_port}/push?delay_ms=1500`;
+const delayed_endpoint = `http://127.0.0.1:${push_port}/push?delay_ms=1000`;
 const delayed_subscription = make_push_subscription();
 const delayedSubscribed = data(await post('subscribePush', {
   auth: b.auth,
   character_id: b.character_id,
   endpoint: delayed_endpoint,
   p256dh: delayed_subscription.p256dh,
-  auth: delayed_subscription.auth
+  auth: delayed_subscription.auth,
+  send_test: true
 }));
 expect(delayedSubscribed.test_queued === true, `delayed test ping not queued: ${JSON.stringify(delayedSubscribed)}`);
-const delayed_test_count = await wait_for_push_count(1, 4000);
+const delayed_test_count = await wait_for_push_count_for('/push?delay_ms=1000', 1, 4000);
 expect(delayed_test_count === 1, `expected one delayed test ping, got ${delayed_test_count}`);
 push_requests.length = 0;
 await pace();
@@ -489,8 +609,16 @@ const latencySend = data(await post('sendChatMessage', {
 const latency_ms = Date.now() - latency_start;
 expect(latencySend.id, `latency probe send: ${JSON.stringify(latencySend)}`);
 expect(latency_ms < 1000, `sendChatMessage waited ${latency_ms}ms on a slow push endpoint`);
-const latency_push_count = await wait_for_push_count(2, 5000);
-expect(latency_push_count >= 2, `slow endpoint deliveries missing: ${latency_push_count}`);
+const latency_primary_count = await wait_for_push_count_for('/push', 1, 5000);
+const latency_delayed_count = await wait_for_push_count_for(
+  '/push?delay_ms=1000',
+  1,
+  5000
+);
+expect(
+  latency_primary_count >= 1 && latency_delayed_count >= 1,
+  `slow endpoint deliveries missing: primary=${latency_primary_count} delayed=${latency_delayed_count}`
+);
 push_requests.length = 0;
 log(`chat send returned in ${latency_ms}ms while push delivery continued asynchronously`);
 
@@ -522,7 +650,7 @@ const afterUnsubscribeSend = data(await post('sendChatMessage', {
   body: 'after unsubscribe probe'
 }));
 expect(afterUnsubscribeSend.id, `after-unsubscribe send: ${JSON.stringify(afterUnsubscribeSend)}`);
-const after_unsubscribe_count = await wait_for_push_count(0, 300);
+const after_unsubscribe_count = await wait_for_push_count_for('/push', 0, 300);
 expect(
   after_unsubscribe_count === 0,
   `unsubscribed endpoint produced ${after_unsubscribe_count} push(es)`
@@ -538,10 +666,15 @@ const retrySubscribed = data(await post('subscribePush', {
   character_id: b.character_id,
   endpoint: retry_endpoint,
   p256dh: retry_subscription.p256dh,
-  auth: retry_subscription.auth
+  auth: retry_subscription.auth,
+  send_test: true
 }));
 expect(retrySubscribed.test_queued === true, `retry test ping not queued: ${JSON.stringify(retrySubscribed)}`);
-const retry_test_count = await wait_for_push_count(1, 3000);
+const retry_test_count = await wait_for_push_count_for(
+  '/push?status_after=1&status=500',
+  1,
+  3000
+);
 expect(retry_test_count >= 1, `retry test ping missing: ${retry_test_count}`);
 push_requests.length = 0;
 await pace();
@@ -552,7 +685,11 @@ const retrySend = data(await post('sendChatMessage', {
   body: 'retry probe'
 }));
 expect(retrySend.id, `retry probe send: ${JSON.stringify(retrySend)}`);
-const retry_count = await wait_for_push_count(2, 5000);
+const retry_count = await wait_for_push_count_for(
+  '/push?status_after=1&status=500',
+  2,
+  5000
+);
 expect(retry_count >= 2, `retryable failure was not retried: ${retry_count}`);
 await post('unsubscribePush', {
   auth: b.auth,
@@ -570,10 +707,15 @@ const goneSubscribed = data(await post('subscribePush', {
   character_id: b.character_id,
   endpoint: gone_endpoint,
   p256dh: gone_subscription.p256dh,
-  auth: gone_subscription.auth
+  auth: gone_subscription.auth,
+  send_test: true
 }));
 expect(goneSubscribed.test_queued === true, `gone test ping not queued: ${JSON.stringify(goneSubscribed)}`);
-const gone_test_count = await wait_for_push_count(1, 3000);
+const gone_test_count = await wait_for_push_count_for(
+  '/push?gone_after=1',
+  1,
+  3000
+);
 expect(gone_test_count >= 1, `gone test ping missing: ${gone_test_count}`);
 push_requests.length = 0;
 await pace();
@@ -584,7 +726,11 @@ const goneSend = data(await post('sendChatMessage', {
   body: 'gone probe'
 }));
 expect(goneSend.id, `gone probe send: ${JSON.stringify(goneSend)}`);
-const gone_delivery_count = await wait_for_push_count(1, 3000);
+const gone_delivery_count = await wait_for_push_count_for(
+  '/push?gone_after=1',
+  1,
+  3000
+);
 expect(gone_delivery_count >= 1, `410 delivery missing: ${gone_delivery_count}`);
 push_requests.length = 0;
 await pace();
@@ -595,9 +741,189 @@ const postGoneSend = data(await post('sendChatMessage', {
   body: 'post-gone probe'
 }));
 expect(postGoneSend.id, `post-gone send: ${JSON.stringify(postGoneSend)}`);
-const post_gone_count = await wait_for_push_count(0, 500);
+const post_gone_count = await wait_for_push_count_for('/push?gone_after=1', 0, 500);
 expect(post_gone_count === 0, `pruned subscription produced ${post_gone_count} push(es)`);
 log('410 pruned the subscription');
+
+// ── 3b. one logical push per account, not per character ─────────────────────
+const c = await make_user('carol');
+const a2 = await attach_secondary_character(a, 'alice_alt');
+log(`account dedupe: carol=${c.character_id} alice_alt=${a2.character_id}`);
+
+const dedupe_group = data(await post('createGroupChat', {
+  auth: a.auth,
+  character_id: a.character_id,
+  name: 'Dedupe Warband'
+}));
+const dedupe_chat = dedupe_group.chat_id;
+expect(dedupe_chat, `dedupe createGroupChat: ${JSON.stringify(dedupe_group)}`);
+
+for (const target of [
+  { auth: a.auth, character_id: a2.character_id },
+  { auth: b.auth, character_id: b.character_id },
+  { auth: c.auth, character_id: c.character_id }
+]) {
+  const invited = await post('inviteToGroup', {
+    auth: a.auth,
+    character_id: a.character_id,
+    chat_id: dedupe_chat,
+    target_character_id: target.character_id
+  });
+  expect(!invited.error, `dedupe invite(${target.character_id}): ${JSON.stringify(invited)}`);
+  const poll = data(await post('pollChats', {
+    auth: target.auth,
+    character_id: target.character_id,
+    cursor: 0
+  }));
+  expect(
+    poll.invites?.some((invite) => invite.chat_id === dedupe_chat),
+    `dedupe invite not polled(${target.character_id}): ${JSON.stringify(poll.invites)}`
+  );
+  const accepted = await post('acceptGroupInvite', {
+    auth: target.auth,
+    character_id: target.character_id,
+    chat_id: dedupe_chat
+  });
+  expect(!accepted.error, `dedupe accept(${target.character_id}): ${JSON.stringify(accepted)}`);
+}
+
+for (const character_id of [a.character_id, a2.character_id, c.character_id]) {
+  const auth = character_id === c.character_id ? c.auth : a.auth;
+  const settings = await post('setChatSettings', {
+    auth,
+    character_id,
+    chat_id: dedupe_chat,
+    notify_level: 'all',
+    muted: false
+  });
+  expect(!settings.error, `dedupe settings(${character_id}): ${JSON.stringify(settings)}`);
+}
+
+const dedupe_a_path = '/push?account_dedupe=1';
+const dedupe_c_path = '/push?account_dedupe_c=1';
+const dedupe_a_endpoint = `http://127.0.0.1:${push_port}${dedupe_a_path}`;
+const dedupe_c_endpoint = `http://127.0.0.1:${push_port}${dedupe_c_path}`;
+const dedupe_a_subscription = make_push_subscription();
+const dedupe_c_subscription = make_push_subscription();
+const dedupe_a_sub = data(await post('subscribePush', {
+  auth: a.auth,
+  character_id: a.character_id,
+  endpoint: dedupe_a_endpoint,
+  p256dh: dedupe_a_subscription.p256dh,
+  auth: dedupe_a_subscription.auth,
+  send_test: false
+}));
+const dedupe_c_sub = data(await post('subscribePush', {
+  auth: c.auth,
+  character_id: c.character_id,
+  endpoint: dedupe_c_endpoint,
+  p256dh: dedupe_c_subscription.p256dh,
+  auth: dedupe_c_subscription.auth,
+  send_test: false
+}));
+expect(dedupe_a_sub.subscribed === true, `dedupe A subscribe: ${JSON.stringify(dedupe_a_sub)}`);
+expect(dedupe_c_sub.subscribed === true, `dedupe C subscribe: ${JSON.stringify(dedupe_c_sub)}`);
+
+async function send_dedupe_probe(body) {
+  push_requests.length = 0;
+  await pace();
+  const sent_probe = data(await post('sendChatMessage', {
+    auth: b.auth,
+    character_id: b.character_id,
+    chat_id: dedupe_chat,
+    body
+  }));
+  expect(sent_probe.id, `dedupe send: ${JSON.stringify(sent_probe)}`);
+}
+
+// Two characters on A in one chat produce one A push, plus one for C.
+await send_dedupe_probe('same account hello');
+const dedupe_a_once = await wait_for_push_count_for(dedupe_a_path, 1, 3000);
+const dedupe_c_once = await wait_for_push_count_for(dedupe_c_path, 1, 3000);
+expect(dedupe_a_once === 1, `account dedupe A produced ${dedupe_a_once} pushes`);
+expect(dedupe_c_once === 1, `account dedupe C produced ${dedupe_c_once} pushes`);
+
+// One muted + one unmuted character on A still produces one account push.
+await post('setChatSettings', {
+  auth: a.auth,
+  character_id: a.character_id,
+  chat_id: dedupe_chat,
+  muted: true
+});
+await send_dedupe_probe('one unmuted character');
+const dedupe_a_unmuted = await wait_for_push_count_for(dedupe_a_path, 1, 3000);
+expect(dedupe_a_unmuted === 1, `muted+unmuted produced ${dedupe_a_unmuted} pushes`);
+
+// Both characters muted: no A push.
+await post('setChatSettings', {
+  auth: a.auth,
+  character_id: a2.character_id,
+  chat_id: dedupe_chat,
+  muted: true
+});
+await send_dedupe_probe('both characters muted');
+const dedupe_a_muted = await wait_for_push_count_for(dedupe_a_path, 0, 500);
+expect(dedupe_a_muted === 0, `both muted produced ${dedupe_a_muted} pushes`);
+
+// Mentions are deduped generally; one mention on a two-character account is
+// still one account push.
+for (const character_id of [a.character_id, a2.character_id]) {
+  await post('setChatSettings', {
+    auth: a.auth,
+    character_id,
+    chat_id: dedupe_chat,
+    notify_level: 'mentions',
+    muted: false
+  });
+  await post('setPushPreferences', {
+    auth: a.auth,
+    character_id,
+    group_mentions: true
+  });
+}
+const a1_profile = data(await post('getCharacter', {
+  auth: a.auth,
+  character_id: a.character_id
+}));
+const a1_name = a1_profile.display_name ?? a1_profile.safe_display_name;
+expect(a1_name, `dedupe A1 name missing: ${JSON.stringify(a1_profile)}`);
+await send_dedupe_probe(`@${a1_name} account dedupe mention`);
+const dedupe_a_mention = await wait_for_push_count_for(dedupe_a_path, 1, 3000);
+expect(dedupe_a_mention === 1, `mention dedupe produced ${dedupe_a_mention} pushes`);
+
+// Mention does not override the muted character's mute. A2 is mentions-only
+// and is not mentioned, so the account has no eligible character.
+await post('setChatSettings', {
+  auth: a.auth,
+  character_id: a.character_id,
+  chat_id: dedupe_chat,
+  muted: true
+});
+await send_dedupe_probe(`@${a1_name} muted mention`);
+const dedupe_a_muted_mention = await wait_for_push_count_for(dedupe_a_path, 0, 500);
+expect(
+  dedupe_a_muted_mention === 0,
+  `muted mention produced ${dedupe_a_muted_mention} pushes`
+);
+
+await post('setChatSettings', {
+  auth: a.auth,
+  character_id: a.character_id,
+  chat_id: dedupe_chat,
+  muted: false
+});
+await post('unsubscribePush', {
+  auth: a.auth,
+  character_id: a.character_id,
+  endpoint: dedupe_a_endpoint
+});
+await post('unsubscribePush', {
+  auth: c.auth,
+  character_id: c.character_id,
+  endpoint: dedupe_c_endpoint
+});
+push_requests.length = 0;
+log('account-level push dedupe + per-character mute ok');
 
 // ── 4. reaction + bookmark ──────────────────────────────────────────────────
 const react = data(await post('addChatReaction', { auth: b.auth, character_id: b.character_id, message_id: sent.id, reaction_id: 'thumbs_up' }));

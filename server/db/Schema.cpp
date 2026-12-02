@@ -108,6 +108,74 @@ bool initialize_schema(const std::string& conninfo,
     return true;
 }
 
+bool apply_migration(const std::string& conninfo, int version,
+                     const char* name, const char* sql, std::string& error) {
+    if (conninfo.empty()) {
+        error = "database connection string is empty for migration";
+        return false;
+    }
+
+    PGconn* conn = PQconnectdb(conninfo.c_str());
+    if (!conn) {
+        error = "could not allocate PostgreSQL connection for migration";
+        return false;
+    }
+    if (PQstatus(conn) != CONNECTION_OK) {
+        error = std::string("could not connect for migration: ") + result_error(conn, nullptr);
+        PQfinish(conn);
+        return false;
+    }
+
+    PQsetClientEncoding(conn, "UTF8");
+    std::string notice_error;
+    run(conn, "SET client_min_messages = 'warning'", notice_error);
+    run(conn, "SET statement_timeout = '30s'", error);
+    run(conn, "SET lock_timeout = '10s'", error);
+
+    if (!run(conn,
+             "CREATE TABLE IF NOT EXISTS schema_migrations ("
+             "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at BIGINT NOT NULL)",
+             error)) {
+        PQfinish(conn);
+        return false;
+    }
+
+    const std::string check_sql =
+        "SELECT 1 FROM schema_migrations WHERE version = " + std::to_string(version);
+    PGresult* existing = PQexec(conn, check_sql.c_str());
+    if (!existing) {
+        error = result_error(conn, nullptr);
+        PQfinish(conn);
+        return false;
+    }
+    const bool applied = PQresultStatus(existing) == PGRES_TUPLES_OK && PQntuples(existing) > 0;
+    PQclear(existing);
+    if (applied) {
+        PQfinish(conn);
+        return true;
+    }
+
+    std::string script = "BEGIN;\n";
+    script += sql;
+    script += "\nINSERT INTO schema_migrations (version, name, applied_at) VALUES (";
+    script += std::to_string(version);
+    script += ", '";
+    script += name;
+    script += "', ";
+    script += std::to_string(static_cast<long long>(std::time(nullptr)));
+    script += ") ON CONFLICT (version) DO NOTHING;\nCOMMIT;\n";
+
+    if (!run(conn, script, error)) {
+        std::string ignored;
+        run(conn, "ROLLBACK", ignored);
+        PQfinish(conn);
+        return false;
+    }
+
+    PQfinish(conn);
+    return true;
+}
+
 bool exec_command(const std::string& conninfo, const std::string& sql, std::string& error) {
     if (conninfo.empty()) {
         error = "database connection string is empty";

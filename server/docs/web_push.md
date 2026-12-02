@@ -12,26 +12,45 @@ VAPID keys are deployment **secrets**. They live in the gitignored
 ```json
 {
   "vapid": {
-    "current": "prod",
+    "current": "prod_2026",
     "keys": {
-      "prod": {
+      "prod_2026": {
         "public": "B...",
-        "private": "..."
+        "private": "...",
+        "created_at": 1780000000,
+        "retire_at": null
+      },
+      "prod_2025": {
+        "public": "B...",
+        "private": "...",
+        "created_at": 1748000000,
+        "retire_at": 1790000000
       }
     }
   },
   "sub": "mailto:ops@example.com",
-  "default_ttl": 2419200
+  "default_ttl": 2419200,
+  "notification": {
+    "icon": "/images/ui/push/ravenest-notification-icon.png",
+    "badge": "/images/ui/push/ravenest-notification-badge.png"
+  }
 }
 ```
 
-- `vapid.current` selects the key used for signing.
+- `vapid.current` selects the key used for new subscriptions and the fallback
+  for subscriptions without a recorded key id.
+- Each delivery signs with the subscription's `vapid_key_id`; an old key must be
+  retained until its `retire_at`.
 - `vapid.keys.<id>.public` is the uncompressed P-256 public key encoded as
   unpadded base64url (65 bytes).
 - `vapid.keys.<id>.private` is the 32-byte private scalar encoded as unpadded
   base64url.
+- `created_at` / `retire_at` are optional rotation metadata.
 - `sub` is the VAPID contact URI (`mailto:` or `https://`).
 - `default_ttl` is the push-service TTL in seconds.
+- `notification.icon` / `notification.badge` are required for a production
+  deploy. They may be an absolute `https://` image URL (recommended when assets
+  live on the assets origin) or a root-relative `/images/...` path.
 
 Push is enabled when the selected key has valid, non-empty material and `sub`/
 `default_ttl` are valid. Empty or malformed keys mean push is disabled; the
@@ -48,8 +67,16 @@ The optional `delivery` block controls the asynchronous pipeline:
     "worker_count": 2,
     "coalesce_high_water": 0.8,
     "max_event_age_seconds": 300,
-    "max_attempts": 5,
-    "backoff_seconds": [30, 120, 600, 1800, 3600],
+    "max_attempts": 25,
+    "max_delivery_age_seconds": 86400,
+    "backoff_seconds": [60, 3600],
+    "prune_after_seconds": 604800,
+    "prune_min_failures": 12,
+    "tombstone_retention_seconds": 7776000,
+    "domain_health_window_seconds": 86400,
+    "domain_health_min_samples": 20,
+    "domain_health_max_failure_rate": 0.5,
+    "prune_check_interval_seconds": 3600,
     "request_timeout_ms": 5000,
     "max_deliveries_per_event": 512,
     "max_subscriptions_per_account": 20,
@@ -124,14 +151,131 @@ blocks on push delivery. Events older than `max_event_age_seconds` are dropped
 before fan-out. A single event is capped at `max_deliveries_per_event`; excess
 subscription fan-out is logged and counted rather than exhausting workers.
 
-Retryable failures use exponential backoff with jitter. `fail_count` increments
-and is reset by a later `2xx`. `404/410` deletes the subscription immediately.
-Retryable failures do not delete the row in this batch; automatic re-registration
-is deferred to F7. Rate-limit deferrals do not change `fail_count`.
+## Account-level fan-out
+
+Eligibility is evaluated **per character**, but delivery is **per account**.
+After all per-character checks, chat-mute, person-mute, blocks, notify level,
+`push_enabled`, DM/group rules, minor visibility, and mention rules, eligible
+characters are grouped by `account_id`. The aggregation key is
+`(account_id, chat_id, message_id)`; one chat message therefore produces one
+logical push per account, then one delivery per subscription endpoint.
+
+Account eligibility is OR across characters. A muted character is simply absent
+from the candidate list: it cannot veto another eligible character, and a mention
+does not override that character's mute. DM/group mention rules are still
+per-character.
+
+The representative character for an account is chosen deterministically:
+prefer a character for whom the source language is enabled, then the lowest
+character id. Title/body/translation are resolved once per account. The
+dispatcher records collapsed recipients in its `recipients_collapsed` counter.
+
+`include_body` is account-wide (`push_account_preferences.include_body`) and
+defaults to true. It controls only preview text; it does not change eligibility.
+When false, the server sends the localized `push_body_hidden` body and skips the
+push translation lookup/queue. Per-chat `notify_level`, chat mute, and
+per-character `push_enabled` keep their existing precedence.
+
+### Payload
+
+The encrypted payload is a JSON envelope:
+
+```json
+{
+  "title": "Alys",
+  "body": "hello",
+  "summary": "{count} new messages",
+  "more_suffix": "(+{count})",
+  "icon": "/images/ui/push/ravenest-notification-icon.png",
+  "badge": "/images/ui/push/ravenest-notification-badge.png",
+  "chat_id": "c_abc123",
+  "message_id": "m_def456",
+  "message_seq": 42,
+  "timestamp": 1780000000000,
+  "preview_enabled": true,
+  "url": "/#/activity/chat/c_abc123/message/m_def456?seq=42"
+}
+```
+
+`character_id` is never serialized. Direct chats use the sender's
+viewer-relative display name (safe name for minors). Group chats use the chat
+name; barony/dukedom chats use the same viewer-relative projection as the chat
+list, so a minor never receives the custom honor name. An empty title falls back
+to the text id `push_title_fallback` in the account language.
+
+When account-wide `include_body` is false, `body` is the localized
+`push_body_hidden` text, `preview_enabled` is false, and no message text is
+encrypted or translated for push.
+
+The service worker keeps one notification per chat (`tag = chat_id`). It reads
+the existing notification count, increments it, and formats either the latest
+preview plus `more_suffix` or the localized `summary`. Dismissing or clicking
+the notification resets the local count. The click opens the exact message;
+`message_seq` lets the chat load a page around the target. The notification
+includes the configured icon and badge.
+
+Retryable failures use a 60-second first retry, then hourly retries, with jitter.
+A specific message stops retrying after `max_delivery_age_seconds` (24 hours), so
+a recovered endpoint never receives a week-old notification. `fail_count` and
+`failure_count` increment and are reset by a later `2xx`.
+
+A subscription is tombstoned, not deleted, when an endpoint returns a permanent
+result (`404/410` / invalid subscription), when its recorded VAPID key is
+missing, or after sustained failure. Tombstone requirements are deliberately
+conservative: at least `prune_after_seconds` (7 days) since the first failure,
+at least `prune_min_failures`, and a push host that is not itself degraded. A
+domain-wide provider outage therefore does not mass-prune healthy subscriptions.
+`subscribePush` clears the tombstone and reuses the row.
+
+Daily `push_delivery_daily` rows record host, outcome, HTTP status, attempt
+count, and latency. They never store endpoint paths, subscription keys, account
+ids, or message text. Use them to distinguish a dead endpoint from a bad push
+backend; prune checks consult the same data. Tombstones are purged after 90 days.
+Rate-limit deferrals do not change `fail_count`.
 
 The test notification is a best-effort system push enqueued by `subscribePush`.
 Its `201` only means the endpoint accepted the request; it is not an
-authenticity or delivery guarantee.
+authenticity or delivery guarantee. `subscribePush` sends it only when
+`send_test` is true; app-load reconciliation, Refresh, and service-worker
+rotation sync send false.
+
+## Subscription lifecycle (F7)
+
+Device-local push state lives in IndexedDB `ravenest_push`:
+
+- `accounts`: per-account opt-in markers, keyed by `account_id`;
+- `pending`: the newest subscription created by `pushsubscriptionchange`;
+- `meta`: the cached VAPID public key used by the service worker.
+
+App load, after authentication and character selection:
+
+1. reads the account marker; no marker means no work;
+2. requires `Notification.permission === "granted"`;
+3. reads the current server push config;
+4. consumes a pending SW subscription, or reads the browser subscription;
+5. compares `PushSubscription.options.applicationServerKey` with the server
+   public key;
+6. attempts one replacement on mismatch;
+7. upserts the endpoint with `send_test:false` and refreshes the marker.
+
+App-load sync never prompts, never creates a subscription from zero, and never
+sends a test notification. If a marker exists but no usable browser subscription
+remains, the hub Settings button gets a generic attention dot and the Settings
+panel explains how to refresh.
+
+The service worker handles `pushsubscriptionchange`: it stores the new
+subscription (or recreates it from the cached VAPID key) in `pending` and
+messages open clients. The page performs the authenticated server call.
+
+Logout does **not** unsubscribe or delete server rows. The account marker and
+server subscription survive so the same account can resume silently. Settings
+Disable is account-scoped: it removes only that account's server row and marker;
+the browser subscription is cancelled only when no account marker remains on the
+device.
+
+Silent sync is best-effort. Transient network/rate-limit failures are not
+attention states; they retry on the next app load. Permission `denied`/`default`
+and a server-disabled push configuration are also not attention states.
 
 ## Generate keys
 
@@ -184,7 +328,7 @@ python3 tools/check_configs.py
 ## Deploy gate
 
 `tools/install.sh` refuses a server deploy when the selected VAPID key is
-missing or invalid. This covers:
+missing/invalid or the required notification icon/badge is absent. This covers:
 
 - `tools/install.sh` full deploy
 - `tools/push_server.sh`
@@ -206,14 +350,24 @@ Every backend instance must use the same `push.json`:
 - a later message may be processed by a different instance;
 - that instance must sign with the matching private key.
 
-A mismatch produces intermittent push failures. The current sender uses only
-`vapid.current` and ignores `push_subscriptions.vapid_key_id`; it cannot tolerate
-mixed key versions. Until key rotation is implemented:
+A mismatch produces intermittent push failures. The sender loads the whole
+keyring and signs with each subscription's recorded `vapid_key_id`, so mixed key
+versions are supported during rotation.
 
-1. keep one stable keypair for all servers;
-2. deploy the same `push.json` to every instance;
-3. compare the `public_sha256` printed by the deploy check across servers;
-4. do not rotate keys during a rolling deploy.
+Rotation procedure:
+
+1. Run `python3 tools/rotate_vapid_keys.py --key-id prod_<year>`. It adds the new
+   key, sets `vapid.current`, and sets the previous key's `retire_at` six months
+   ahead.
+2. Deploy the same `push.json` to every backend instance.
+3. Existing subscriptions keep receiving on the old key; clients migrate on the
+   next app load through F7's key-drift check.
+4. After the grace period, run `--prune-retired` and deploy. Inactive clients
+   re-subscribe on their next app load.
+
+For a leaked key, use `--leak --key-id prod_emergency`: old keys are removed
+immediately, old subscriptions tombstone with `key_missing`, and clients
+re-subscribe on their next app load.
 
 The shared PostgreSQL cluster stores subscriptions and preferences, so no push
 stickiness is required. Only the keypair must be consistent.
@@ -223,8 +377,15 @@ rejects a tracked `push.json`.
 
 The content mirror uses `--chmod=F644` so the container user (`uid=10001`) can
 read it. That means the private key is readable by users with access to the
-content tree. Restrict host access accordingly. Moving VAPID secrets to a
-secret manager is tracked separately in `TODO.md`.
+content tree. Restrict host access accordingly. There is intentionally no vault
+integration; a deployment that wants stronger isolation should provide its own.
+The server also accepts:
+
+- `RAVENEST_PUSH_CONFIG_JSON` — inline JSON (highest precedence);
+- `RAVENEST_PUSH_CONFIG_PATH` — an alternate config file path.
+
+A file source is re-read on SIGHUP. Environment changes require a process
+restart.
 
 ## Runtime behavior
 
@@ -263,13 +424,30 @@ bash tools/chat_smoke.sh
 `chat_smoke.mjs` starts a local mock push endpoint, subscribes a test character,
 and asserts that a muted chat sends zero pushes while an unmuted chat sends one
 VAPID-encrypted request. It also verifies the asynchronous test notification,
-unsafe-endpoint rejection, async send latency, retry, `410` pruning, preference
-defaults, partial updates, push-enabled gating, and idempotent unsubscribe.
+`send_test:false` skipping the test ping, unsafe-endpoint rejection, async send
+latency, retry, `410` pruning, preference defaults, partial updates,
+push-enabled gating, and idempotent unsubscribe.
+
+F7 browser lifecycle behavior has no automated browser harness. Verify manually:
+enable push, inspect the IndexedDB `ravenest_push` marker; reload and confirm a
+silent `subscribePush` with `send_test:false`; log out and confirm no push or
+browser unsubscribe calls; log back in and confirm re-registration; switch
+accounts and confirm the other account is not registered; trigger
+`pushsubscriptionchange` where the browser supports it and confirm the pending
+record is consumed; simulate a VAPID key change and confirm one replacement
+attempt plus the Settings attention dot.
 
 `tools/push_policy_test.sh` runs the focused C++ policy test for address
 classification, standard-domain matching, test-mode loopback, and token buckets.
 `tools/push_sender_test.sh` runs the standalone OpenSSL EC key import, RFC 8291
 encryption, VAPID signing, and loopback POST transport test.
 
-`tools/chat_smoke.sh` covers the config-based/mock path only; it does not test a
-real browser push service. Real-service compatibility remains a TODO follow-up.
+`tools/chat_smoke.sh` covers the config-based/mock path only. Real push services
+are intentionally not tested without an advertised sandbox: Web Push is
+standardized by RFC 8030/8291/8292, and unsolicited tests against FCM, Mozilla,
+Apple, or Windows endpoints would be discourteous. Use the mock transport and
+the RFC/VAPID sender test instead.
+
+`node tools/push_sw_test.mjs` covers notification aggregation/preview formatting,
+and `bash tools/check_pages_headers.sh` covers the always-revalidate Pages
+contract.

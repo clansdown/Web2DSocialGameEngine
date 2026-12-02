@@ -16,24 +16,28 @@ and prune them once the completion is recorded in the relevant docs or commit.
 
 ## Chat Web Push
 
-F1–F6, F9, F10, F11, and F16 are implemented: VAPID generation/validation,
-the server-deploy gate, runtime disabled-state logging, the chat-mute push
-filter, the account settings panel, the partial preference API,
-permission-first enable, SSRF-safe endpoint admission, per-backend domain rate
-limits, the asynchronous delivery pipeline, test notification, retry/backoff,
-and delivery observability. F15's mock/async coverage is implemented; real
-push-service compatibility remains open.
+F1–F12, F14, F16, F16b, F18, F19, and F20 are implemented: VAPID
+generation/validation, the server-deploy gate, runtime disabled-state logging,
+the chat-mute push filter, the account settings panel, the partial preference
+API, permission-first enable, subscription lifecycle/re-registration,
+account-scoped device disable, SSRF-safe endpoint admission, per-backend domain
+rate limits, the asynchronous delivery pipeline, test notification,
+retry/backoff, delivery observability, account-level dedupe, the JSON push
+envelope, preview/aggregation/anchor UX, tombstone/stats pruning, rotation, and
+always-revalidate Pages headers. F15b and F21 are intentionally deferred; F13
+and F17 remain open.
 
 - [x] **F5 — Notification settings UI.** Account settings panel with device
   status, enable/disable/unsubscribe, DM/group preferences, the chat link, and
   the Chat all/mentions/none control.
 - [x] **F6 — Push preference API completeness.** `getPushPreferences` and a
   true partial-update `setPushPreferences`.
-- [ ] **F7 — Subscription lifecycle.** Re-register on app load, handle
-  `pushsubscriptionchange`, and recover silently lost browser subscriptions.
-- [ ] **F8 — VAPID key rotation.** Load the full keyring, select the signing key
-  by `push_subscriptions.vapid_key_id`, or force a coordinated client
-  re-subscribe. Do not rotate keys until this is implemented.
+- [x] **F7 — Subscription lifecycle.** Device-local account markers, app-load
+  re-registration, `pushsubscriptionchange` capture, key-drift replacement, and
+  account-scoped disable. Logout is a push no-op.
+- [x] **F8 — VAPID key rotation.** Full keyring loading, per-subscription
+  `vapid_key_id` signing, 6-month grace, automatic client re-subscribe, and a
+  leak path. Rotation is driven by `tools/rotate_vapid_keys.py`.
 - [x] **F9 — Push endpoint hardening.** Public HTTPS SSRF checks, DNS pinning,
   subscription caps, per-endpoint-domain rate limits, standard-domain
   exemptions, and a test-mode loopback allowance. No default admission
@@ -42,38 +46,45 @@ push-service compatibility remains open.
   and worker pool; chat send never performs push network I/O.
 - [x] **F11 — Permission request ordering.** Request `Notification.permission`
   before network/service-worker awaits so Safari/iOS keeps user activation.
-- [ ] **F12 — Logout/device push cleanup.** Unsubscribe on logout or provide
-  per-device management so shared devices stop receiving a previous account.
-- [ ] **F13 — iOS/PWA support.** Add a web app manifest, icons, and display
-  metadata; verify Web Push in an installed iOS Home Screen app.
-- [ ] **F14 — Notification payload UX.** Replace hardcoded `"Ravenest"` with
-  text-system/sender/chat titles, add icon/badge, and deep-link to the message
-  rather than only the chat.
+- [x] **F12 — Per-device account management.** Satisfied by the F7 account-scoped
+  Settings Disable path: it removes the current account's server row and marker
+  and cancels the browser subscription only when no account marker remains.
+  Cross-account removal on a shared device is intentionally not supported;
+  removing another account requires logging in as that account.
+- [ ] **F13 — iOS/PWA support.** Deferred. Add a web app manifest, icons, and
+  display metadata; verify Web Push in an installed iOS Home Screen app.
+- [x] **F14 — Notification payload UX.** Account-wide preview toggle (default
+  on), configurable icon/badge, localized per-chat aggregation, exact message
+  anchors, and SW/server tests.
 - [x] **F15 — Delivery logging/metrics and deterministic async coverage.**
   Structured dispatcher logs, counters, mock delay/status/410 modes, and
   poll-with-timeout assertions with no fixed sleeps.
-- [ ] **F15b — Real push-service compatibility tests.** Exercise FCM, Mozilla
-  autopush, Apple, and Windows push services outside the mock endpoint.
+- [x] **F15b — Real push-service compatibility tests.** Closed as intentionally
+  not pursued: no unsolicited real-endpoint tests. Keep mock/RFC/VAPID coverage;
+  revisit only if a provider advertises a sandbox.
 - [x] **F16 — Retry and stale-subscription cleanup.** `fail_count` drives
   backoff, success resets it, `404/410` prunes, and retryable failures retain
   the subscription until F7 re-registration exists.
+- [x] **F16b — Retryable-failure pruning.** 60-second then hourly retries, a
+  24-hour per-message cap, 7-day/domain-aware sustained-failure tombstones,
+  fast re-registration, and persistent daily delivery statistics.
 - [ ] **F17 — Account-notification push.** Decide whether support replies,
   group invites, friend requests, and the notification inbox should also use
   Web Push.
-- [ ] **F18 — Service-worker cache headers.** Ensure the Pages overlay always
-  ships `_headers` with `no-cache` for `/sw.js`; the repo does not contain the
-  overlay, and `install.sh` only warns when `SITE_OVERLAY` is unset.
-- [ ] **F19 — Account-level push dedupe/mute aggregation.** `dispatch_push` is
-  per character while subscriptions are per account. Multiple characters in one
-  chat can produce duplicate pushes or bypass one character's mute through
-  another unmuted membership. Update the mock test's exact-count assumption
-  when this changes.
-- [ ] **F20 — VAPID secret storage hardening.** `game/config/push.json` is
-  deployed mode `0644` for container readability. Move the private key to a
-  secret manager or tighten ownership/permissions without breaking uid 10001.
-- [ ] **F21 — Multi-instance key verification.** Automate comparison of the
-  selected VAPID public-key fingerprint across every backend instance; the
-  current gate only validates the local config and deploy log.
+- [x] **F18 — Service-worker cache headers.** `client/public/_headers` ships
+  `Cache-Control: no-cache` for `/sw.js` and HTML; the Pages preflight validates
+  it. `SITE_OVERLAY` remains optional for deployment-specific files.
+- [x] **F19 — Account-level push dedupe/mute aggregation.** Eligibility stays
+  per character; one logical push is emitted per account/chat/message and fanned
+  out to every account endpoint. Mute remains per character, so a muted character
+  does not veto another eligible character and a mention never overrides mute.
+  The payload is now a JSON envelope with chat/sender title, message id, and URL.
+- [x] **F20 — VAPID secret storage hardening.** File-first `push.json` with
+  optional `RAVENEST_PUSH_CONFIG_JSON` / `RAVENEST_PUSH_CONFIG_PATH` overrides;
+  no vault. File permissions remain the deployer's responsibility.
+- [ ] **F21 — Multi-instance key verification.** Deferred. `.deploy` and the
+  deploy script are authoritative for the current single-backend deployment;
+  revisit if a real multi-instance fleet is added.
 - [ ] **F22 — Cryptographic keypair verification.** The checker validates
   structure and lengths, not that the public key matches the private scalar.
   Add a deep verification using OpenSSL/cryptography or make the generator the

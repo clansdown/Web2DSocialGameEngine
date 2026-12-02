@@ -251,13 +251,34 @@ size_t write_callback(char* ptr, size_t size, size_t nmemb, void* userdata) {
 
 }  // namespace
 
+std::string make_push_payload_json(const push_message& message) {
+    nlohmann::json payload;
+    payload["title"] = message.title;
+    payload["body"] = message.body;
+    payload["summary"] = message.summary;
+    payload["more_suffix"] = message.more_suffix;
+    payload["icon"] = message.icon;
+    payload["badge"] = message.badge;
+    payload["chat_id"] = message.chat_id;
+    if (!message.message_id.empty()) payload["message_id"] = message.message_id;
+    if (message.message_seq > 0) payload["message_seq"] = message.message_seq;
+    if (message.timestamp_ms > 0) payload["timestamp"] = message.timestamp_ms;
+    payload["preview_enabled"] = message.preview_enabled;
+    payload["url"] = message.url;
+    // Replace invalid UTF-8 instead of throwing. The service worker expects a
+    // JSON object; a thrown dump() would silently lose the notification.
+    return payload.dump(-1, ' ', false,
+                        nlohmann::json::error_handler_t::replace);
+}
+
 void PushSender::configure(const nlohmann::json& push_config) {
     std::lock_guard<std::mutex> lock(mutex_);
 
     auto disable = [this](const char* reason) {
-        vapid_public_.clear();
-        vapid_private_.clear();
+        vapid_keys_.clear();
         current_key_id_.clear();
+        notification_icon_.clear();
+        notification_badge_.clear();
         std::cout << "[Push] disabled: " << reason << std::endl;
     };
 
@@ -266,11 +287,7 @@ void PushSender::configure(const nlohmann::json& push_config) {
         return;
     }
 
-    if (!push_config.contains("sub")) {
-        disable("'sub' is required");
-        return;
-    }
-    if (!push_config["sub"].is_string()) {
+    if (!push_config.contains("sub") || !push_config["sub"].is_string()) {
         disable("'sub' must be a string");
         return;
     }
@@ -283,11 +300,8 @@ void PushSender::configure(const nlohmann::json& push_config) {
         }
         vapid_subject_ = subject;
     }
-    if (!push_config.contains("default_ttl")) {
-        disable("'default_ttl' is required");
-        return;
-    }
-    if (!push_config["default_ttl"].is_number_integer()) {
+    if (!push_config.contains("default_ttl") ||
+        !push_config["default_ttl"].is_number_integer()) {
         disable("'default_ttl' must be a positive integer");
         return;
     }
@@ -300,44 +314,69 @@ void PushSender::configure(const nlohmann::json& push_config) {
         ttl_ = ttl;
     }
 
+    std::string icon;
+    std::string badge;
+    if (push_config.contains("notification") && push_config["notification"].is_object()) {
+        const auto& notification = push_config["notification"];
+        if (notification.contains("icon") && notification["icon"].is_string()) {
+            icon = notification["icon"].get<std::string>();
+        }
+        if (notification.contains("badge") && notification["badge"].is_string()) {
+            badge = notification["badge"].get<std::string>();
+        }
+    }
+
     if (!push_config.contains("vapid") || !push_config["vapid"].is_object()) {
         disable("push.json has no vapid object");
         return;
     }
     const auto& vapid = push_config["vapid"];
-    current_key_id_ = vapid.value("current", std::string());
-    if (current_key_id_.empty()) {
+    if (!vapid.contains("current") || !vapid["current"].is_string()) {
+        disable("vapid.current must be a non-empty string");
+        return;
+    }
+    const std::string current = vapid["current"].get<std::string>();
+    if (current.empty()) {
         disable("vapid.current is empty");
         return;
     }
-    if (!vapid.contains("keys") || !vapid["keys"].is_object() ||
-        !vapid["keys"].contains(current_key_id_)) {
-        disable("vapid.current does not name a key in vapid.keys");
-        return;
-    }
-    const auto& entry = vapid["keys"][current_key_id_];
-    if (!entry.is_object()) {
-        disable("the selected vapid key is not an object");
-        return;
-    }
-    const std::string public_key = entry.value("public", std::string());
-    const std::string private_key = entry.value("private", std::string());
-    if (public_key.empty() || private_key.empty()) {
-        disable("the selected vapid key has empty public/private material");
+    if (!vapid.contains("keys") || !vapid["keys"].is_object()) {
+        disable("vapid.keys must be an object");
         return;
     }
 
-    const bytes public_bytes = b64url_decode(public_key);
-    const bytes private_bytes = b64url_decode(private_key);
-    if (public_bytes.size() != 65 || public_bytes[0] != 0x04 ||
-        private_bytes.size() != 32) {
-        disable("the selected vapid key has invalid key material");
+    std::map<std::string, vapid_key_material> keys;
+    for (auto it = vapid["keys"].begin(); it != vapid["keys"].end(); ++it) {
+        if (!it.value().is_object()) continue;
+        if (!it.value().contains("public") || !it.value()["public"].is_string() ||
+            !it.value().contains("private") || !it.value()["private"].is_string()) {
+            continue;
+        }
+        const std::string public_key = it.value()["public"].get<std::string>();
+        const std::string private_key = it.value()["private"].get<std::string>();
+        if (public_key.empty() || private_key.empty()) continue;
+        const bytes public_bytes = b64url_decode(public_key);
+        const bytes private_bytes = b64url_decode(private_key);
+        if (public_bytes.size() != 65 || public_bytes[0] != 0x04 ||
+            private_bytes.size() != 32) {
+            std::cout << "[Push] ignoring invalid key_id=" << it.key() << std::endl;
+            continue;
+        }
+        keys[it.key()] = vapid_key_material{public_key, private_key};
+    }
+
+    const auto selected = keys.find(current);
+    if (selected == keys.end()) {
+        disable("vapid.current does not name a valid key in vapid.keys");
         return;
     }
 
-    vapid_public_ = public_key;
-    vapid_private_ = private_key;
-    std::cout << "[Push] configured key_id=" << current_key_id_ << std::endl;
+    vapid_keys_ = std::move(keys);
+    current_key_id_ = current;
+    notification_icon_ = std::move(icon);
+    notification_badge_ = std::move(badge);
+    std::cout << "[Push] configured key_id=" << current_key_id_
+              << " keys=" << vapid_keys_.size() << std::endl;
 }
 
 push_send_result PushSender::send(const push_subscription& subscription,
@@ -346,14 +385,22 @@ push_send_result PushSender::send(const push_subscription& subscription,
     std::string vapid_public;
     std::string vapid_private_encoded;
     std::string vapid_subject;
+    std::string selected_key_id;
     int ttl = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (vapid_public_.empty() || vapid_private_.empty()) {
+        if (vapid_keys_.find(current_key_id_) == vapid_keys_.end()) {
             return push_send_result{outcome::not_configured};
         }
-        vapid_public = vapid_public_;
-        vapid_private_encoded = vapid_private_;
+        selected_key_id = subscription.vapid_key_id.empty()
+            ? current_key_id_
+            : subscription.vapid_key_id;
+        const auto selected = vapid_keys_.find(selected_key_id);
+        if (selected == vapid_keys_.end()) {
+            return push_send_result{outcome::key_missing};
+        }
+        vapid_public = selected->second.public_key;
+        vapid_private_encoded = selected->second.private_key;
         vapid_subject = vapid_subject_;
         ttl = ttl_;
     }
@@ -432,7 +479,8 @@ push_send_result PushSender::send(const push_subscription& subscription,
     bytes cek = hkdf_expand(prk, cek_info, 16);
     bytes nonce = hkdf_expand(prk, nonce_info, 12);
 
-    bytes plaintext(message.body.begin(), message.body.end());
+    const std::string plaintext_payload = make_push_payload_json(message);
+    bytes plaintext(plaintext_payload.begin(), plaintext_payload.end());
     plaintext.push_back(0x02);  // last-record padding delimiter
     bytes ciphertext = aes128gcm_encrypt(cek, nonce, plaintext);
     if (ciphertext.empty()) return push_send_result{outcome::retryable};

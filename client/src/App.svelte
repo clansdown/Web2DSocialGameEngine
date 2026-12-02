@@ -23,12 +23,17 @@
   import { route_store, navigate, return_to_route } from './lib/router';
   import type { EndMiniGameResponse } from './lib/api';
   import { handleError } from './lib/errors';
+  import { request_push_sync, handle_push_subscription_changed } from './chat/push_lifecycle';
+  import { clear_all_hub_attention, clear_hub_attention } from './lib/hub_attention';
 
   let needsAuth = $state(false);
   let initialized = $state(false);
   let auth_unavailable = $state(false);
   let auth_unavailable_text = $state('');
   let auth_retry_text = $state('');
+  let last_push_account_id: number | null = null;
+  let last_push_sync_account_id: number | null = null;
+  let last_push_sync_character_id: number | null = null;
 
   // Mini-game launch is driven by the hash route (#/game/<game>/<level>)
   let gameRoute = $derived($route_store.type === 'game' ? $route_store : null);
@@ -441,12 +446,57 @@
     }
   });
 
+  // Account switches clear any previous account's hub attention. Logout also
+  // clears the in-memory attention map, but never touches push state.
+  $effect(() => {
+    const account = $user;
+    if (account?.id === last_push_account_id) return;
+    last_push_account_id = account?.id ?? null;
+    last_push_sync_account_id = null;
+    last_push_sync_character_id = null;
+    clear_hub_attention('settings');
+    if (!account) clear_all_hub_attention();
+  });
+
+  // Silent lifecycle reconciliation: only accounts with a device-local marker
+  // do any work. request_push_sync never prompts and never creates an opt-in.
+  // Sync once per account/character selection, not on every character object
+  // update (avatar/profile changes).
+  $effect(() => {
+    if (!initialized || !$user || !$currentCharacter) return;
+    if (
+      last_push_sync_account_id === $user.id &&
+      last_push_sync_character_id === $currentCharacter.id
+    ) {
+      return;
+    }
+    last_push_sync_account_id = $user.id;
+    last_push_sync_character_id = $currentCharacter.id;
+    void request_push_sync($user.id, $currentCharacter.id).catch(() => {});
+  });
+
   onMount(async () => {
     await initLanguage();
     if (!auth.hasSession()) {
       await attemptAutoLogin();
     }
     initialized = true;
+  });
+
+  onMount(() => {
+    const on_service_worker_message = (event: MessageEvent): void => {
+      if (event.data?.type === 'push-subscription-changed') {
+        handle_push_subscription_changed();
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', on_service_worker_message);
+    }
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', on_service_worker_message);
+      }
+    };
   });
 </script>
 

@@ -22,24 +22,29 @@ keep their current values.
   "data": {
     "push_enabled": true,
     "dm_from_friends": true,
-    "group_mentions": true
+    "group_mentions": true,
+    "include_body": true
   }
 }
 ```
 
 The response always contains the complete effective preference set.
+`include_body` is account-wide; the other fields are per character.
 
 ## Errors
 
 - `character_required` — missing/unauthorized character.
 - `unknown_field` — the body contains a key other than `character_id`, `auth`,
-  `push_enabled`, `dm_from_friends`, or `group_mentions`.
+  `push_enabled`, `dm_from_friends`, `group_mentions`, or `include_body`.
 - `invalid_push_preference` — a preference value is not a JSON boolean.
 
 ## Notes
 
-- Defaults: push on, DMs from friends on, group mentions off.
+- Defaults: push on, DMs from friends on, group mentions off, message previews
+  on.
 - An empty patch writes nothing and returns the current effective values.
+- `include_body = false` suppresses message text in push payloads and skips push
+  translation for the account; the notification still shows sender/chat.
 - Per-chat `notify_level` is separate: `all` overrides these preferences for
   that chat, `mentions` respects them, and `none` suppresses push.
 - Preference updates never modify the browser's Web Push subscription. Use

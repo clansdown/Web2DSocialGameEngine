@@ -19,6 +19,7 @@
   import NotificationInbox from '../support/NotificationInbox.svelte';
   import StaffScreen from '../staff/StaffScreen.svelte';
   import InvitationPanel from '../invitations/InvitationPanel.svelte';
+  import HubAttention from './HubAttention.svelte';
 
   interface Props {
     activities?: string[];
@@ -168,11 +169,14 @@
         </button>
       {/if}
       <button
-        class="btn btn-sm btn-outline-secondary"
+        class="btn btn-sm btn-outline-secondary position-relative"
         title={blurbTexts['ui_settings_link'] ?? ''}
         aria-label={blurbTexts['ui_settings_link'] ?? ''}
         onclick={() => selectActivity('settings')}
-      >⚙</button>
+      >
+        ⚙
+        <HubAttention activity_id="settings" />
+      </button>
       <button class="btn btn-sm btn-outline-secondary position-relative" onclick={() => (showNotifications = !showNotifications)}>
         🔔
         {#if unreadNotifications > 0}
@@ -203,7 +207,7 @@
       {#each gridActivities as id}
         <div class="col-md-5 col-lg-4">
           <div
-            class="card h-100 cursor-pointer"
+            class="card h-100 cursor-pointer position-relative"
             class:border-primary={id !== 'staff'}
             class:border-warning={id === 'staff'}
             class:staff-card={id === 'staff'}
@@ -213,6 +217,7 @@
             onclick={() => selectActivity(id)}
             onkeydown={(e) => { if (e.key === 'Enter') selectActivity(id); }}
           >
+            <HubAttention activity_id={id} />
             <div class="card-body text-center p-5">
               <h3 class="card-title mb-3">
                 {displayNames[id] ?? ''}

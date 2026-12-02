@@ -15,6 +15,10 @@ open to all).
 `before_seq` loads older messages (default: latest); `after_seq` loads newer.
 `lang` selects the viewer translation included on each message.
 
+Push notifications link to `#/activity/chat/<chat_id>/message/<message_id>?seq=<seq>`.
+The client loads `before_seq = seq + 1` and `after_seq = seq` to build a page
+around the anchored message; no extra endpoint is required.
+
 ## Success Response
 
 ```json

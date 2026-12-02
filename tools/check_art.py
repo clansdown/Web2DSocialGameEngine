@@ -161,6 +161,7 @@ CATEGORIES: list[art_category] = [
     art_category("weeding_maps", "Weeding — map backgrounds", "configuration"),
     art_category("combat_maps", "Combat — map backgrounds", "configuration"),
     art_category("combatant_animations", "Combatant sprite animations", "configuration"),
+    art_category("web_push", "Web Push icons", "configuration"),
     art_category("retinue_headshots", "Retinue headshots", "pools"),
     art_category("safe_avatars", "Safe avatar pool", "pools"),
     art_category("entity_buildings", "Building sprites (server-scanned)", "legacy"),
@@ -432,6 +433,7 @@ class art_collector:
         self._collect_weeding()
         self._collect_combat_maps()
         self._collect_combatant_animations()
+        self._collect_web_push()
         self._collect_pools()
         self._collect_legacy_entities()
         return self.expectations
@@ -759,6 +761,23 @@ class art_collector:
                             self.images_dir / "combatants" / class_id / clip_id / set_name,
                             f"{filename}: {class_id}.animations.{clip_id}",
                         )
+
+    def _collect_web_push(self) -> None:
+        """Notification icon and badge configured in push.json."""
+        data: Any = load_json(self.config_dir / "push.json")
+        if not isinstance(data, dict):
+            return
+        notification: Any = data.get("notification")
+        if not isinstance(notification, dict):
+            return
+        for field, label in (("icon", "notification icon"), ("badge", "notification badge")):
+            value: Any = notification.get(field)
+            if isinstance(value, str) and value.startswith("/images/"):
+                self._add(
+                    "web_push", label, "file",
+                    served_path_to_disk(value, self.images_dir),
+                    f"push.json: notification.{field}",
+                )
 
     def _collect_pools(self) -> None:
         """Data-driven portrait pools the server scans at startup."""

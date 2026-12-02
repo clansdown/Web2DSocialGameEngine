@@ -19,6 +19,17 @@ void apply(sqlite::database& db, const char* schema, const char* label) {
     }
 }
 
+void apply_chat_migrations(sqlite::database& db) {
+    if (!db.initialized()) {
+        throw std::runtime_error("database is not initialized: chat");
+    }
+    std::string error;
+    if (!db::apply_migration(db.conninfo(), 2, "chat-push-followups",
+                             db::k_chat_migration_2, error)) {
+        throw std::runtime_error("schema migration failed for chat: " + error);
+    }
+}
+
 void ensure_indexes(sqlite::database& db, const char* schema, const char* label) {
     // Indexes are part of the baseline. Re-applying the idempotent schema is
     // safe and picks up index additions between restarts.
@@ -33,6 +44,7 @@ void initializeGameDB(sqlite::database& db) {
 
 void initializeChatDB(sqlite::database& db) {
     apply(db, db::k_chat_schema, "chat");
+    apply_chat_migrations(db);
 }
 
 void initializeStaffDB(sqlite::database& db) {
@@ -56,6 +68,7 @@ void ensureGameDBIndexes(sqlite::database& db) {
 
 void ensureChatDBIndexes(sqlite::database& db) {
     ensure_indexes(db, db::k_chat_schema, "chat");
+    apply_chat_migrations(db);
 }
 
 void ensureStaffDBIndexes(sqlite::database& db) {

@@ -16,6 +16,13 @@ CREATE TABLE push_subscriptions (
     created_at INTEGER NOT NULL,
     last_success_at INTEGER,
     fail_count INTEGER NOT NULL DEFAULT 0,
+    first_failure_at INTEGER,
+    last_failure_at INTEGER,
+    last_failure_status INTEGER NOT NULL DEFAULT 0,
+    last_failure_reason TEXT NOT NULL DEFAULT '',
+    failure_count BIGINT NOT NULL DEFAULT 0,
+    pruned_at INTEGER,
+    prune_reason TEXT NOT NULL DEFAULT '',
     UNIQUE (account_id, endpoint)
 );
 ```
@@ -24,14 +31,24 @@ CREATE TABLE push_subscriptions (
 
 - `p256dh`/`auth` are the base64url subscription keys (RFC 8291).
 - `vapid_key_id` records which keyring key was current when the subscription was
-  stored. The current sender still signs with `vapid.current`; full key rotation
-  is deferred (`TODO.md` F8), so do not rotate keys during a rolling deploy.
+  stored. The sender signs with this key; empty/legacy rows use `vapid.current`.
+  An unknown key tombstones the subscription with `key_missing`.
 - `last_success_at` is the last accepted delivery (`2xx`).
-- `fail_count` is the number of consecutive retryable transport failures. A
-  successful delivery resets it to 0. Rate-limit deferrals do not change it.
-- A `404/410` response deletes the row. Retryable failures are not deleted in
-  the current batch; they back off and are retried up to the configured limit.
-  A later lifecycle pass (F7) will add automatic re-registration before
-  retryable-failure pruning is enabled.
+- `fail_count` is the consecutive retryable-failure counter; `failure_count` is
+  the lifetime counter used for diagnosis. `first_failure_at`,
+  `last_failure_at`, `last_failure_status`, and `last_failure_reason` describe
+  the current/last failure streak.
+- One logical chat push is emitted per `(account_id, chat_id, message_id)` and
+  then delivered once per active row (endpoint). This prevents duplicate
+  notifications for a multi-character account.
+- Retry schedule: 60 seconds, then hourly. A single message stops retrying after
+  24 hours. A successful delivery clears `fail_count` and the failure streak.
+- `pruned_at` / `prune_reason` tombstone a row on `404/410`, missing VAPID key,
+  or sustained failure (7 days, minimum failures, healthy push domain).
+  Tombstoned rows are never delivered. `subscribePush` clears the tombstone and
+  reuses the row; `unsubscribePush` deletes it. Tombstones are purged after 90
+  days.
+- `push_delivery_daily` stores host/outcome/status counters for long-term
+  provider-health diagnosis. It never stores endpoint paths or key material.
 - Endpoint policy and DNS pinning run again at delivery time, so a subscription
   that later resolves to a private address is rejected and removed.

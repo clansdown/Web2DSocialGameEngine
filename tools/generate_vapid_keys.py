@@ -44,6 +44,8 @@ from push_config import (
 )
 
 DEFAULT_CONFIG_PATH: Final[Path] = Path("game/config/push.json")
+DEFAULT_NOTIFICATION_ICON: Final[str] = "/images/ui/push/ravenest-notification-icon.png"
+DEFAULT_NOTIFICATION_BADGE: Final[str] = "/images/ui/push/ravenest-notification-badge.png"
 
 
 @dataclass
@@ -193,6 +195,12 @@ def build_updated_config(
     config["vapid"] = vapid
     config["sub"] = sub
     config["default_ttl"] = ttl
+    notification = config.get("notification")
+    if not isinstance(notification, dict):
+        notification = {}
+    notification.setdefault("icon", DEFAULT_NOTIFICATION_ICON)
+    notification.setdefault("badge", DEFAULT_NOTIFICATION_BADGE)
+    config["notification"] = notification
     return config
 
 

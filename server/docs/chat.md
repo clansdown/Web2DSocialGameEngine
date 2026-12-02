@@ -59,7 +59,8 @@ Chat follows `docs/minor_content_visibility.md`:
 - Barony chat titles come from the barony's safe/custom identity, never from
   the raw `chats.name` column.
 - Hidden custom messages do not create an unread badge because
-  `apply_unread`/`dispatch_push` use the same visibility decision.
+  `apply_unread` / `collect_eligible_push_recipients` use the same visibility
+  decision.
 - `requestTranslations` ignores safe messages (server text) and custom messages
   for a minor viewer.
 
@@ -137,34 +138,54 @@ translation target to it.
 ## Notifications (Web Push)
 
 `PushSender` implements VAPID (ES256 JWT) + RFC 8291 `aes128gcm` encryption and
-POSTs via libcurl. Subscriptions are keyed on **account**; the payload names the
-addressed character. Eligibility: not wildlands; not chat-muted; author not
+POSTs via libcurl. Subscriptions are keyed on **account**; one logical push is
+emitted per `(account, chat, message)` and fanned out to every account endpoint.
+Eligibility is still per character: not wildlands; not chat-muted; author not
 person-muted/blocked; DMs push for friends (per pref) or `notify_level='all'`;
 group/barony/dukedom push for mentions when `group_mentions` is on, or for any
-message when `notify_level='all'`. New memberships default to
-`notify_level='mentions'`; existing rows keep their stored value. Chat settings
-exposes the per-chat All/Mentions/None level. `all` explicitly overrides the
-global DM/group preference for that chat. Delivery is asynchronous: the send
-handler only enqueues an immutable event; a dedicated push dispatcher resolves
-recipients and performs the network requests. The service worker
-(`client/public/sw.js`) suppresses the OS notification when a client window is
-focused (per-device dedupe).
+message when `notify_level='all'`. Eligibility is OR across the account: a muted
+character does not veto another eligible character, and a mention never overrides
+that character's mute. New memberships default to `notify_level='mentions'`;
+existing rows keep their stored value. Chat settings exposes the per-chat
+All/Mentions/None level. `all` explicitly overrides the global DM/group
+preference for that chat. Delivery is asynchronous: the send handler only
+enqueues an immutable event; a dedicated push dispatcher resolves recipients and
+performs the network requests. Device opt-in markers live in IndexedDB; app load
+silently re-registers an existing subscription for an account that already
+enabled push on that device, and the service worker stores
+`pushsubscriptionchange` rotations for the page to sync. Logout does not change
+push state. The service worker (`client/public/sw.js`) suppresses the OS
+notification when a client window is focused (per-device dedupe).
 
-Push bodies are translated exactly as the recipient would see the message when
-viewing it: to their display language (`users.language`), skipping when the
-source matches the display language or the recipient disabled that source
-language. Push performs a cached lookup only; a miss enqueues background work and
-sends the original body. It never performs sidecar or LLM I/O inline. The
-recipient still sees the translation when they open the chat.
+The encrypted payload is a JSON envelope (`title`, `body`, `summary`,
+`more_suffix`, `icon`, `badge`, `chat_id`, `message_id`, `message_seq`,
+`timestamp`, `preview_enabled`, `url`). Direct-chat titles use the sender's
+viewer-relative name; group titles use the chat name; barony/dukedom titles use
+the same viewer-relative projection as the chat list, so minors never receive the
+custom honor name. The representative character is the lowest-id eligible
+character whose source language is enabled, so title/body and translation are
+resolved once per account.
+
+`include_body` is account-wide and defaults on. When off, the payload body is the
+localized `push_body_hidden` text, `preview_enabled` is false, and no message
+text is serialized or translated for push. The service worker aggregates one
+notification per chat and deep-links to the exact message.
+
+Push bodies are translated exactly as the representative recipient would see the
+message when viewing it: to their display language (`users.language`), skipping
+when the source matches the display language or the recipient disabled that
+source language. Push performs a cached lookup only; a miss enqueues background
+work and sends the original body. It never performs sidecar or LLM I/O inline.
+The recipient still sees the translation when they open the chat.
 
 Setup, key generation, multi-server consistency, and the deploy gate are in
 `server/docs/web_push.md`. Server config/content deploys run
 `tools/check_push_config.py --require-keys` and refuse a missing or invalid
 `game/config/push.json` before any remote write. The chat-mute check is enforced
-in `dispatch_push` (not only unread accounting), matching
-`api/setChatSettings.md`. Per-character push preferences are read by
-`dispatch_push` and exposed through `getPushPreferences` /
-`setPushPreferences` in the account settings panel.
+in `collect_eligible_push_recipients` (not only unread accounting), matching
+`api/setChatSettings.md`. Per-character push preferences are read there and
+exposed through `getPushPreferences` / `setPushPreferences` in the account
+settings panel.
 
 ## Moderation, staff, and admin
 

@@ -7,7 +7,7 @@
    * (`pollChats`), with a separate `pollWildlands` while the wildlands view is
    * open. All user-facing text comes from the text system.
    */
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { currentCharacter, language, playerGameState } from '../lib/stores';
   import { loadTexts } from '../lib/text';
   import * as auth from '../lib/auth';
@@ -83,8 +83,25 @@
   // browser Back button / mobile swipe returns to the list. `ready` gates the
   // open side effects until the chat list has loaded.
   let active_chat_id = $derived(rest.length > 0 ? rest[0] : '');
+  let anchor_message_id = $derived.by(() => {
+    if (rest.length < 3 || rest[1] !== 'message') return '';
+    const raw = rest[2].split('?')[0];
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  });
+  let anchor_message_seq = $derived.by(() => {
+    if (rest.length < 3 || rest[1] !== 'message') return 0;
+    const query = rest[2].split('?')[1] ?? '';
+    const match = /(?:^|&)seq=(\d+)/.exec(query);
+    return match ? Number(match[1]) : 0;
+  });
+  let highlighted_message_id = $state('');
   let ready = $state(false);
   let last_opened_id = '';
+  let last_opened_anchor = '';
   let cursor = $state(0);
   let wildlandsCursor = $state(0);
   let composerText = $state('');
@@ -326,6 +343,60 @@
     await ensure_translations(chat_id);
   }
 
+  /**
+   * Loads a page of messages around a pushed message anchor.
+   *
+   * @param chat_id Chat to load.
+   * @param seq Sequence of the target message.
+   */
+  async function load_messages_around(chat_id: string, seq: number): Promise<void> {
+    const cid = character_id;
+    if (!cid || seq <= 0) {
+      await load_messages(chat_id);
+      return;
+    }
+    const [older, newer] = await Promise.all([
+      api.getChatMessagesRequest(cid, chat_id, {
+        before_seq: seq + 1,
+        limit: 50,
+        lang: $language
+      }),
+      api.getChatMessagesRequest(cid, chat_id, {
+        after_seq: seq,
+        limit: 50,
+        lang: $language
+      })
+    ]);
+    const by_id = new Map<string, chat_message>();
+    for (const message of [...older.messages, ...newer.messages]) {
+      by_id.set(message.id, message);
+    }
+    const merged = [...by_id.values()].sort((left, right) => left.seq - right.seq);
+    messages = { ...messages, [chat_id]: merged };
+    const directory = { ...characters };
+    for (const message of merged) {
+      if (message.author) directory[String(message.author_character_id)] = message.author;
+    }
+    characters = directory;
+    await ensure_translations(chat_id);
+  }
+
+  /**
+   * Scrolls to a message and briefly highlights it after an anchor load.
+   *
+   * @param message_id Target message id.
+   */
+  async function scroll_to_message(message_id: string): Promise<void> {
+    await tick();
+    const element = document.getElementById(`msg-${message_id}`);
+    if (!element) return;
+    element.scrollIntoView({ block: 'center' });
+    highlighted_message_id = message_id;
+    window.setTimeout(() => {
+      if (highlighted_message_id === message_id) highlighted_message_id = '';
+    }, 2200);
+  }
+
   async function ensure_translations(chat_id: string): Promise<void> {
     const cid = character_id;
     const list = messages[chat_id] ?? [];
@@ -368,13 +439,23 @@
    * advance the read cursor.
    *
    * @param chat_id The chat that just became active.
+   * @param anchor_id Optional message anchor from a push notification.
+   * @param anchor_seq Sequence of the anchored message, when known.
    */
-  async function open_chat_side_effects(chat_id: string): Promise<void> {
+  async function open_chat_side_effects(
+    chat_id: string,
+    anchor_id: string,
+    anchor_seq: number
+  ): Promise<void> {
     replyTo = null;
     editing = null;
     showMembers = false;
     try {
-      await load_messages(chat_id);
+      if (anchor_id && anchor_seq > 0) {
+        await load_messages_around(chat_id, anchor_seq);
+      } else {
+        await load_messages(chat_id);
+      }
     } catch (e) {
       actionError = e instanceof Error ? e.message : String(e);
     }
@@ -385,6 +466,7 @@
     } else if (membership && (membership.unread_count ?? 0) > 0) {
       await mark_read(chat_id, last?.seq ?? membership.last_read_seq);
     }
+    if (anchor_id) await scroll_to_message(anchor_id);
   }
 
   // React to route changes: load the newly-opened chat. Guarded by
@@ -392,9 +474,13 @@
   $effect(() => {
     if (!ready) return;
     const chat_id = active_chat_id;
-    if (chat_id === last_opened_id) return;
+    const anchor_id = anchor_message_id;
+    if (chat_id === last_opened_id && anchor_id === last_opened_anchor) return;
     last_opened_id = chat_id;
-    if (chat_id) void open_chat_side_effects(chat_id);
+    last_opened_anchor = anchor_id;
+    if (chat_id) {
+      void open_chat_side_effects(chat_id, anchor_id, anchor_message_seq);
+    }
   });
 
   async function mark_read(chat_id: string, seq: number): Promise<void> {
@@ -1000,7 +1086,12 @@
               <div class="text-secondary small p-3">{t('ui_chat_no_messages')}</div>
             {/if}
             {#each activeMessages as message (message.id)}
-              <div class="chat-message" class:mine={message.author_character_id === character_id}>
+              <div
+                id={`msg-${message.id}`}
+                class="chat-message"
+                class:mine={message.author_character_id === character_id}
+                class:chat-message-highlight={highlighted_message_id === message.id}
+              >
                 {#if message.author_character_id !== character_id}
                   {@const author_avatar_url = avatar_url(message.author_character_id)}
                   {#if author_avatar_url}
@@ -1315,6 +1406,10 @@
   }
   .chat-message.mine {
     justify-content: flex-end;
+  }
+  .chat-message.chat-message-highlight .chat-bubble {
+    outline: 2px solid var(--bs-primary);
+    outline-offset: 2px;
   }
   .chat-bubble {
     max-width: 75%;

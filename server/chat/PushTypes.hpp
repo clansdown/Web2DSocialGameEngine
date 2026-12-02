@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <variant>
+#include <vector>
 
 namespace chat {
 
@@ -29,8 +30,18 @@ struct push_subscription {
 struct push_message {
     std::string title;
     std::string body;
+    std::string summary;
+    std::string more_suffix;
+    std::string icon;
+    std::string badge;
     std::string chat_id;
+    // Internal delivery metadata only. Account-level pushes never serialize a
+    // character id, because one account may have several eligible characters.
     std::string character_id;
+    std::string message_id;
+    int64_t message_seq = 0;
+    int64_t timestamp_ms = 0;
+    bool preview_enabled = true;
     std::string url;
 };
 
@@ -48,6 +59,8 @@ struct chat_push_event {
     int64_t author_character_id = 0;
     std::string message_id;
     int64_t message_version = 0;
+    int64_t message_seq = 0;
+    int64_t created_at_ms = 0;
     std::string body;
     std::string source_language;
     std::string safe_message_id;
@@ -86,6 +99,13 @@ struct push_delivery {
     bool standard_domain = false;
 };
 
+// Result of one event fan-out. Account grouping collapses eligible characters
+// before endpoint fan-out; collapsed_recipients observes that reduction.
+struct push_delivery_build {
+    std::vector<push_delivery> deliveries;
+    uint64_t collapsed_recipients = 0;
+};
+
 // Plain snapshot returned by PushDispatcher::stats(). The dispatcher keeps
 // atomics internally; callers never observe a partially updated struct.
 struct push_delivery_stats {
@@ -101,6 +121,10 @@ struct push_delivery_stats {
     uint64_t deliveries_rate_limited = 0;
     uint64_t deliveries_policy_rejected = 0;
     uint64_t deliveries_dropped_event_cap = 0;
+    uint64_t deliveries_dropped_stale = 0;
+    uint64_t deliveries_key_missing = 0;
+    uint64_t subscriptions_tombstoned = 0;
+    uint64_t recipients_collapsed = 0;
     uint64_t test_pings_enqueued = 0;
     uint64_t test_pings_delivered = 0;
     uint64_t worker_errors = 0;

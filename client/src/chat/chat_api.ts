@@ -326,11 +326,13 @@ export function getPushPreferencesRequest(character_id: number): Promise<push_pr
 
 export function subscribePushRequest(
   character_id: number,
-  subscription: { endpoint: string; p256dh: string; auth: string }
+  subscription: { endpoint: string; p256dh: string; auth: string },
+  options: { send_test?: boolean } = {}
 ): Promise<push_subscription_result> {
   return authenticatedPost<push_subscription_result>('subscribePush', {
     character_id,
-    ...subscription
+    ...subscription,
+    send_test: options.send_test ?? false
   });
 }
 

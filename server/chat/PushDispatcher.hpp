@@ -28,9 +28,17 @@ struct push_delivery_config {
     std::size_t worker_count = 2;
     double coalesce_high_water = 0.80;
     int64_t max_event_age_seconds = 300;
-    int max_attempts = 5;
-    std::vector<int> backoff_seconds{30, 120, 600, 1800, 3600};
+    int max_attempts = 25;
+    int64_t max_delivery_age_seconds = 86400;
+    std::vector<int> backoff_seconds{60, 3600};
     int request_timeout_ms = 5000;
+    int64_t prune_after_seconds = 604800;
+    int64_t prune_min_failures = 12;
+    int64_t tombstone_retention_seconds = 7776000;
+    int64_t domain_health_window_seconds = 86400;
+    int64_t domain_health_min_samples = 20;
+    double domain_health_max_failure_rate = 0.50;
+    int64_t prune_check_interval_seconds = 3600;
     std::size_t max_deliveries_per_event = 512;
     std::size_t max_subscriptions_per_account = 20;
     std::size_t endpoint_max_length = 4096;
@@ -88,6 +96,10 @@ private:
         std::atomic<uint64_t> deliveries_rate_limited{0};
         std::atomic<uint64_t> deliveries_policy_rejected{0};
         std::atomic<uint64_t> deliveries_dropped_event_cap{0};
+        std::atomic<uint64_t> deliveries_dropped_stale{0};
+        std::atomic<uint64_t> deliveries_key_missing{0};
+        std::atomic<uint64_t> subscriptions_tombstoned{0};
+        std::atomic<uint64_t> recipients_collapsed{0};
         std::atomic<uint64_t> test_pings_enqueued{0};
         std::atomic<uint64_t> test_pings_delivered{0};
         std::atomic<uint64_t> worker_errors{0};
@@ -104,8 +116,17 @@ private:
     int64_t next_wake_ms_locked(int64_t now_ms) const;
     push_delivery_config config_snapshot() const;
     void mark_subscription_success(const std::string& id);
-    void increment_subscription_failure(const std::string& id);
+    void increment_subscription_failure(const std::string& id,
+                                        const std::string& reason,
+                                        long http_status);
+    void tombstone_subscription(const std::string& id, const std::string& reason);
     void delete_subscription(const std::string& id);
+    void record_delivery_observation(const std::string& host,
+                                     const std::string& outcome,
+                                     long http_status, int64_t elapsed_ms);
+    void maybe_prune_subscriptions(int64_t now_ms);
+    bool domain_is_healthy(const std::string& host, int64_t now_seconds);
+    void purge_tombstoned_subscriptions(int64_t now_seconds);
 
     mutable std::mutex mutex_;
     std::condition_variable condition_;
@@ -118,6 +139,7 @@ private:
     push_delivery_config config_;
     push_endpoint_policy endpoint_policy_;
     push_rate_limiter rate_limiter_;
+    std::atomic<int64_t> last_prune_check_ms_{0};
     counters counters_;
 };
 

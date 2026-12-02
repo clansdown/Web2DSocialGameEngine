@@ -1074,7 +1074,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/chat.json` - Chat limits/policy: per-type `limits` (max chars/lines), group policy, friend caps, `mods_see_blocked`, and the `rate_limit` block (1/s, 30/min, 100/5min + escalation/decay)
 - `game/config/chat_admins.json` - Admin account-id allowlist (`account_ids`) for the chat moderation/admin endpoints
 - `game/config/translation.json` - Translation sidecar connection (`sidecar_url`, `enabled`, `detection_confidence_threshold`, `request_timeout_ms`)
-- `game/config/push.json` - Web Push VAPID keyring (`vapid.current` + `vapid.keys`), `sub`, `default_ttl`, and optional `delivery` (queue/workers, coalescing, retry/backoff, endpoint caps, standard-domain rate-limit exemptions, per-backend domain token buckets, test-mode loopback). Keys are generated once with `tools/generate_vapid_keys.py`; server config/content deploys run `tools/check_push_config.py --require-keys`, refuse missing/invalid keys, and reject `allow_insecure_test_endpoints`. See `server/docs/web_push.md`.
+- `game/config/push.json` - Web Push VAPID keyring (`vapid.current` + `vapid.keys` with optional `created_at`/`retire_at`), `sub`, `default_ttl`, required `notification.icon`/`badge`, and optional `delivery` (queue/workers, coalescing, 60s/hourly retry/backoff, 24h message age, 7d/domain-aware prune/tombstone, daily stats, endpoint caps, standard-domain rate-limit exemptions, per-backend domain token buckets, test-mode loopback). Keys are generated once with `tools/generate_vapid_keys.py` and rotated with `tools/rotate_vapid_keys.py`; server config/content deploys run `tools/check_push_config.py --require-keys`, refuse missing/invalid keys/assets, and reject `allow_insecure_test_endpoints`. `RAVENEST_PUSH_CONFIG_JSON` / `RAVENEST_PUSH_CONFIG_PATH` override the file. See `server/docs/web_push.md`.
 - `game/config/analyzer_manor_strategies.json` - **Analyzer-only** config: weighted manor build policies (heuristics) with optional min-ratio constraints, consumed by `game_balance_analyzer --sim`. Not a game config — see the `analyzer_` prefix convention below.
 
 **`analyzer_` prefix convention:** Config files used **only** by the `game_balance_analyzer` tool (never by the game/server) live in `game/config/` and MUST be prefixed with `analyzer_` (e.g. `analyzer_manor_strategies.json`) so they are not confused with real game config. Any future analyzer-only config follows the same convention and is added to this list + validated in `tools/check_configs.py`.
@@ -1464,8 +1464,11 @@ Build the full game progression and content system with a working tower defense 
 - `tools/push_config_smoke.sh` - VAPID generator/checker regression (empty keys, force, malformed material, delivery-block validation, production test-mode rejection)
 - `tools/push_policy_test.sh` - focused endpoint classification, standard-domain matching, test-mode loopback, and token-bucket regression
 - `tools/push_sender_test.sh` - standalone OpenSSL EC key import, RFC 8291 encryption, VAPID signing, and loopback POST regression
-- `server/docs/web_push.md` - Web Push setup, deploy gate, multi-server key consistency, and rotation rules
-- `client/src/components/SettingsPanel.svelte` / `client/src/chat/push.ts` - account settings device push controls, per-character preferences, permission-first enable
+- `server/docs/web_push.md` - Web Push setup, deploy gate, multi-server key consistency, rotation rules, F7 subscription lifecycle, and F19 account-level dedupe/JSON envelope
+- `client/src/components/SettingsPanel.svelte` / `client/src/chat/push.ts` - account settings device push controls, per-character preferences, permission-first enable, account-scoped disable
+- `client/src/chat/push_state.ts` / `push_lifecycle.ts` - device-local IndexedDB markers, app-load reconciliation, SW rotation consumption, key-drift replacement
+- `client/public/sw.js` - push display/click routing plus `pushsubscriptionchange` capture
+- `client/src/lib/hub_attention.ts` / `client/src/components/HubAttention.svelte` - generic advisory hub dot/count markers
 - `api/getPushPreferences.md` / `api/setPushPreferences.md` - effective/partial per-character push preference API
 - `publish_engine_server_image.sh` - developer-only image publishing: clean-tree check, build, immutable tag + `latest`, print tag/digest
 - `.deploy.example` / `.publish_engine.example` - deployment config vs developer publishing credentials templates

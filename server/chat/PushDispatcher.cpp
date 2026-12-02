@@ -178,9 +178,33 @@ push_delivery_config parse_push_delivery_config(const nlohmann::json& push_confi
         read_i64(delivery, "max_event_age_seconds", config.max_event_age_seconds, 1,
                  604800);
     config.max_attempts =
-        read_int(delivery, "max_attempts", config.max_attempts, 1, 20);
+        read_int(delivery, "max_attempts", config.max_attempts, 1, 1000);
+    config.max_delivery_age_seconds =
+        read_i64(delivery, "max_delivery_age_seconds",
+                 config.max_delivery_age_seconds, 60, 604800);
     config.backoff_seconds =
         read_backoff(delivery, "backoff_seconds", config.backoff_seconds);
+    config.prune_after_seconds =
+        read_i64(delivery, "prune_after_seconds", config.prune_after_seconds,
+                 3600, 31536000);
+    config.prune_min_failures =
+        read_i64(delivery, "prune_min_failures", config.prune_min_failures, 1,
+                 1000000);
+    config.tombstone_retention_seconds =
+        read_i64(delivery, "tombstone_retention_seconds",
+                 config.tombstone_retention_seconds, 3600, 31536000);
+    config.domain_health_window_seconds =
+        read_i64(delivery, "domain_health_window_seconds",
+                 config.domain_health_window_seconds, 60, 2592000);
+    config.domain_health_min_samples =
+        read_i64(delivery, "domain_health_min_samples",
+                 config.domain_health_min_samples, 1, 1000000);
+    config.domain_health_max_failure_rate =
+        read_double(delivery, "domain_health_max_failure_rate",
+                    config.domain_health_max_failure_rate, 0.0, 1.0);
+    config.prune_check_interval_seconds =
+        read_i64(delivery, "prune_check_interval_seconds",
+                 config.prune_check_interval_seconds, 60, 86400);
     config.request_timeout_ms =
         read_int(delivery, "request_timeout_ms", config.request_timeout_ms, 100, 60000);
     config.max_deliveries_per_event =
@@ -439,6 +463,7 @@ void PushDispatcher::worker_loop() {
 
 void PushDispatcher::process_event(const push_event& event) {
     const push_delivery_config config = config_snapshot();
+    maybe_prune_subscriptions(now_ms());
     const int64_t age_ms = now_ms() - std::visit(
         [](const auto& value) { return value.enqueued_at_ms; }, event);
     if (age_ms > config.max_event_age_seconds * 1000) {
@@ -446,25 +471,31 @@ void PushDispatcher::process_event(const push_event& event) {
         return;
     }
 
-    std::vector<push_delivery> deliveries;
+    push_delivery_build build;
     if (const auto* chat_event = std::get_if<chat_push_event>(&event)) {
-        deliveries = ChatService::instance().build_chat_push_deliveries(*chat_event);
+        build = ChatService::instance().build_chat_push_deliveries(*chat_event);
     } else if (const auto* test_event = std::get_if<test_push_event>(&event)) {
         auto delivery = ChatService::instance().build_test_push_delivery(*test_event);
-        if (delivery.has_value()) deliveries.push_back(std::move(*delivery));
+        if (delivery.has_value()) build.deliveries.push_back(std::move(*delivery));
+    }
+    if (build.collapsed_recipients > 0) {
+        counters_.recipients_collapsed.fetch_add(build.collapsed_recipients,
+                                                  std::memory_order_relaxed);
+        push_log("info", "account fan-out collapsed=" +
+                             std::to_string(build.collapsed_recipients));
     }
 
-    if (deliveries.size() > config.max_deliveries_per_event) {
+    if (build.deliveries.size() > config.max_deliveries_per_event) {
         const std::size_t dropped =
-            deliveries.size() - config.max_deliveries_per_event;
+            build.deliveries.size() - config.max_deliveries_per_event;
         counters_.deliveries_dropped_event_cap.fetch_add(
             dropped, std::memory_order_relaxed);
         push_log("warn", "event delivery cap reached; dropped=" +
                              std::to_string(dropped));
-        deliveries.resize(config.max_deliveries_per_event);
+        build.deliveries.resize(config.max_deliveries_per_event);
     }
 
-    for (auto& delivery : deliveries) {
+    for (auto& delivery : build.deliveries) {
         enqueue_delivery(std::move(delivery));
     }
 }
@@ -477,11 +508,18 @@ void PushDispatcher::process_delivery(push_delivery delivery) {
     // prune, or an explicit removal. Re-check the PK before any network work.
     bool subscription_exists = false;
     ChatDB::instance().db()
-        << "SELECT 1 FROM push_subscriptions WHERE id = ? LIMIT 1;"
+        << "SELECT 1 FROM push_subscriptions WHERE id = ? AND pruned_at IS NULL LIMIT 1;"
         << delivery.subscription.id
         >> [&](int) { subscription_exists = true; };
     if (!subscription_exists) {
-        push_log("info", "delivery skipped: subscription no longer exists");
+        push_log("info", "delivery skipped: subscription no longer active");
+        return;
+    }
+
+    if (config.max_delivery_age_seconds > 0 &&
+        now - delivery.enqueued_at_ms > config.max_delivery_age_seconds * 1000) {
+        counters_.deliveries_dropped_stale.fetch_add(1, std::memory_order_relaxed);
+        push_log("info", "delivery dropped: stale sub=" + delivery.subscription.id);
         return;
     }
 
@@ -489,7 +527,8 @@ void PushDispatcher::process_delivery(push_delivery delivery) {
     auto endpoint = validate_endpoint(delivery.subscription.endpoint, endpoint_error);
     if (!endpoint.has_value()) {
         if (endpoint_error == push_endpoint_error::dns_failure) {
-            increment_subscription_failure(delivery.subscription.id);
+            increment_subscription_failure(delivery.subscription.id, "dns_failure", 0);
+            record_delivery_observation(delivery.subscription.host, "retryable", 0, 0);
             delivery.attempt += 1;
             if (delivery.attempt < config.max_attempts) {
                 const int delay = jittered_seconds(backoff_seconds_for(config, delivery.attempt - 1));
@@ -549,6 +588,8 @@ void PushDispatcher::process_delivery(push_delivery delivery) {
     switch (result.outcome) {
         case PushSender::outcome::ok:
             mark_subscription_success(delivery.subscription.id);
+            record_delivery_observation(endpoint->host, "ok", result.http_status,
+                                         result.elapsed_ms);
             counters_.deliveries_ok.fetch_add(1, std::memory_order_relaxed);
             if (delivery.kind == push_event_kind::test_notification) {
                 counters_.test_pings_delivered.fetch_add(1, std::memory_order_relaxed);
@@ -559,13 +600,18 @@ void PushDispatcher::process_delivery(push_delivery delivery) {
                                  " ms=" + std::to_string(result.elapsed_ms));
             break;
         case PushSender::outcome::gone:
-            delete_subscription(delivery.subscription.id);
+            tombstone_subscription(delivery.subscription.id, "gone");
+            record_delivery_observation(endpoint->host, "gone", result.http_status,
+                                         result.elapsed_ms);
             counters_.deliveries_gone.fetch_add(1, std::memory_order_relaxed);
-            push_log("info", "pruned gone sub=" + delivery.subscription.id +
+            push_log("info", "tombstoned gone sub=" + delivery.subscription.id +
                                  " host=" + endpoint->host);
             break;
         case PushSender::outcome::retryable:
-            increment_subscription_failure(delivery.subscription.id);
+            increment_subscription_failure(delivery.subscription.id, "retryable",
+                                           result.http_status);
+            record_delivery_observation(endpoint->host, "retryable", result.http_status,
+                                         result.elapsed_ms);
             counters_.deliveries_retryable.fetch_add(1, std::memory_order_relaxed);
             delivery.attempt += 1;
             if (delivery.attempt < config.max_attempts) {
@@ -580,6 +626,11 @@ void PushDispatcher::process_delivery(push_delivery delivery) {
                 push_log("warn", "delivery exhausted host=" + endpoint->host +
                                      " sub=" + delivery.subscription.id);
             }
+            break;
+        case PushSender::outcome::key_missing:
+            tombstone_subscription(delivery.subscription.id, "key_missing");
+            counters_.deliveries_key_missing.fetch_add(1, std::memory_order_relaxed);
+            push_log("warn", "tombstoned key_missing sub=" + delivery.subscription.id);
             break;
         case PushSender::outcome::not_configured:
             push_log("warn", "delivery skipped: push not configured");
@@ -613,17 +664,141 @@ push_delivery_config PushDispatcher::config_snapshot() const {
 
 void PushDispatcher::mark_subscription_success(const std::string& id) {
     ChatDB::instance().db()
-        << "UPDATE push_subscriptions SET last_success_at = ?, fail_count = 0 WHERE id = ?;"
+        << "UPDATE push_subscriptions SET last_success_at = ?, fail_count = 0, "
+           "first_failure_at = NULL, last_failure_at = NULL, last_failure_status = 0, "
+           "last_failure_reason = '' WHERE id = ?;"
         << now_ms() / 1000 << id;
 }
 
-void PushDispatcher::increment_subscription_failure(const std::string& id) {
+void PushDispatcher::increment_subscription_failure(const std::string& id,
+                                                     const std::string& reason,
+                                                     long http_status) {
+    const int64_t now = now_ms() / 1000;
     ChatDB::instance().db()
-        << "UPDATE push_subscriptions SET fail_count = fail_count + 1 WHERE id = ?;" << id;
+        << "UPDATE push_subscriptions SET fail_count = fail_count + 1, "
+           "failure_count = failure_count + 1, "
+           "first_failure_at = COALESCE(first_failure_at, ?), "
+           "last_failure_at = ?, last_failure_status = ?, last_failure_reason = ? "
+           "WHERE id = ?;"
+        << now << now << static_cast<int>(http_status) << reason << id;
+}
+
+void PushDispatcher::tombstone_subscription(const std::string& id,
+                                            const std::string& reason) {
+    ChatDB::instance().db()
+        << "UPDATE push_subscriptions SET pruned_at = ?, prune_reason = ? "
+           "WHERE id = ? AND pruned_at IS NULL;"
+        << now_ms() / 1000 << reason << id;
+    counters_.subscriptions_tombstoned.fetch_add(1, std::memory_order_relaxed);
 }
 
 void PushDispatcher::delete_subscription(const std::string& id) {
     ChatDB::instance().db() << "DELETE FROM push_subscriptions WHERE id = ?;" << id;
+}
+
+void PushDispatcher::record_delivery_observation(const std::string& host,
+                                                 const std::string& outcome,
+                                                 long http_status,
+                                                 int64_t elapsed_ms) {
+    if (host.empty()) return;
+    const int64_t now = now_ms() / 1000;
+    ChatDB::instance().db()
+        << "INSERT INTO push_delivery_daily "
+           "(day, host, outcome, http_status, attempts, latency_ms_total, last_seen_at) "
+           "VALUES (?, ?, ?, ?, 1, ?, ?) "
+           "ON CONFLICT (day, host, outcome, http_status) DO UPDATE SET "
+           "attempts = push_delivery_daily.attempts + 1, "
+           "latency_ms_total = push_delivery_daily.latency_ms_total + excluded.latency_ms_total, "
+           "last_seen_at = excluded.last_seen_at;"
+        << static_cast<int64_t>(now / 86400) << host << outcome
+        << static_cast<int>(http_status) << elapsed_ms << now;
+}
+
+bool PushDispatcher::domain_is_healthy(const std::string& host,
+                                       int64_t now_seconds) {
+    if (host.empty()) return true;
+    const push_delivery_config config = config_snapshot();
+    const int64_t window_start = now_seconds - config.domain_health_window_seconds;
+    int64_t attempts = 0;
+    int64_t successes = 0;
+    ChatDB::instance().db()
+        << "SELECT COALESCE(SUM(attempts), 0), "
+           "COALESCE(SUM(CASE WHEN outcome = 'ok' THEN attempts ELSE 0 END), 0) "
+           "FROM push_delivery_daily WHERE host = ? AND day >= ?;"
+        << host << static_cast<int64_t>(window_start / 86400)
+        >> [&](int64_t total, int64_t ok) {
+               attempts = total;
+               successes = ok;
+           };
+    if (attempts < config.domain_health_min_samples) return true;
+    const double failure_rate =
+        static_cast<double>(attempts - successes) / static_cast<double>(attempts);
+    return failure_rate <= config.domain_health_max_failure_rate;
+}
+
+void PushDispatcher::maybe_prune_subscriptions(int64_t now_ms_value) {
+    const push_delivery_config config = config_snapshot();
+    const int64_t last = last_prune_check_ms_.load(std::memory_order_relaxed);
+    if (last > 0 &&
+        now_ms_value - last < config.prune_check_interval_seconds * 1000) {
+        return;
+    }
+    last_prune_check_ms_.store(now_ms_value, std::memory_order_relaxed);
+
+    const int64_t now_seconds = now_ms_value / 1000;
+    const int64_t cutoff = now_seconds - config.prune_after_seconds;
+
+    struct candidate {
+        std::string id;
+        std::string endpoint;
+    };
+    std::vector<candidate> candidates;
+    ChatDB::instance().db()
+        << "SELECT id, endpoint FROM push_subscriptions "
+           "WHERE pruned_at IS NULL AND first_failure_at IS NOT NULL "
+           "AND first_failure_at <= ? AND failure_count >= ?;"
+        << cutoff << config.prune_min_failures
+        >> [&](std::string id, std::string endpoint) {
+               candidates.push_back({std::move(id), std::move(endpoint)});
+           };
+
+    for (const auto& item : candidates) {
+        std::string host;
+        const auto scheme_end = item.endpoint.find("://");
+        if (scheme_end != std::string::npos) {
+            const auto authority_start = scheme_end + 3;
+            const auto authority_end = item.endpoint.find('/', authority_start);
+            host = item.endpoint.substr(
+                authority_start,
+                authority_end == std::string::npos
+                    ? std::string::npos
+                    : authority_end - authority_start);
+        }
+        if (!domain_is_healthy(host, now_seconds)) {
+            push_log("warn", "prune deferred: provider degraded host=" + host);
+            continue;
+        }
+        tombstone_subscription(item.id, "sustained_failure");
+        push_log("info", "tombstoned sustained_failure sub=" + item.id +
+                             " host=" + host);
+    }
+
+    purge_tombstoned_subscriptions(now_seconds);
+}
+
+void PushDispatcher::purge_tombstoned_subscriptions(int64_t now_seconds) {
+    const push_delivery_config config = config_snapshot();
+    const int64_t cutoff = now_seconds - config.tombstone_retention_seconds;
+    ChatDB::instance().db()
+        << "DELETE FROM push_subscriptions WHERE pruned_at IS NOT NULL AND pruned_at < ?;"
+        << cutoff;
+
+    constexpr int64_t k_daily_stats_retention_seconds = 180LL * 86400LL;
+    const int64_t stats_cutoff_day =
+        (now_seconds - k_daily_stats_retention_seconds) / 86400;
+    ChatDB::instance().db()
+        << "DELETE FROM push_delivery_daily WHERE day < ?;"
+        << stats_cutoff_day;
 }
 
 std::optional<push_endpoint_info> PushDispatcher::validate_endpoint(
@@ -675,6 +850,14 @@ push_delivery_stats PushDispatcher::stats() const {
         counters_.deliveries_policy_rejected.load(std::memory_order_relaxed);
     result.deliveries_dropped_event_cap =
         counters_.deliveries_dropped_event_cap.load(std::memory_order_relaxed);
+    result.deliveries_dropped_stale =
+        counters_.deliveries_dropped_stale.load(std::memory_order_relaxed);
+    result.deliveries_key_missing =
+        counters_.deliveries_key_missing.load(std::memory_order_relaxed);
+    result.subscriptions_tombstoned =
+        counters_.subscriptions_tombstoned.load(std::memory_order_relaxed);
+    result.recipients_collapsed =
+        counters_.recipients_collapsed.load(std::memory_order_relaxed);
     result.test_pings_enqueued =
         counters_.test_pings_enqueued.load(std::memory_order_relaxed);
     result.test_pings_delivered =

@@ -160,6 +160,50 @@ def is_valid_domain_pattern(value: Any) -> bool:
     return True
 
 
+def is_notification_asset_path(value: Any) -> bool:
+    """Return True for a safe icon/badge URL or root-relative image path."""
+    if not isinstance(value, str) or not value:
+        return False
+    if ".." in value or "?" in value or "#" in value:
+        return False
+    if value.startswith("/images/"):
+        path = value
+    elif value.startswith("https://"):
+        path = value.split("?", 1)[0].split("#", 1)[0]
+    else:
+        return False
+    lowered = path.lower()
+    return lowered.endswith((".png", ".jpg", ".jpeg", ".webp", ".avif"))
+
+
+def validate_push_notification(
+    data: Any, result: PushConfigValidation, require_keys: bool
+) -> None:
+    """Validate the optional notification icon/badge block."""
+    notification = data.get("notification") if isinstance(data, dict) else None
+    if notification is None:
+        message = "'notification.icon' and 'notification.badge' are required"
+        if require_keys:
+            result.errors.append(message)
+        else:
+            result.warnings.append(message)
+        return
+    if not isinstance(notification, dict):
+        result.errors.append("'notification' must be an object")
+        return
+    allowed = {"icon", "badge"}
+    for key in notification:
+        if key not in allowed:
+            result.errors.append(f"notification.{key} is not a recognized setting")
+    for key in ("icon", "badge"):
+        value = notification.get(key)
+        if value is None or not is_notification_asset_path(value):
+            result.errors.append(
+                f"notification.{key} must be a root-relative /images/ path "
+                "or an https:// image URL"
+            )
+
+
 def validate_push_delivery(
     data: Any, result: PushConfigValidation, require_keys: bool
 ) -> None:
@@ -185,7 +229,15 @@ def validate_push_delivery(
         "coalesce_high_water",
         "max_event_age_seconds",
         "max_attempts",
+        "max_delivery_age_seconds",
         "backoff_seconds",
+        "prune_after_seconds",
+        "prune_min_failures",
+        "tombstone_retention_seconds",
+        "domain_health_window_seconds",
+        "domain_health_min_samples",
+        "domain_health_max_failure_rate",
+        "prune_check_interval_seconds",
         "request_timeout_ms",
         "max_deliveries_per_event",
         "max_subscriptions_per_account",
@@ -219,9 +271,30 @@ def validate_push_delivery(
         result.errors.append("delivery.max_event_age_seconds must be a positive integer")
     if "max_attempts" in delivery and (
         not _is_int(delivery["max_attempts"])
-        or not 1 <= delivery["max_attempts"] <= 20
+        or not 1 <= delivery["max_attempts"] <= 1000
     ):
-        result.errors.append("delivery.max_attempts must be an integer from 1 to 20")
+        result.errors.append("delivery.max_attempts must be an integer from 1 to 1000")
+    if "max_delivery_age_seconds" in delivery and (
+        not _is_int(delivery["max_delivery_age_seconds"])
+        or delivery["max_delivery_age_seconds"] < 60
+    ):
+        result.errors.append(
+            "delivery.max_delivery_age_seconds must be an integer of at least 60"
+        )
+    for key in ("prune_after_seconds", "prune_min_failures",
+                "tombstone_retention_seconds", "domain_health_window_seconds",
+                "domain_health_min_samples", "prune_check_interval_seconds"):
+        if key in delivery and (
+            not _is_int(delivery[key]) or delivery[key] < 1
+        ):
+            result.errors.append(f"delivery.{key} must be a positive integer")
+    if "domain_health_max_failure_rate" in delivery and (
+        not _is_number(delivery["domain_health_max_failure_rate"])
+        or not 0 <= float(delivery["domain_health_max_failure_rate"]) <= 1
+    ):
+        result.errors.append(
+            "delivery.domain_health_max_failure_rate must be a number from 0 to 1"
+        )
     if "backoff_seconds" in delivery:
         backoff = delivery["backoff_seconds"]
         if not isinstance(backoff, list) or not backoff:
@@ -462,6 +535,7 @@ def validate_push_config(data: Any, require_keys: bool) -> PushConfigValidation:
     if not isinstance(ttl, int) or isinstance(ttl, bool) or ttl <= 0:
         result.errors.append("'default_ttl' must be a positive integer")
 
+    validate_push_notification(data, result, require_keys)
     validate_push_delivery(data, result, require_keys)
     return result
 

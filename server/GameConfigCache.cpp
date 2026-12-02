@@ -1,6 +1,7 @@
 #include "GameConfigCache.hpp"
 #include "Money.hpp"
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <filesystem>
 #include <algorithm>
@@ -447,12 +448,25 @@ GameConfigCache::prepareReload(bool force_all, config_reload_result& result) {
 
     const std::vector<std::string> names = collectConfigNames();
     for (const std::string& name : names) {
-        const std::string path = config_dir_ + "/" + name;
+        std::string path = config_dir_ + "/" + name;
+        bool push_inline = false;
+        std::string push_inline_content;
+
+        if (name == "push.json") {
+            const char* inline_json = std::getenv("RAVENEST_PUSH_CONFIG_JSON");
+            if (inline_json && *inline_json) {
+                push_inline = true;
+                push_inline_content = inline_json;
+            } else {
+                const char* path_override = std::getenv("RAVENEST_PUSH_CONFIG_PATH");
+                if (path_override && *path_override) path = path_override;
+            }
+        }
 
         struct stat st {};
-        const bool stat_ok = (stat(path.c_str(), &st) == 0);
+        const bool stat_ok = push_inline || (stat(path.c_str(), &st) == 0);
 
-        if (!force_all && previous) {
+        if (!force_all && previous && !push_inline) {
             const auto file_it = previous->files.find(name);
             const auto mtime_it = previous->mtimes.find(name);
             if (file_it != previous->files.end() && mtime_it != previous->mtimes.end() &&
@@ -476,10 +490,23 @@ GameConfigCache::prepareReload(bool force_all, config_reload_result& result) {
 
         config_ptr loaded;
         std::string error;
-        if (!loadConfigSnapshot(name, path, loaded, error)) {
+        if (push_inline) {
+            try {
+                nlohmann::json parsed = nlohmann::json::parse(
+                    push_inline_content, nullptr, true, true, true);
+                loaded = std::make_shared<const nlohmann::json>(std::move(parsed));
+                st.st_mtime = static_cast<std::time_t>(
+                    std::hash<std::string>{}(push_inline_content));
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+        } else if (!loadConfigSnapshot(name, path, loaded, error)) {
+            // handled below
+        }
+        if (!loaded) {
             result.failed_files.push_back(name);
             if (!result.error.empty()) result.error += "; ";
-            result.error += name + ": " + error;
+            result.error += name + ": " + (error.empty() ? "invalid JSON" : error);
             return nullptr;
         }
 

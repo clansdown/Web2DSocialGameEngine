@@ -923,10 +923,12 @@ stage_pages() {
     esac
 
     [ -f client/dist/index.html ] || die "client/dist/index.html is missing; run without --skip-build first"
+    [ -f client/dist/_headers ] || die "client/dist/_headers is missing; the service worker cache contract must ship"
+    bash "$ENGINE_ROOT/tools/check_pages_headers.sh" client/dist/_headers
 
     local overlay_dir=""
     if [ -z "$SITE_OVERLAY" ]; then
-        warn "SITE_OVERLAY is not set; the pages repo will publish without _headers/robots/favicon"
+        warn "SITE_OVERLAY is not set; the pages repo will publish without deployment-specific robots/favicon/redirects (client/public/_headers still ships)"
     fi
     if [ -n "$SITE_OVERLAY" ]; then
         [ -d "$SITE_OVERLAY" ] || die "SITE_OVERLAY does not exist: $SITE_OVERLAY"

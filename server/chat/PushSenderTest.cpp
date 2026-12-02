@@ -5,6 +5,7 @@
 #include "chat/PushSender.hpp"
 
 #include <curl/curl.h>
+#include <nlohmann/json.hpp>
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
@@ -181,6 +182,70 @@ int main() {
     chat::push_message message;
     message.title = "Test";
     message.body = "Notifications set up.";
+    message.chat_id = "c_test";
+    message.message_id = "m_test";
+    message.message_seq = 7;
+    message.timestamp_ms = 1700000000000LL;
+    message.summary = "{count} new messages";
+    message.more_suffix = "(+{count})";
+    message.icon = "/images/ui/push/icon.png";
+    message.badge = "/images/ui/push/badge.png";
+    message.preview_enabled = false;
+    message.url = "/#/activity/chat/c_test/message/m_test?seq=7";
+    message.character_id = "42";
+
+    const std::string payload = chat::make_push_payload_json(message);
+    const nlohmann::json parsed = nlohmann::json::parse(payload);
+    if (parsed.value("title", "") != "Test" ||
+        parsed.value("body", "") != "Notifications set up." ||
+        parsed.value("chat_id", "") != "c_test" ||
+        parsed.value("message_id", "") != "m_test" ||
+        parsed.value("message_seq", 0) != 7 ||
+        parsed.value("timestamp", 0LL) != 1700000000000LL ||
+        parsed.value("summary", "") != "{count} new messages" ||
+        parsed.value("more_suffix", "") != "(+{count})" ||
+        parsed.value("icon", "") != "/images/ui/push/icon.png" ||
+        parsed.value("badge", "") != "/images/ui/push/badge.png" ||
+        parsed.value("preview_enabled", true) != false ||
+        parsed.value("url", "") != "/#/activity/chat/c_test/message/m_test?seq=7" ||
+        parsed.contains("character_id")) {
+        std::cerr << "push_sender_test: payload envelope mismatch: " << payload
+                  << std::endl;
+        return 1;
+    }
+
+    chat::push_message no_message_id;
+    no_message_id.body = "x";
+    if (chat::make_push_payload_json(no_message_id).find("message_id") !=
+        std::string::npos) {
+        std::cerr << "push_sender_test: empty message_id was serialized"
+                  << std::endl;
+        return 1;
+    }
+
+    chat::push_message invalid_utf8;
+    invalid_utf8.body = "bad";
+    invalid_utf8.body.push_back(static_cast<char>(0xFF));
+    try {
+        (void)chat::make_push_payload_json(invalid_utf8);
+    } catch (...) {
+        std::cerr << "push_sender_test: invalid UTF-8 payload threw"
+                  << std::endl;
+        return 1;
+    }
+
+    chat::push_subscription unknown_key = subscription;
+    unknown_key.vapid_key_id = "retired";
+    const chat::push_send_result missing_key =
+        chat::PushSender::instance().send(unknown_key, message, 3000);
+    if (missing_key.outcome != chat::PushSender::outcome::key_missing) {
+        std::cerr << "push_sender_test: unknown key id was not rejected"
+                  << std::endl;
+        server.stop();
+        curl_global_cleanup();
+        return 1;
+    }
+
     const chat::push_send_result result =
         chat::PushSender::instance().send(subscription, message, 3000);
     server.stop();

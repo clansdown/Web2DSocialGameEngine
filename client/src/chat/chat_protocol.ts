@@ -179,6 +179,8 @@ export interface push_preferences {
   push_enabled: boolean;
   dm_from_friends: boolean;
   group_mentions: boolean;
+  /** Account-wide preview policy; true includes the latest message text. */
+  include_body: boolean;
 }
 
 export interface push_subscription_result {

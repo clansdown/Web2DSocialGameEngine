@@ -687,9 +687,18 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     created_at BIGINT NOT NULL,
     last_success_at BIGINT,
     fail_count INTEGER NOT NULL DEFAULT 0,
+    first_failure_at BIGINT,
+    last_failure_at BIGINT,
+    last_failure_status INTEGER NOT NULL DEFAULT 0,
+    last_failure_reason TEXT NOT NULL DEFAULT '',
+    failure_count BIGINT NOT NULL DEFAULT 0,
+    pruned_at BIGINT,
+    prune_reason TEXT NOT NULL DEFAULT '',
     UNIQUE (account_id, endpoint)
 );
 CREATE INDEX IF NOT EXISTS chat_push_account_idx ON push_subscriptions (account_id);
+CREATE INDEX IF NOT EXISTS push_subscriptions_active_idx
+    ON push_subscriptions (account_id) WHERE pruned_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS push_preferences (
     character_id BIGINT PRIMARY KEY,
@@ -698,6 +707,25 @@ CREATE TABLE IF NOT EXISTS push_preferences (
     group_mentions INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS push_account_preferences (
+    account_id BIGINT PRIMARY KEY,
+    include_body INTEGER NOT NULL DEFAULT 1,
+    updated_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS push_delivery_daily (
+    day INTEGER NOT NULL,
+    host TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    http_status INTEGER NOT NULL DEFAULT 0,
+    attempts BIGINT NOT NULL DEFAULT 0,
+    latency_ms_total BIGINT NOT NULL DEFAULT 0,
+    last_seen_at BIGINT NOT NULL,
+    PRIMARY KEY (day, host, outcome, http_status)
+);
+CREATE INDEX IF NOT EXISTS push_delivery_daily_day_idx
+    ON push_delivery_daily (day);
+
 CREATE TABLE IF NOT EXISTS chat_language_prefs (
     character_id BIGINT NOT NULL,
     language TEXT NOT NULL,
@@ -705,6 +733,39 @@ CREATE TABLE IF NOT EXISTS chat_language_prefs (
     change_id BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (character_id, language)
 );
+)RAVENEST_SQL";
+
+inline constexpr const char* k_chat_migration_2 = R"RAVENEST_SQL(
+ALTER TABLE push_subscriptions
+    ADD COLUMN IF NOT EXISTS first_failure_at BIGINT,
+    ADD COLUMN IF NOT EXISTS last_failure_at BIGINT,
+    ADD COLUMN IF NOT EXISTS last_failure_status INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS last_failure_reason TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS failure_count BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS pruned_at BIGINT,
+    ADD COLUMN IF NOT EXISTS prune_reason TEXT NOT NULL DEFAULT '';
+
+CREATE INDEX IF NOT EXISTS push_subscriptions_active_idx
+    ON push_subscriptions (account_id) WHERE pruned_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS push_account_preferences (
+    account_id BIGINT PRIMARY KEY,
+    include_body INTEGER NOT NULL DEFAULT 1,
+    updated_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS push_delivery_daily (
+    day INTEGER NOT NULL,
+    host TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    http_status INTEGER NOT NULL DEFAULT 0,
+    attempts BIGINT NOT NULL DEFAULT 0,
+    latency_ms_total BIGINT NOT NULL DEFAULT 0,
+    last_seen_at BIGINT NOT NULL,
+    PRIMARY KEY (day, host, outcome, http_status)
+);
+CREATE INDEX IF NOT EXISTS push_delivery_daily_day_idx
+    ON push_delivery_daily (day);
 )RAVENEST_SQL";
 
 inline constexpr const char* k_staff_schema = R"RAVENEST_SQL(

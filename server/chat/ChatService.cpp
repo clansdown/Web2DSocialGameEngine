@@ -100,14 +100,19 @@ struct push_preference_values {
     bool group_mentions = false;
 };
 
+struct push_account_preference_values {
+    bool include_body = true;
+};
+
 struct push_preference_patch {
     std::optional<bool> push_enabled;
     std::optional<bool> dm_from_friends;
     std::optional<bool> group_mentions;
+    std::optional<bool> include_body;
 
     bool empty() const {
         return !push_enabled.has_value() && !dm_from_friends.has_value() &&
-               !group_mentions.has_value();
+               !group_mentions.has_value() && !include_body.has_value();
     }
 };
 
@@ -149,6 +154,32 @@ void store_push_preference_patch(int64_t character_id,
            };
 }
 
+push_account_preference_values load_push_account_preferences(int64_t account_id) {
+    push_account_preference_values values;
+    if (account_id <= 0) return values;
+    ChatDB::instance().db()
+        << "SELECT include_body FROM push_account_preferences WHERE account_id = ?;"
+        << account_id
+        >> [&](int64_t include_body) { values.include_body = include_body != 0; };
+    return values;
+}
+
+void store_push_account_preference_patch(
+    int64_t account_id, const push_preference_patch& patch,
+    push_account_preference_values& values) {
+    if (account_id <= 0 || !patch.include_body.has_value()) return;
+    ChatDB::instance().db()
+        << "INSERT INTO push_account_preferences (account_id, include_body, updated_at) "
+           "VALUES (?, COALESCE(?, 1), ?) "
+           "ON CONFLICT(account_id) DO UPDATE SET "
+           "include_body = COALESCE(?, push_account_preferences.include_body), "
+           "updated_at = excluded.updated_at "
+           "RETURNING include_body;"
+        << account_id << patch.include_body << now_seconds()
+        << patch.include_body
+        >> [&](int64_t include_body) { values.include_body = include_body != 0; };
+}
+
 json push_preference_values_to_json(const push_preference_values& values) {
     json result;
     result["push_enabled"] = values.push_enabled;
@@ -165,14 +196,16 @@ push_preference_patch parse_push_preference_patch(const json& body) {
         const std::string& key = it.key();
         // Infrastructure keys are added by the HTTP layer / actor resolution.
         if (key == "character_id" || key == "auth") continue;
-        if (key != "push_enabled" && key != "dm_from_friends" && key != "group_mentions") {
+        if (key != "push_enabled" && key != "dm_from_friends" &&
+            key != "group_mentions" && key != "include_body") {
             throw chat_error("unknown_field");
         }
         if (!it.value().is_boolean()) throw chat_error("invalid_push_preference");
         const bool value = it.value().get<bool>();
         if (key == "push_enabled") patch.push_enabled = value;
         else if (key == "dm_from_friends") patch.dm_from_friends = value;
-        else patch.group_mentions = value;
+        else if (key == "group_mentions") patch.group_mentions = value;
+        else patch.include_body = value;
     }
     return patch;
 }
@@ -633,25 +666,198 @@ struct ChatMeta {
     int64_t owner = 0;
     std::string direct_key;
     int64_t last_seq = 0;
+    int64_t source_id = 0;
 };
 
 bool load_chat_meta(const std::string& chat_id, ChatMeta& out) {
     bool found = false;
     ChatDB::instance().db()
         << "SELECT id, type, COALESCE(name, ''), COALESCE(owner_character_id, 0), "
-           "COALESCE(direct_key, ''), last_seq FROM chats WHERE id = ?;"
+           "COALESCE(direct_key, ''), last_seq, COALESCE(source_id, 0) "
+           "FROM chats WHERE id = ?;"
         << chat_id
         >> [&](std::string id, std::string type, std::string name, int64_t owner,
-               std::string direct_key, int64_t last_seq) {
+               std::string direct_key, int64_t last_seq, int64_t source_id) {
                out.id = std::move(id);
                out.type = std::move(type);
                out.name = std::move(name);
                out.owner = owner;
                out.direct_key = std::move(direct_key);
                out.last_seq = last_seq;
+               out.source_id = source_id;
                found = true;
            };
     return found;
+}
+
+// ── Account-level push fan-out ───────────────────────────────────────────────
+// Eligibility is per character; delivery is per account. These helpers keep
+// that separation explicit so a muted character cannot veto another character
+// and a mention cannot resurrect a muted one.
+
+struct push_recipient_row {
+    int64_t character_id = 0;
+    std::string notify_level;
+};
+
+struct push_recipient_candidate {
+    int64_t character_id = 0;
+    int64_t account_id = 0;
+    bool source_language_enabled = false;
+    bool is_adult = false;
+};
+
+struct push_account_group {
+    int64_t account_id = 0;
+    std::vector<push_recipient_candidate> recipients;
+    push_recipient_candidate representative;
+    std::vector<push_subscription> subscriptions;
+};
+
+std::vector<push_recipient_candidate> collect_eligible_push_recipients(
+    const chat_push_event& event, const ChatMeta& meta) {
+    std::vector<push_recipient_row> recipients;
+
+    // Chat-mute suppresses all push, including mentions (api/setChatSettings.md).
+    ChatDB::instance().db()
+        << "SELECT character_id, notify_level FROM chat_members "
+           "WHERE chat_id = ? AND character_id != ? AND left_at IS NULL AND muted = 0;"
+        << event.chat_id << event.author_character_id
+        >> [&](int64_t character_id, std::string notify_level) {
+               recipients.push_back({character_id, std::move(notify_level)});
+           };
+
+    std::vector<push_recipient_candidate> candidates;
+    for (const auto& recipient : recipients) {
+        if (recipient.notify_level == "none") continue;
+        if (is_blocked_either(event.author_character_id, recipient.character_id)) continue;
+        if (is_person_muted(recipient.character_id, event.author_character_id)) continue;
+
+        const bool recipient_is_adult =
+            visibility::character_is_adult(recipient.character_id);
+        // Custom content is invisible to minors and must never notify them.
+        if (event.safe_message_id.empty() && !recipient_is_adult) continue;
+
+        const push_preference_values preferences =
+            load_push_preference_values(recipient.character_id);
+        if (!preferences.push_enabled) continue;
+
+        bool eligible = false;
+        if (meta.type == "direct") {
+            if (preferences.dm_from_friends &&
+                are_friends(event.author_character_id, recipient.character_id)) {
+                eligible = true;
+            }
+            if (recipient.notify_level == "all") eligible = true;
+        } else if (recipient.notify_level == "all" ||
+                   (preferences.group_mentions && !event.body.empty() &&
+                    body_mentions(event.body, recipient.character_id))) {
+            eligible = true;
+        }
+        if (!eligible) continue;
+
+        const int64_t account = account_for_character(recipient.character_id);
+        if (account <= 0) continue;
+
+        candidates.push_back({
+            recipient.character_id,
+            account,
+            language_enabled(recipient.character_id, event.source_language),
+            recipient_is_adult
+        });
+    }
+    return candidates;
+}
+
+std::map<int64_t, std::vector<push_recipient_candidate>>
+group_push_recipients_by_account(
+    const std::vector<push_recipient_candidate>& candidates) {
+    std::map<int64_t, std::vector<push_recipient_candidate>> groups;
+    for (const auto& candidate : candidates) {
+        groups[candidate.account_id].push_back(candidate);
+    }
+    return groups;
+}
+
+bool push_representative_precedes(const push_recipient_candidate& left,
+                                  const push_recipient_candidate& right) {
+    if (left.source_language_enabled != right.source_language_enabled) {
+        return left.source_language_enabled;
+    }
+    return left.character_id < right.character_id;
+}
+
+const push_recipient_candidate& select_push_representative(
+    const std::vector<push_recipient_candidate>& recipients) {
+    return *std::min_element(recipients.begin(), recipients.end(),
+                             [](const push_recipient_candidate& left,
+                                const push_recipient_candidate& right) {
+                                 return push_representative_precedes(left, right);
+                             });
+}
+
+std::vector<push_subscription> load_push_subscriptions_for_account(
+    int64_t account_id) {
+    std::vector<push_subscription> subscriptions;
+    ChatDB::instance().db()
+        << "SELECT id, endpoint, p256dh, auth, COALESCE(vapid_key_id, '') "
+           "FROM push_subscriptions WHERE account_id = ? AND pruned_at IS NULL "
+           "ORDER BY id;"
+        << account_id
+        >> [&](std::string id, std::string endpoint, std::string p256dh,
+               std::string auth, std::string key_id) {
+               subscriptions.push_back(
+                   {std::move(id), std::move(endpoint), std::move(p256dh),
+                    std::move(auth), std::move(key_id)});
+           };
+    return subscriptions;
+}
+
+std::string resolve_push_title(
+    GameConfigCache* config, const ChatMeta& meta,
+    const chat_push_event& event,
+    const push_recipient_candidate& representative,
+    const visibility::character_identity& author_identity,
+    TextManager* text_manager) {
+    std::string title;
+    if (meta.type == "direct") {
+        visibility::viewer_context viewer;
+        viewer.account_id = representative.account_id;
+        viewer.character_id = representative.character_id;
+        viewer.is_adult = representative.is_adult;
+        const json projected =
+            visibility::project_character_identity(viewer, author_identity);
+        if (projected.contains("display_name") &&
+            projected["display_name"].is_string()) {
+            title = projected["display_name"].get<std::string>();
+        }
+    } else {
+        title = resolve_chat_name(config, representative.is_adult, meta.type,
+                                  meta.name, meta.source_id);
+    }
+
+    if (title.empty() && text_manager) {
+        const std::string language =
+            display_language_for_character(representative.character_id);
+        title = text_manager->get_text(language, "push_title_fallback");
+    }
+    (void)event;
+    return utf8_truncate(title, 64);
+}
+
+std::string resolve_push_sender_name(
+    const push_recipient_candidate& representative,
+    const visibility::character_identity& author_identity) {
+    visibility::viewer_context viewer;
+    viewer.account_id = representative.account_id;
+    viewer.character_id = representative.character_id;
+    viewer.is_adult = representative.is_adult;
+    const json projected =
+        visibility::project_character_identity(viewer, author_identity);
+    if (projected.contains("display_name") && projected["display_name"].is_string()) {
+        return projected["display_name"].get<std::string>();
+    }
+    return std::string();
 }
 
 void insert_system_message(const std::string& chat_id, const std::string& system_id,
@@ -1469,7 +1675,8 @@ json ChatService::send_message(int64_t character_id, const std::string& chat_id,
         ? visibility::safe_message_body(*config_, safe_message_id)
         : body;
     apply_unread(chat_id, character_id, change_id, has_safe_message);
-    enqueue_push(chat_id, character_id, id, 1, push_body, source_language, safe_message_id);
+    enqueue_push(chat_id, character_id, id, 1, seq, created_at * 1000, push_body,
+                 source_language, safe_message_id);
 
     // Monthly-pass authors fan out immediately to the languages of the people
     // actually in the room. The premium queue is not started in Phase 1, so
@@ -2383,13 +2590,17 @@ json ChatService::get_push_config(int64_t character_id) {
 }
 
 json ChatService::get_push_preferences(int64_t character_id) {
-    return push_preference_values_to_json(load_push_preference_values(character_id));
+    const int64_t account = account_for_character(character_id);
+    json result = push_preference_values_to_json(load_push_preference_values(character_id));
+    result["include_body"] = load_push_account_preferences(account).include_body;
+    return result;
 }
 
 json ChatService::subscribe_push(int64_t character_id, const json& body) {
     const std::string endpoint = body.value("endpoint", std::string());
     const std::string p256dh = body.value("p256dh", std::string());
     const std::string auth = body.value("auth", std::string());
+    const bool send_test = body.value("send_test", false);
     if (endpoint.empty() || p256dh.empty() || auth.empty()) {
         throw chat_error("invalid_subscription");
     }
@@ -2422,7 +2633,8 @@ json ChatService::subscribe_push(int64_t character_id, const json& body) {
         db << "SELECT pg_advisory_xact_lock(?);" << account;
 
         int64_t existing_count = 0;
-        db << "SELECT COUNT(*) FROM push_subscriptions WHERE account_id = ?;"
+        db << "SELECT COUNT(*) FROM push_subscriptions "
+              "WHERE account_id = ? AND pruned_at IS NULL;"
            << account >> existing_count;
         bool endpoint_exists = false;
         db << "SELECT 1 FROM push_subscriptions WHERE account_id = ? AND endpoint = ? "
@@ -2440,7 +2652,10 @@ json ChatService::subscribe_push(int64_t character_id, const json& body) {
                   "vapid_key_id, created_at, last_success_at, fail_count) "
                   "VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0) "
                   "ON CONFLICT(account_id, endpoint) DO UPDATE SET p256dh = excluded.p256dh, "
-                  "auth = excluded.auth, vapid_key_id = excluded.vapid_key_id "
+                  "auth = excluded.auth, vapid_key_id = excluded.vapid_key_id, "
+                  "fail_count = 0, failure_count = 0, first_failure_at = NULL, "
+                  "last_failure_at = NULL, last_failure_status = 0, "
+                  "last_failure_reason = '', pruned_at = NULL, prune_reason = '' "
                   "RETURNING id;"
                << generate_id("ps_") << account << endpoint << p256dh << auth
                << PushSender::instance().key_id() << now_seconds()
@@ -2460,7 +2675,7 @@ json ChatService::subscribe_push(int64_t character_id, const json& body) {
     if (subscription_id.empty()) throw chat_error("invalid_subscription");
 
     bool test_queued = false;
-    if (PushSender::instance().configured()) {
+    if (send_test && PushSender::instance().configured()) {
         test_push_event test_event;
         test_event.event_id = generate_id("te_");
         test_event.enqueued_at_ms = now_milliseconds();
@@ -2493,12 +2708,20 @@ json ChatService::unsubscribe_push(int64_t character_id, const std::string& endp
 
 json ChatService::set_push_preferences(int64_t character_id, const json& body) {
     const push_preference_patch patch = parse_push_preference_patch(body);
-    if (patch.empty()) {
-        return push_preference_values_to_json(load_push_preference_values(character_id));
+    const int64_t account = account_for_character(character_id);
+    push_preference_values values = load_push_preference_values(character_id);
+    if (patch.push_enabled.has_value() || patch.dm_from_friends.has_value() ||
+        patch.group_mentions.has_value()) {
+        store_push_preference_patch(character_id, patch, values);
     }
-    push_preference_values values;
-    store_push_preference_patch(character_id, patch, values);
-    return push_preference_values_to_json(values);
+    push_account_preference_values account_values =
+        load_push_account_preferences(account);
+    if (patch.include_body.has_value()) {
+        store_push_account_preference_patch(account, patch, account_values);
+    }
+    json result = push_preference_values_to_json(values);
+    result["include_body"] = account_values.include_body;
+    return result;
 }
 
 
@@ -2506,6 +2729,7 @@ json ChatService::set_push_preferences(int64_t character_id, const json& body) {
 // deliberately performs no recipient lookup, translation, or network I/O.
 void ChatService::enqueue_push(const std::string& chat_id, int64_t author,
                                const std::string& message_id, int64_t message_version,
+                               int64_t message_seq, int64_t created_at_ms,
                                const std::string& body,
                                const std::string& source_language,
                                const std::string& safe_message_id) {
@@ -2518,6 +2742,8 @@ void ChatService::enqueue_push(const std::string& chat_id, int64_t author,
     event.author_character_id = author;
     event.message_id = message_id;
     event.message_version = message_version;
+    event.message_seq = message_seq;
+    event.created_at_ms = created_at_ms;
     event.body = body;
     event.source_language = source_language;
     event.safe_message_id = safe_message_id;
@@ -2528,116 +2754,120 @@ void ChatService::enqueue_push(const std::string& chat_id, int64_t author,
     }
 }
 
-std::vector<push_delivery> ChatService::build_chat_push_deliveries(
+push_delivery_build ChatService::build_chat_push_deliveries(
     const chat_push_event& event) {
-    std::vector<push_delivery> deliveries;
-    if (!PushSender::instance().configured()) return deliveries;
+    push_delivery_build result;
+    if (!PushSender::instance().configured()) return result;
 
     ChatMeta meta;
-    if (!load_chat_meta(event.chat_id, meta)) return deliveries;
-    if (meta.type == "wildlands") return deliveries;
+    if (!load_chat_meta(event.chat_id, meta)) return result;
+    if (meta.type == "wildlands") return result;
 
-    auto& db = ChatDB::instance().db();
-    struct Recipient {
-        int64_t character_id;
-        std::string notify_level;
-    };
-    std::vector<Recipient> recipients;
-    // Chat-mute suppresses all push, including mentions (api/setChatSettings.md).
-    db << "SELECT character_id, notify_level FROM chat_members "
-          "WHERE chat_id = ? AND character_id != ? AND left_at IS NULL AND muted = 0;"
-       << event.chat_id << event.author_character_id
-       >> [&](int64_t cid, std::string level) { recipients.push_back({cid, level}); };
+    const std::vector<push_recipient_candidate> candidates =
+        collect_eligible_push_recipients(event, meta);
+    auto groups = group_push_recipients_by_account(candidates);
+    if (groups.empty()) return result;
 
-    for (const auto& recipient : recipients) {
-        if (recipient.notify_level == "none") continue;
-        if (is_blocked_either(event.author_character_id, recipient.character_id)) continue;
-        if (is_person_muted(recipient.character_id, event.author_character_id)) continue;
-        const bool recipient_is_adult = visibility::character_is_adult(recipient.character_id);
-        // Custom content is invisible to minors and must never notify them.
-        if (event.safe_message_id.empty() && !recipient_is_adult) continue;
+    visibility::character_identity author_identity;
+    if (const auto loaded =
+            visibility::load_character_identity(event.author_character_id)) {
+        author_identity = *loaded;
+    }
 
-        const push_preference_values preferences =
-            load_push_preference_values(recipient.character_id);
-        if (!preferences.push_enabled) continue;
+    for (auto& [account_id, recipients] : groups) {
+        push_account_group group;
+        group.account_id = account_id;
+        group.recipients = std::move(recipients);
+        group.representative = select_push_representative(group.recipients);
+        group.subscriptions = load_push_subscriptions_for_account(account_id);
+        if (group.subscriptions.empty()) continue;
 
-        bool eligible = false;
-        if (meta.type == "direct") {
-            if (preferences.dm_from_friends &&
-                are_friends(event.author_character_id, recipient.character_id)) {
-                eligible = true;
+        const push_recipient_candidate& representative = group.representative;
+        const std::string display_language =
+            display_language_for_character(representative.character_id);
+        const push_account_preference_values account_prefs =
+            load_push_account_preferences(account_id);
+
+        std::string push_body;
+        if (!account_prefs.include_body) {
+            // Privacy mode: the encrypted payload must not contain chat text.
+            // Skip translation lookup/enqueue as well.
+            push_body = text_manager_
+                ? text_manager_->get_text(display_language, "push_body_hidden")
+                : std::string();
+        } else {
+            push_body = event.safe_message_id.empty()
+                ? event.body
+                : (config_ ? visibility::safe_message_body(*config_,
+                                                           event.safe_message_id)
+                           : std::string());
+            if (event.safe_message_id.empty() &&
+                representative.source_language_enabled &&
+                !display_language.empty() &&
+                display_language != event.source_language) {
+                json cached = translation_for(event.message_id, display_language);
+                if (!cached.is_null() && cached.contains("body") &&
+                    cached["body"].is_string()) {
+                    push_body = cached["body"].get<std::string>();
+                } else {
+                    translation_job job;
+                    job.message_id = event.message_id;
+                    job.chat_id = event.chat_id;
+                    job.text = event.body;
+                    job.source_language = event.source_language;
+                    job.target_language = display_language;
+                    job.message_version = event.message_version;
+                    job.tier = translation_tier_for_viewer(representative.character_id,
+                                                           now_seconds());
+                    enqueue_translation(job);
+                }
             }
-            if (recipient.notify_level == "all") eligible = true;
-        } else if (recipient.notify_level == "all" ||
-                   (preferences.group_mentions && !event.body.empty() &&
-                    body_mentions(event.body, recipient.character_id))) {
-            eligible = true;
-        }
-        if (!eligible) continue;
-
-        int64_t account = account_for_character(recipient.character_id);
-        if (account <= 0) continue;
-        std::vector<push_subscription> subscriptions;
-        db << "SELECT id, endpoint, p256dh, auth, COALESCE(vapid_key_id, '') "
-              "FROM push_subscriptions WHERE account_id = ?;"
-           << account
-           >> [&](std::string id, std::string endpoint, std::string p256dh, std::string auth,
-                  std::string key_id) {
-                  subscriptions.push_back({id, endpoint, p256dh, auth, key_id});
-              };
-        if (subscriptions.empty()) continue;
-
-        // Translate the notification exactly as the recipient would see the
-        // message when viewing it: display language, respecting their per-source
-        // language prefs, using stored-or-queued translations only.
-        std::string display_language = display_language_for_character(recipient.character_id);
-        std::string push_body = event.safe_message_id.empty()
-            ? utf8_truncate(event.body, 200)
-            : (config_ ? utf8_truncate(
-                              visibility::safe_message_body(*config_,
-                                                            event.safe_message_id),
-                              200)
-                       : std::string());
-        if (event.safe_message_id.empty()) {
-            json cached = translation_for(event.message_id, display_language);
-            if (!cached.is_null() && cached.contains("body") && cached["body"].is_string()) {
-                push_body = utf8_truncate(cached["body"].get<std::string>(), 200);
-            } else if (!display_language.empty() &&
-                       display_language != event.source_language &&
-                       language_enabled(recipient.character_id, event.source_language)) {
-                translation_job job;
-                job.message_id = event.message_id;
-                job.chat_id = event.chat_id;
-                job.text = event.body;
-                job.source_language = event.source_language;
-                job.target_language = display_language;
-                job.message_version = event.message_version;
-                job.tier = translation_tier_for_viewer(recipient.character_id, now_seconds());
-                enqueue_translation(job);
+            if (meta.type != "direct") {
+                const std::string sender =
+                    resolve_push_sender_name(representative, author_identity);
+                if (!sender.empty() && !push_body.empty()) {
+                    push_body = sender + ": " + push_body;
+                }
             }
         }
 
         push_message message;
-        message.title = "Ravenest";
-        message.body = push_body;
+        message.title = resolve_push_title(config_, meta, event, representative,
+                                           author_identity, text_manager_);
+        message.body = utf8_truncate(push_body, 200);
+        message.summary = text_manager_
+            ? text_manager_->get_text(display_language, "push_aggregate_summary")
+            : std::string();
+        message.more_suffix = text_manager_
+            ? text_manager_->get_text(display_language, "push_more_suffix")
+            : std::string();
+        message.icon = PushSender::instance().notification_icon();
+        message.badge = PushSender::instance().notification_badge();
         message.chat_id = event.chat_id;
-        message.character_id = std::to_string(recipient.character_id);
-        message.url = "/#/activity/chat/" + event.chat_id;
+        message.character_id = std::to_string(representative.character_id);
+        message.message_id = event.message_id;
+        message.message_seq = event.message_seq;
+        message.timestamp_ms = event.created_at_ms;
+        message.preview_enabled = account_prefs.include_body;
+        message.url = "/#/activity/chat/" + event.chat_id + "/message/" +
+                      event.message_id + "?seq=" + std::to_string(event.message_seq);
 
-        for (const auto& subscription : subscriptions) {
+        for (const auto& subscription : group.subscriptions) {
             push_delivery delivery;
             delivery.kind = push_event_kind::chat_message;
             delivery.event_id = event.event_id;
             delivery.enqueued_at_ms = event.enqueued_at_ms;
-            delivery.account_id = account;
-            delivery.character_id = recipient.character_id;
+            delivery.account_id = account_id;
+            delivery.character_id = representative.character_id;
             delivery.subscription = subscription;
             delivery.message = message;
-            deliveries.push_back(std::move(delivery));
+            result.deliveries.push_back(std::move(delivery));
         }
+        result.collapsed_recipients +=
+            static_cast<uint64_t>(group.recipients.size() - 1);
     }
 
-    return deliveries;
+    return result;
 }
 
 std::optional<push_delivery> ChatService::build_test_push_delivery(
@@ -2674,7 +2904,11 @@ std::optional<push_delivery> ChatService::build_test_push_delivery(
     delivery.subscription = std::move(subscription);
     delivery.message.title = title;
     delivery.message.body = body;
+    delivery.message.icon = PushSender::instance().notification_icon();
+    delivery.message.badge = PushSender::instance().notification_badge();
     delivery.message.character_id = std::to_string(event.character_id);
+    delivery.message.timestamp_ms = now_milliseconds();
+    delivery.message.preview_enabled = true;
     delivery.message.url = "/#/activity/settings";
     return delivery;
 }

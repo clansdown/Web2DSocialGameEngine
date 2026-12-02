@@ -79,6 +79,9 @@ The helper sends SIGHUP through compose (tini forwards it), waits for
 
 The reload callback reapplies the Web Push VAPID keyring and clears the
 `TextManager` cache, so `tools/push_text.sh` applies without a restart.
+`RAVENEST_PUSH_CONFIG_JSON` / `RAVENEST_PUSH_CONFIG_PATH` select an alternate
+push config source; a file source is re-read on SIGHUP, while an environment
+change requires a process restart.
 
 ## Text lookups
 

@@ -53,7 +53,11 @@ write_empty_config() {
     }
   },
   "sub": "mailto:test@example.com",
-  "default_ttl": 2419200
+  "default_ttl": 2419200,
+  "notification": {
+    "icon": "/images/ui/push/ravenest-notification-icon.png",
+    "badge": "/images/ui/push/ravenest-notification-badge.png"
+  }
 }
 JSON
 }
@@ -200,7 +204,11 @@ cat > "$DRY_SEEDED" <<'JSON'
     }
   },
   "sub": "mailto:test@example.com",
-  "default_ttl": 2419200
+  "default_ttl": 2419200,
+  "notification": {
+    "icon": "/images/ui/push/ravenest-notification-icon.png",
+    "badge": "/images/ui/push/ravenest-notification-badge.png"
+  }
 }
 JSON
 DRY_SEEDED_OUTPUT="$(python3 "$ROOT/tools/generate_vapid_keys.py" \
@@ -254,5 +262,51 @@ path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 PY
 expect_fail "missing current key passed" \
     python3 "$ROOT/tools/check_push_config.py" --config "$CONFIG" --require-keys
+
+echo "== rotation keeps a grace key and --leak removes old keys"
+ROTATE_CONFIG="$TMP/rotate.json"
+python3 "$ROOT/tools/generate_vapid_keys.py" \
+    --config "$ROTATE_CONFIG" --key-id old --sub mailto:test@example.com
+python3 - "$ROTATE_CONFIG" <<'PY'
+import json
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = json.loads(path.read_text(encoding="utf-8"))
+data["notification"] = {
+    "icon": "/images/ui/push/ravenest-notification-icon.png",
+    "badge": "/images/ui/push/ravenest-notification-badge.png",
+}
+path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+python3 "$ROOT/tools/rotate_vapid_keys.py" \
+    --config "$ROTATE_CONFIG" --key-id new --grace-days 182
+python3 - "$ROTATE_CONFIG" <<'PY'
+import json
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = json.loads(path.read_text(encoding="utf-8"))
+keys = data["vapid"]["keys"]
+assert data["vapid"]["current"] == "new", data["vapid"]
+assert "old" in keys and "new" in keys, keys
+assert keys["old"].get("retire_at"), keys["old"]
+PY
+expect_ok "rotated grace keyring failed the deploy gate" \
+    python3 "$ROOT/tools/check_push_config.py" --config "$ROTATE_CONFIG" --require-keys
+python3 "$ROOT/tools/rotate_vapid_keys.py" \
+    --config "$ROTATE_CONFIG" --key-id emergency --leak
+python3 - "$ROTATE_CONFIG" <<'PY'
+import json
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+data = json.loads(path.read_text(encoding="utf-8"))
+keys = data["vapid"]["keys"]
+assert list(keys) == ["emergency"], keys
+assert data["vapid"]["current"] == "emergency"
+PY
+expect_ok "leak-rotated keyring failed the deploy gate" \
+    python3 "$ROOT/tools/check_push_config.py" --config "$ROTATE_CONFIG" --require-keys
 
 echo "Push config smoke PASSED"
