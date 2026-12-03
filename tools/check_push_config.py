@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Validate the Web Push VAPID config before a server deploy.
 
-This is the hard deploy gate used by ``tools/install.sh``.  It checks that the
-selected keyring entry has usable public/private material.  ``--require-keys``
-turns empty keys into errors; without it the checker only reports warnings.
+This is the hard deploy gate used by ``tools/install.sh``.  It checks that
+every active keyring entry has usable public/private material and, when both
+fields are present, that the public key matches the private scalar.
+``--require-keys`` turns empty keys into errors; without it the checker only
+reports warnings. Invalid active keys are reported with the exact
+``generate_vapid_keys.py --repair`` command.
 
 Usage:
     python3 tools/check_push_config.py
@@ -28,6 +31,7 @@ from push_config import (
     PushConfigError,
     load_push_config,
     missing_keys_command,
+    repair_keys_command,
     validate_push_config,
 )
 
@@ -91,13 +95,20 @@ def main() -> int:
             print(f"generate keys with: {missing_keys_command(args.config)}", file=sys.stderr)
         return 1
 
-    result = validate_push_config(data, require_keys=args.require_keys)
+    result = validate_push_config(
+        data, require_keys=args.require_keys, verify_keypairs=True
+    )
 
     if args.json:
         print(json.dumps({
             "ok": result.ok,
             "key_id": result.key_id,
             "public_sha256": result.public_fingerprint,
+            "repair_required": result.repair_required,
+            "archive_invalid": result.archive_invalid,
+            "invalid_key_ids": result.invalid_active_key_ids,
+            "archived_key_ids": result.archived_key_ids,
+            "archived_key_id_collisions": result.archived_key_id_collisions,
             "errors": result.errors,
             "warnings": result.warnings,
             "config": str(args.config),
@@ -108,11 +119,22 @@ def main() -> int:
         for error in result.errors:
             print(f"error: {error}", file=sys.stderr)
         if not result.ok:
-            print(
-                "generate keys with: "
-                f"{missing_keys_command(args.config, result.key_id or 'prod')}",
-                file=sys.stderr,
-            )
+            if result.archive_invalid:
+                print(
+                    "fix the reported vapid.archived errors and rerun",
+                    file=sys.stderr,
+                )
+            elif result.repair_required:
+                print(
+                    f"repair with: {repair_keys_command(args.config)}",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    "generate keys with: "
+                    f"{missing_keys_command(args.config, result.key_id or 'prod')}",
+                    file=sys.stderr,
+                )
         elif not args.quiet:
             print(
                 f"push config: key_id={result.key_id} "

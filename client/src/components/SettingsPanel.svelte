@@ -1,12 +1,12 @@
 <script lang="ts">
   /**
-   * Account settings panel. Owns the device-level Web Push subscription and
-   * the current character's notification preferences.
+   * Account settings panel. Owns the device-level Web Push subscription,
+   * character chat preferences, and account notification-type preferences.
    *
-   * Device subscription state is account/browser-wide; eligibility preferences
-   * are character-scoped, while the message-preview toggle is account-wide. The
-   * panel never prompts for permission on mount; only an explicit Enable click
-   * requests permission.
+   * Device subscription state is account/browser-wide; chat eligibility
+   * preferences are character-scoped, while the message-preview and
+   * notification-type toggles are account-wide. The panel never prompts for
+   * permission on mount; only an explicit Enable click requests permission.
    *
    * @param onBack - Returns to the hub
    */
@@ -24,7 +24,12 @@
     disable_push,
     type push_device_status
   } from '../chat/push';
-  import type { push_config, push_preferences } from '../chat/chat_protocol';
+  import type {
+    notification_preference,
+    push_config,
+    push_preferences,
+    push_preferences_patch
+  } from '../chat/chat_protocol';
   import { clear_hub_attention } from '../lib/hub_attention';
 
   interface Props {
@@ -56,6 +61,8 @@
     'ui_settings_device_denied_help',
     'ui_settings_device_attention_help',
     'ui_settings_character_title',
+    'ui_settings_account_notify_title',
+    'ui_settings_account_notify_note',
     'ui_settings_pref_push_enabled',
     'ui_settings_pref_dm_from_friends',
     'ui_settings_pref_group_mentions',
@@ -71,12 +78,17 @@
   let push_config_value = $state<push_config | null>(null);
   let device_status = $state<push_device_status | null>(null);
   let prefs = $state<push_preferences | null>(null);
-  let saving_field = $state<keyof push_preferences | ''>('');
+  let saving_field = $state('');
   let device_busy = $state(false);
   let mounted = $state(false);
 
   let character_id = $derived($currentCharacter?.id ?? 0);
   let account_id = $derived($user?.id ?? 0);
+  type scalar_preference_field =
+    | 'push_enabled'
+    | 'dm_from_friends'
+    | 'group_mentions'
+    | 'include_body';
 
   /**
    * Returns a localized text value.
@@ -126,9 +138,13 @@
         getPushPreferencesRequest(character_id)
       ]);
       const status = await get_push_status(account_id, character_id, config);
+      const notification_labels = await loadTexts(
+        preferences.notification_types.map((entry) => entry.label_text_id)
+      );
       if (!mounted) return;
       push_config_value = config;
       prefs = preferences;
+      texts = { ...texts, ...notification_labels };
       device_status = status;
       if (!status.needs_attention) {
         clear_hub_attention('settings');
@@ -149,7 +165,7 @@
    * @param value - New boolean value
    */
   async function update_preference(
-    field: keyof push_preferences,
+    field: scalar_preference_field,
     value: boolean
   ): Promise<void> {
     if (!prefs || saving_field !== '') return;
@@ -158,10 +174,46 @@
     saving_field = field;
     action_error = '';
 
-    const patch: Partial<push_preferences> = {};
+    const patch: push_preferences_patch = {};
     patch[field] = value;
     try {
       const saved = await setPushPreferencesRequest(character_id, patch);
+      if (mounted) prefs = saved;
+    } catch (error) {
+      if (mounted) {
+        prefs = previous;
+        action_error = error instanceof Error ? error.message : String(error);
+      }
+    } finally {
+      if (mounted) saving_field = '';
+    }
+  }
+
+  /**
+   * Persists one account-level notification-kind toggle.
+   *
+   * @param entry - Current notification preference entry
+   * @param value - New boolean value
+   */
+  async function update_notification_type(
+    entry: notification_preference,
+    value: boolean
+  ): Promise<void> {
+    if (!prefs || saving_field !== '') return;
+    const previous = prefs;
+    prefs = {
+      ...prefs,
+      notification_types: prefs.notification_types.map((item) =>
+        item.kind === entry.kind ? { ...item, enabled: value } : item
+      )
+    };
+    saving_field = `notification:${entry.kind}`;
+    action_error = '';
+
+    try {
+      const saved = await setPushPreferencesRequest(character_id, {
+        notification_types: { [entry.kind]: value }
+      });
       if (mounted) prefs = saved;
     } catch (error) {
       if (mounted) {
@@ -445,6 +497,35 @@
             {/if}
 
             <p class="text-secondary small mb-0 mt-3">{t('ui_settings_chat_note')}</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="row g-3 mt-1">
+        <div class="col-12">
+          <div class="card">
+            <div class="card-body">
+              <h3 class="h5">{t('ui_settings_account_notify_title')}</h3>
+              <p class="text-secondary small">{t('ui_settings_account_notify_note')}</p>
+
+              {#if prefs}
+                {#each prefs.notification_types as entry (entry.kind)}
+                  <div class="form-check form-switch mb-2">
+                    <input
+                      class="form-check-input"
+                      type="checkbox"
+                      id={`push-notification-${entry.kind}`}
+                      checked={entry.enabled}
+                      disabled={saving_field !== ''}
+                      onchange={(event) => update_notification_type(entry, event.currentTarget.checked)}
+                    />
+                    <label class="form-check-label" for={`push-notification-${entry.kind}`}>
+                      {t(entry.label_text_id)}
+                    </label>
+                  </div>
+                {/each}
+              {/if}
+            </div>
           </div>
         </div>
       </div>

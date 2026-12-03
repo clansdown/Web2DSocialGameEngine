@@ -111,6 +111,13 @@ target_include_directories(push_sender_test PRIVATE
 )
 target_link_libraries(push_sender_test PRIVATE OpenSSL::Crypto CURL::libcurl)
 
+# Pure account-notification text/url helper and kind-registry test.
+add_executable(notification_text_test chat/NotificationTextTest.cpp)
+target_include_directories(notification_text_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/nlohmann"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
 # Staff grant/revoke CLI. It only needs the database layer and staff store.
 add_executable(staff_admin StaffAdminMain.cpp init_db.cpp db/Schema.cpp staff/StaffStore.cpp staff/StaffAuth.cpp)
 target_include_directories(staff_admin PRIVATE

@@ -13,6 +13,7 @@ import type {
   language_prefs,
   push_config,
   push_preferences,
+  push_preferences_patch,
   push_subscription_result,
   friend_presence_result
 } from './chat_protocol';
@@ -348,7 +349,7 @@ export function unsubscribePushRequest(
 
 export function setPushPreferencesRequest(
   character_id: number,
-  prefs: Partial<push_preferences>
+  prefs: push_preferences_patch
 ): Promise<push_preferences> {
   return authenticatedPost<push_preferences>('setPushPreferences', { character_id, ...prefs });
 }

@@ -1473,7 +1473,7 @@ published site is always recoverable.
 | `SERVER_DB_PASSWORD is required` | Bundled mode without a password | Set `SERVER_DB_PASSWORD` (`openssl rand -hex 24`) |
 | `SERVER_*_DB_URL values are set while SERVER_DB_MODE=bundled` | Leftover external URLs | Set `SERVER_DB_MODE=external` or clear the URLs |
 | `SERVER_DB_MODE=bundled requires SERVER_DEPLOY_MODE=docker` | systemd app with bundled DB | Use `external`, or switch the app to Docker |
-| `Web Push deploy gate failed` | `game/config/push.json` selected key is empty/invalid | Run `python3 tools/generate_vapid_keys.py --config game/config/push.json --sub mailto:ops@example.com`; see `server/docs/web_push.md` |
+| `Web Push deploy gate failed` | `game/config/push.json` has a missing, invalid, or mismatched active key | Run `python3 tools/generate_vapid_keys.py --config game/config/push.json --repair` for a bad keypair, or generate keys for an empty config; see `server/docs/web_push.md` |
 | `db-init` exits non-zero | PostgreSQL not healthy, wrong password, or missing init SQL | Check `postgres`/`db-init` logs; confirm `SERVER_DB_INIT_PATH/01-databases.sql` exists |
 | Bundled app restarts before DB is ready | `db-init` dependency not merged | Confirm both `-f` compose files are used |
 | `SERVER_IMAGE must be a full repository path` | Docker mode without a registry/repository | Set `SERVER_IMAGE=ghcr.io/org/name` |

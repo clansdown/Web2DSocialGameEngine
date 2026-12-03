@@ -3,7 +3,9 @@
 
 Normal rotation keeps the previous key for a grace period so existing browser
 subscriptions continue to receive notifications until their next app-load sync.
-An emergency (``--leak``) rotation removes all old keys immediately.
+It refuses to run while any active keypair is invalid and points at
+``generate_vapid_keys.py --repair``. An emergency (``--leak``) rotation deletes
+all old keys immediately.
 
 Usage:
     python3 tools/rotate_vapid_keys.py
@@ -20,21 +22,26 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from generate_vapid_keys import _b64url_encode, generate_p256_keypair
+from generate_vapid_keys import (
+    _b64url_encode,
+    generate_p256_keypair,
+    write_config_atomic,
+)
 from push_config import (
     DEFAULT_SUB,
     DEFAULT_TTL,
     PushConfigError,
     load_push_config,
+    missing_keys_command,
     public_key_fingerprint,
+    repair_keys_command,
+    validate_push_config,
 )
 
 DEFAULT_CONFIG_PATH = Path("game/config/push.json")
@@ -59,17 +66,39 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def ensure_active_keys_valid(data: dict[str, Any], path: Path) -> bool:
+    """Refuse rotation while any active keypair is missing or mismatched."""
+    result = validate_push_config(
+        data, require_keys=True, verify_keypairs=True
+    )
+    for warning in result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    for error in result.errors:
+        print(f"error: {error}", file=sys.stderr)
+    if result.errors:
+        if result.archive_invalid:
+            print(
+                "fix the reported vapid.archived errors and rerun",
+                file=sys.stderr,
+            )
+        elif result.repair_required:
+            print(f"repair with: {repair_keys_command(path)}", file=sys.stderr)
+        else:
+            print(
+                "generate keys with: "
+                f"{missing_keys_command(path, result.key_id or 'prod')}",
+                file=sys.stderr,
+            )
+        return False
+    return True
+
+
 def write_config(path: Path, data: dict[str, Any], dry_run: bool) -> None:
-    text = json.dumps(data, indent=2) + "\n"
     if dry_run:
         # Never print private key material, even in a dry run.
         print(f"dry-run: would write {path}")
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    temporary.replace(path)
+    write_config_atomic(path, data)
 
 
 def main() -> int:
@@ -94,6 +123,9 @@ def main() -> int:
     current = vapid.get("current")
     if not isinstance(current, str):
         current = ""
+
+    if not args.leak and not ensure_active_keys_valid(data, args.config):
+        return 1
 
     now = int(time.time())
     if args.prune_retired:

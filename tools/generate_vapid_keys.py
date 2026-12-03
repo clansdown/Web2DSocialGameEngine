@@ -11,6 +11,7 @@ Usage:
     python3 tools/generate_vapid_keys.py --key-id dev --sub mailto:dev@localhost
     python3 tools/generate_vapid_keys.py --force --key-id prod --sub mailto:ops@example.com
     python3 tools/generate_vapid_keys.py --check
+    python3 tools/generate_vapid_keys.py --repair
     python3 tools/generate_vapid_keys.py --dry-run
 
 Exit codes:
@@ -25,10 +26,11 @@ import base64
 import json
 import os
 import re
-import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final
 
@@ -38,9 +40,16 @@ from push_config import (
     PRIVATE_KEY_BYTES,
     PUBLIC_KEY_BYTES,
     PushConfigError,
+    PushConfigValidation,
+    VapidKeyInspection,
+    inspect_vapid_key_entry,
     load_push_config,
     missing_keys_command,
+    public_key_fingerprint,
+    repair_keys_command,
+    run_openssl,
     validate_push_config,
+    validate_vapid_archive,
 )
 
 DEFAULT_CONFIG_PATH: Final[Path] = Path("game/config/push.json")
@@ -56,22 +65,15 @@ class GeneratedKeyPair:
     private_key: bytes
 
 
-def _openssl(args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run an OpenSSL command with normalized error reporting."""
-    try:
-        return subprocess.run(
-            ["openssl", *args],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-    except FileNotFoundError as error:
-        raise PushConfigError(
-            "openssl was not found; install OpenSSL to generate VAPID keys"
-        ) from error
-    except subprocess.CalledProcessError as error:
-        detail = (error.stderr or error.stdout or "").strip()
-        raise PushConfigError(f"openssl failed: {detail or error.returncode}") from error
+@dataclass
+class PushKeyRepairResult:
+    """Summary of an explicit invalid-key archive/repair operation."""
+
+    archived_key_ids: list[str]
+    generated_key_id: str
+    generated_public_fingerprint: str
+    current_key_id: str
+    changed: bool
 
 
 def _extract_hex_section(text: str, label: str) -> bytes:
@@ -105,7 +107,7 @@ def generate_p256_keypair() -> GeneratedKeyPair:
     """Generate an uncompressed P-256 public key and 32-byte private scalar."""
     with tempfile.TemporaryDirectory(prefix="ravenest-vapid-") as temp_dir:
         key_path = Path(temp_dir) / "private.pem"
-        _openssl(
+        run_openssl(
             [
                 "ecparam",
                 "-name",
@@ -116,7 +118,7 @@ def generate_p256_keypair() -> GeneratedKeyPair:
                 str(key_path),
             ]
         )
-        output = _openssl(["ec", "-in", str(key_path), "-text", "-noout"]).stdout
+        output = run_openssl(["ec", "-in", str(key_path), "-text", "-noout"]).stdout
 
     public_key = _extract_hex_section(output, "pub:")
     private_key = _extract_hex_section(output, "priv:")
@@ -238,7 +240,264 @@ def redact_config_for_display(config: dict[str, Any]) -> dict[str, Any]:
             for entry in keys.values():
                 if isinstance(entry, dict):
                     entry["private"] = "<redacted>"
+        archived = vapid.get("archived")
+        if isinstance(archived, list):
+            for entry in archived:
+                if isinstance(entry, dict):
+                    entry["private"] = "<redacted>"
     return preview
+
+
+def inspect_active_key_entries(
+    config: dict[str, Any],
+) -> dict[str, VapidKeyInspection]:
+    """Inspect every active key with pair verification enabled."""
+    inspections: dict[str, VapidKeyInspection] = {}
+    vapid = config.get("vapid")
+    if not isinstance(vapid, dict):
+        return inspections
+    keys = vapid.get("keys")
+    if not isinstance(keys, dict):
+        return inspections
+    for key_id, entry in keys.items():
+        inspections[key_id] = inspect_vapid_key_entry(key_id, entry, True)
+    return inspections
+
+
+def archived_key_id_set(vapid: dict[str, Any]) -> set[str]:
+    """Return the set of key ids already present in the archive."""
+    archived = vapid.get("archived")
+    if not isinstance(archived, list):
+        return set()
+    ids: set[str] = set()
+    for record in archived:
+        if isinstance(record, dict) and isinstance(record.get("key_id"), str):
+            ids.add(record["key_id"])
+    return ids
+
+
+def build_archive_record(
+    key_id: str,
+    entry: dict[str, Any],
+    inspection: VapidKeyInspection,
+    reason: str,
+    archived_at: int,
+) -> dict[str, Any]:
+    """Build an archive record, preserving only individually valid material."""
+    record: dict[str, Any] = {
+        "key_id": key_id,
+        "reason": reason,
+        "archived_at": archived_at,
+    }
+    public_value = entry.get("public")
+    private_value = entry.get("private")
+    if inspection.public_valid and isinstance(public_value, str):
+        record["public"] = public_value
+    if inspection.private_valid and isinstance(private_value, str):
+        record["private"] = private_value
+    for field_name in ("created_at", "retire_at"):
+        value = entry.get(field_name)
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            record[field_name] = value
+    return record
+
+
+def append_archive_record(
+    vapid: dict[str, Any], record: dict[str, Any]
+) -> None:
+    """Append one archive record, creating the archive array when absent."""
+    archived = vapid.get("archived")
+    if archived is None:
+        archived = []
+        vapid["archived"] = archived
+    if not isinstance(archived, list):
+        raise PushConfigError("vapid.archived must be an array")
+    archived.append(record)
+
+
+def generate_recovered_key_id(
+    old_current: str, existing_ids: set[str], now: int
+) -> str:
+    """Return a collision-free key id for a replacement current key."""
+    base = re.sub(r"[^A-Za-z0-9_.-]+", "_", old_current or "prod").strip("_")
+    if not base:
+        base = "prod"
+    stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    candidate = f"{base}_recovered_{stamp}"
+    suffix = 2
+    while candidate in existing_ids:
+        candidate = f"{base}_recovered_{stamp}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def repair_push_config(
+    config: dict[str, Any], requested_key_id: str, now: int
+) -> PushKeyRepairResult:
+    """Archive invalid active keys and generate a fresh current key if needed."""
+    if not isinstance(config, dict):
+        raise PushConfigError("push.json must be a JSON object")
+    vapid = config.get("vapid")
+    if not isinstance(vapid, dict):
+        raise PushConfigError("push.json has no vapid object")
+
+    keys = vapid.get("keys")
+    if keys is None:
+        keys = {}
+    elif not isinstance(keys, dict):
+        raise PushConfigError("vapid.keys must be an object")
+
+    archived = vapid.get("archived")
+    if archived is None:
+        archived = []
+    elif not isinstance(archived, list):
+        raise PushConfigError("vapid.archived must be an array")
+
+    archive_check = PushConfigValidation()
+    validate_vapid_archive(config, archive_check)
+    if archive_check.errors:
+        raise PushConfigError("; ".join(archive_check.errors))
+
+    archived_ids = archived_key_id_set(vapid)
+    result = PushKeyRepairResult(
+        archived_key_ids=[],
+        generated_key_id="",
+        generated_public_fingerprint="",
+        current_key_id="",
+        changed=False,
+    )
+
+    for key_id, entry in list(keys.items()):
+        inspection = inspect_vapid_key_entry(key_id, entry, True)
+        collision = key_id in archived_ids
+        if not inspection.reason and not collision:
+            continue
+        reason = "archived_key_id_reused" if collision else inspection.reason
+        record = build_archive_record(
+            key_id,
+            entry if isinstance(entry, dict) else {},
+            inspection,
+            reason,
+            now,
+        )
+        append_archive_record(vapid, record)
+        archived_ids.add(key_id)
+        result.archived_key_ids.append(key_id)
+        del keys[key_id]
+
+    current = vapid.get("current")
+    if not isinstance(current, str):
+        current = ""
+    current_entry = keys.get(current) if current else None
+    current_inspection = (
+        inspect_vapid_key_entry(current, current_entry, True)
+        if isinstance(current_entry, dict)
+        else None
+    )
+    need_new_current = (
+        not current
+        or current not in keys
+        or current_inspection is None
+        or not current_inspection.valid
+    )
+
+    if need_new_current:
+        existing_ids = set(keys) | archived_ids
+        new_key_id = requested_key_id or generate_recovered_key_id(
+            current, existing_ids, now
+        )
+        if new_key_id in existing_ids:
+            raise PushConfigError(
+                f"vapid key id '{new_key_id}' already exists in the active keyring "
+                "or archive"
+            )
+        key_pair = generate_p256_keypair()
+        keys[new_key_id] = {
+            "public": _b64url_encode(key_pair.public_key),
+            "private": _b64url_encode(key_pair.private_key),
+            "created_at": now,
+        }
+        vapid["current"] = new_key_id
+        result.generated_key_id = new_key_id
+        result.generated_public_fingerprint = public_key_fingerprint(
+            key_pair.public_key
+        )
+        current = new_key_id
+
+    vapid["keys"] = keys
+    # append_archive_record writes the archive list directly onto vapid when
+    # needed; do not overwrite it with the pre-repair local list.
+    config["vapid"] = vapid
+    result.current_key_id = current
+    result.changed = bool(
+        result.archived_key_ids or result.generated_key_id
+    )
+    return result
+
+
+def repair_config(path: Path, requested_key_id: str, dry_run: bool) -> int:
+    """Repair an existing config and print a secret-free summary."""
+    if not path.exists():
+        print(
+            f"error: {path} does not exist; generate keys with: "
+            f"{missing_keys_command(path)}",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        data = load_push_config(path)
+    except PushConfigError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    try:
+        result = repair_push_config(data, requested_key_id, int(time.time()))
+    except (PushConfigError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    if not result.changed:
+        print("no invalid VAPID keys to archive")
+        return 0
+
+    validation = validate_push_config(
+        data, require_keys=True, verify_keypairs=True
+    )
+    if validation.errors:
+        for error in validation.errors:
+            print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    if dry_run:
+        for key_id in result.archived_key_ids:
+            print(f"dry-run: would archive key_id={key_id}")
+        if result.generated_key_id:
+            print(
+                "dry-run: would generate "
+                f"key_id={result.generated_key_id} "
+                f"public_sha256={result.generated_public_fingerprint}"
+            )
+        print(f"dry-run: would write {path}")
+        return 0
+
+    try:
+        write_config_atomic(path, data)
+    except OSError as error:
+        print(f"error: cannot write {path}: {error}", file=sys.stderr)
+        return 1
+
+    if result.archived_key_ids:
+        print(
+            "archived invalid key(s): "
+            + ", ".join(result.archived_key_ids)
+        )
+    if result.generated_key_id:
+        print(
+            f"generated key_id={result.generated_key_id} "
+            f"public_sha256={result.generated_public_fingerprint}"
+        )
+    print(f"wrote {path}")
+    return 0
 
 
 def check_only(path: Path) -> int:
@@ -250,14 +509,30 @@ def check_only(path: Path) -> int:
         print(f"generate keys with: {missing_keys_command(path)}", file=sys.stderr)
         return 1
 
-    result = validate_push_config(data, require_keys=True)
+    result = validate_push_config(
+        data, require_keys=True, verify_keypairs=True
+    )
     for warning in result.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     for error in result.errors:
         print(f"error: {error}", file=sys.stderr)
     if result.errors:
-        print(f"generate keys with: {missing_keys_command(path, result.key_id or 'prod')}",
-              file=sys.stderr)
+        if result.archive_invalid:
+            print(
+                "fix the reported vapid.archived errors and rerun",
+                file=sys.stderr,
+            )
+        elif result.repair_required:
+            print(
+                f"repair with: {repair_keys_command(path)}",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "generate keys with: "
+                f"{missing_keys_command(path, result.key_id or 'prod')}",
+                file=sys.stderr,
+            )
         return 1
 
     print(
@@ -279,6 +554,7 @@ Examples:
   python3 tools/generate_vapid_keys.py --key-id dev --sub mailto:dev@localhost
   python3 tools/generate_vapid_keys.py --force --key-id prod --sub mailto:ops@example.com
   python3 tools/generate_vapid_keys.py --check
+  python3 tools/generate_vapid_keys.py --repair
   python3 tools/generate_vapid_keys.py --dry-run
 
 The private key is written to the gitignored game/config/push.json and is never
@@ -318,9 +594,14 @@ printed. Generate once and deploy the same file to every backend instance.
         help="validate the existing config without generating keys",
     )
     parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="archive invalid active keys and generate a new current key if needed",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="print the resulting JSON without writing the config",
+        help="print the resulting JSON or repair summary without writing",
     )
     return parser.parse_args()
 
@@ -329,8 +610,17 @@ def main() -> int:
     """Run the generator or checker."""
     args = parse_args()
 
+    if args.check and args.repair:
+        print("error: --check and --repair are mutually exclusive", file=sys.stderr)
+        return 2
+    if args.repair and args.force:
+        print("error: --repair cannot be combined with --force", file=sys.stderr)
+        return 2
+
     if args.check:
         return check_only(args.config)
+    if args.repair:
+        return repair_config(args.config, args.key_id, args.dry_run)
 
     try:
         existing = _load_existing(args.config)
@@ -377,7 +667,12 @@ def main() -> int:
         return 1
 
     config = build_updated_config(existing, key_id, key_pair, sub, ttl)
-    result = validate_push_config(config, require_keys=True)
+    result = validate_push_config(
+        config,
+        require_keys=True,
+        key_ids={key_id},
+        verify_keypairs=True,
+    )
     if result.errors:
         for error in result.errors:
             print(f"error: {error}", file=sys.stderr)

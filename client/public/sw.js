@@ -122,7 +122,7 @@ self.addEventListener('push', (event) => {
   try {
     payload = event.data ? event.data.json() : {};
   } catch (error) {
-    payload = { title: 'Ravenest', body: event.data ? event.data.text() : '' };
+    payload = {};
   }
 
   event.waitUntil((async () => {
@@ -133,7 +133,8 @@ self.addEventListener('push', (event) => {
     if (clients.some((client) => client.focused)) return undefined;
 
     let existing = [];
-    if (payload.chat_id && self.registration.getNotifications) {
+    if (payload.chat_id && !payload.notification_id &&
+        self.registration.getNotifications) {
       try {
         existing = await self.registration.getNotifications({ tag: payload.chat_id });
       } catch (error) {
@@ -141,7 +142,11 @@ self.addEventListener('push', (event) => {
       }
     }
     const built = self.RavenestPush.build_notification(payload, existing);
-    return self.registration.showNotification(built.title || 'Ravenest', built.options);
+    if (!built.title) {
+      console.warn('[push] dropping notification with no title');
+      return undefined;
+    }
+    return self.registration.showNotification(built.title, built.options);
   })());
 });
 
@@ -192,7 +197,7 @@ self.addEventListener('pushsubscriptionchange', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const target = (event.notification.data && event.notification.data.url) || '/#/activity/chat';
+  const target = (event.notification.data && event.notification.data.url) || '/#/';
   event.waitUntil((async () => {
     const clients = await self.clients.matchAll({
       type: 'window',

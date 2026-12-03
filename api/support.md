@@ -86,5 +86,8 @@ Response `{ unread: 0 }`.
 - Support tickets are a private staff channel; minors may write free text here
   (the documented exception to minor safe-content authoring). Bodies are never
   copied into notifications.
+- Staff replies and staff-created tickets may also produce one account Web Push
+  with generic copy. Player messages to staff never create notifications or
+  pushes.
 - A support-locked account can still read tickets and notifications.
 - See `docs/support_tickets.md` and `docs/notifications.md`.

@@ -338,6 +338,16 @@ bool PushDispatcher::enqueue_test_event(test_push_event event) {
     return true;
 }
 
+bool PushDispatcher::enqueue_account_event(account_push_event event) {
+    const int64_t now = now_ms();
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return false;
+    if (!enqueue_event_locked(push_event{std::move(event)}, now)) return false;
+    counters_.account_notifications_enqueued.fetch_add(1,
+                                                       std::memory_order_relaxed);
+    return true;
+}
+
 bool PushDispatcher::enqueue_event_locked(push_event event, int64_t now) {
     prune_stale_locked(now);
 
@@ -477,6 +487,10 @@ void PushDispatcher::process_event(const push_event& event) {
     } else if (const auto* test_event = std::get_if<test_push_event>(&event)) {
         auto delivery = ChatService::instance().build_test_push_delivery(*test_event);
         if (delivery.has_value()) build.deliveries.push_back(std::move(*delivery));
+    } else if (const auto* account_event =
+                   std::get_if<account_push_event>(&event)) {
+        build =
+            ChatService::instance().build_account_push_deliveries(*account_event);
     }
     if (build.collapsed_recipients > 0) {
         counters_.recipients_collapsed.fetch_add(build.collapsed_recipients,
@@ -593,6 +607,9 @@ void PushDispatcher::process_delivery(push_delivery delivery) {
             counters_.deliveries_ok.fetch_add(1, std::memory_order_relaxed);
             if (delivery.kind == push_event_kind::test_notification) {
                 counters_.test_pings_delivered.fetch_add(1, std::memory_order_relaxed);
+            } else if (delivery.kind == push_event_kind::account_notification) {
+                counters_.account_notifications_delivered.fetch_add(
+                    1, std::memory_order_relaxed);
             }
             push_log("info", "delivered host=" + endpoint->host +
                                  " sub=" + delivery.subscription.id +
@@ -862,6 +879,10 @@ push_delivery_stats PushDispatcher::stats() const {
         counters_.test_pings_enqueued.load(std::memory_order_relaxed);
     result.test_pings_delivered =
         counters_.test_pings_delivered.load(std::memory_order_relaxed);
+    result.account_notifications_enqueued =
+        counters_.account_notifications_enqueued.load(std::memory_order_relaxed);
+    result.account_notifications_delivered =
+        counters_.account_notifications_delivered.load(std::memory_order_relaxed);
     result.worker_errors = counters_.worker_errors.load(std::memory_order_relaxed);
     return result;
 }

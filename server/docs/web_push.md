@@ -52,9 +52,10 @@ VAPID keys are deployment **secrets**. They live in the gitignored
   deploy. They may be an absolute `https://` image URL (recommended when assets
   live on the assets origin) or a root-relative `/images/...` path.
 
-Push is enabled when the selected key has valid, non-empty material and `sub`/
+Push is enabled when the current key has valid, non-empty material and `sub`/
 `default_ttl` are valid. Empty or malformed keys mean push is disabled; the
-server logs that state at startup and on reload.
+server logs that state at startup and on reload. `vapid.archived` is ignored at
+runtime.
 
 ## Delivery config
 
@@ -176,6 +177,33 @@ When false, the server sends the localized `push_body_hidden` body and skips the
 push translation lookup/queue. Per-chat `notify_level`, chat mute, and
 per-character `push_enabled` keep their existing precedence.
 
+### Account notifications
+
+Every `ravenest_staff.notifications` row may also generate one account Web Push.
+`StaffActionEngine::notify_account` creates the row and enqueues an
+`account_push_event`; the dispatcher resolves the account language, per-kind
+preference, character eligibility, and subscriptions.
+
+- The kind registry in `server/staff/StaffTypes.hpp` owns the title text id,
+  Settings label, and default. `group_invite` and `friend_request` default off;
+  the other kinds default on.
+- Account push is eligible when at least one character has `push_enabled = 1`.
+  A missing preference row means enabled. Per-character chat preferences do not
+  otherwise veto another character.
+- `push_notification_preferences` stores account-level per-kind overrides. The
+  `include_body` chat preview policy does not apply.
+- One inbox item produces one push (`tag = notification_id`) and does not
+  aggregate or replace another item.
+- Support replies and staff-created tickets push generic copy. They never
+  contain the ticket subject or body. Player messages to staff create no
+  notifications and no pushes.
+- Group invites and friend requests are inbox kinds and push types. Their text
+  uses safe display names.
+- Titles and bodies are resolved server-side through `TextManager` in the
+  account language, with English fallback. `text_args` are substituted before
+  delivery; no text key or hard-coded English title is sent to the player.
+- Notification routes become `/#/activity/...`; an empty route opens the hub.
+
 ### Payload
 
 The encrypted payload is a JSON envelope:
@@ -200,8 +228,12 @@ The encrypted payload is a JSON envelope:
 `character_id` is never serialized. Direct chats use the sender's
 viewer-relative display name (safe name for minors). Group chats use the chat
 name; barony/dukedom chats use the same viewer-relative projection as the chat
-list, so a minor never receives the custom honor name. An empty title falls back
-to the text id `push_title_fallback` in the account language.
+list, so a minor never receives the custom honor name. An empty chat title falls
+back to the text id `push_title_fallback` in the account language.
+
+Account-notification payloads add `notification_id`, `notification_kind`, and
+`tag`. They omit `chat_id`, `message_id`, and aggregation fields. The service
+worker uses `tag` (the notification id) and does not aggregate account items.
 
 When account-wide `include_body` is false, `body` is the localized
 `push_body_hidden` text, `preview_enabled` is false, and no message text is
@@ -315,11 +347,16 @@ development keypair out of the deployed content tree.
 python3 tools/check_push_config.py --config game/config/push.json --require-keys
 ```
 
-The checker validates the selected key, base64url decoding, key lengths, `sub`,
-and `default_ttl`. It prints the key id and public-key fingerprint and never
-prints private material.
+The checker validates **every active keyring entry**, base64url decoding, key
+lengths, the P-256 point, the private scalar, and that the public key matches
+the private scalar. It also validates `sub`, `default_ttl`, and the inert
+`vapid.archived` shape. It prints the current key id and public-key fingerprint
+and never prints private material.
 
-Normal config linting also reports empty keys as warnings:
+Normal config linting checks active-entry structure and the archive shape, but
+does not run OpenSSL or prove keypairs. That is deliberate: the normal linter
+stays cheap and dependency-light, while the deploy gate is the hard correctness
+check.
 
 ```bash
 python3 tools/check_configs.py
@@ -327,8 +364,9 @@ python3 tools/check_configs.py
 
 ## Deploy gate
 
-`tools/install.sh` refuses a server deploy when the selected VAPID key is
-missing/invalid or the required notification icon/badge is absent. This covers:
+`tools/install.sh` refuses a server deploy when any active VAPID key is
+missing, malformed, or mismatched, or the required notification icon/badge is
+absent. This covers:
 
 - `tools/install.sh` full deploy
 - `tools/push_server.sh`
@@ -338,7 +376,52 @@ missing/invalid or the required notification icon/badge is absent. This covers:
 The check runs in preflight, **before** the build, R2 upload, Pages publish, or
 any remote write. Client-only and R2-only deploys do not require push keys.
 
-If the check fails, generate keys with the command above and redeploy.
+A mismatch is an unrecoverable key identity: browsers subscribed to the
+configured public key cannot be served by a different private scalar. The gate
+therefore reports the exact repair command instead of asking for a new key
+generation:
+
+```bash
+python3 tools/generate_vapid_keys.py --config game/config/push.json --repair
+```
+
+`--repair` moves invalid active entries into `vapid.archived`, generates a new
+current keypair under a new key id when needed, and writes the config
+atomically. The gate itself never mutates `push.json`.
+
+If the failure is instead a missing/empty initial key, the checker prints the
+normal generator command. If the archive itself is malformed, repair refuses;
+fix the archive manually and rerun.
+
+## Invalid keys and the archive
+
+`vapid.archived` is an inert array inside `push.json`. The server never reads
+it; only `vapid.keys` is loaded and signed with. Each record carries:
+
+- `key_id`
+- `public` and/or `private`, but only when that field is individually valid
+- `reason` (`public_private_mismatch`, `invalid_public`, `invalid_private`,
+  `invalid_keypair`, `partial_keypair`, or `archived_key_id_reused`)
+- `archived_at`, plus `created_at` / `retire_at` when present
+
+A mismatched pair preserves both fields because each field is individually
+valid. A partial or malformed entry preserves only its valid field. Archive
+records may share a key id if an archived id was later reused and archived
+again; an active key id may never appear in the archive.
+
+Repair behavior:
+
+- Valid active keys stay in `vapid.keys`.
+- Invalid active keys move to `vapid.archived`.
+- If `vapid.current` is invalid or missing, a fresh keypair is generated under
+  a new id (`<old>_recovered_<UTC>` unless `--key-id` is supplied). The old id
+  is never reused.
+- Valid retired keys keep their `retire_at` and stay active.
+- `--repair --dry-run` prints a summary and does not write.
+
+No automatic archive pruning exists. Archived private material remains part of
+the secret config file; remove archive records explicitly if they are no longer
+wanted.
 
 ## Multiple backend servers
 
@@ -356,18 +439,21 @@ versions are supported during rotation.
 
 Rotation procedure:
 
-1. Run `python3 tools/rotate_vapid_keys.py --key-id prod_<year>`. It adds the new
+1. Normal rotation refuses to run while any active key is invalid. Run
+   `python3 tools/generate_vapid_keys.py --repair` first; rotation prints that
+   command and exits without writing.
+2. Run `python3 tools/rotate_vapid_keys.py --key-id prod_<year>`. It adds the new
    key, sets `vapid.current`, and sets the previous key's `retire_at` six months
    ahead.
-2. Deploy the same `push.json` to every backend instance.
-3. Existing subscriptions keep receiving on the old key; clients migrate on the
+3. Deploy the same `push.json` to every backend instance.
+4. Existing subscriptions keep receiving on the old key; clients migrate on the
    next app load through F7's key-drift check.
-4. After the grace period, run `--prune-retired` and deploy. Inactive clients
+5. After the grace period, run `--prune-retired` and deploy. Inactive clients
    re-subscribe on their next app load.
 
-For a leaked key, use `--leak --key-id prod_emergency`: old keys are removed
-immediately, old subscriptions tombstone with `key_missing`, and clients
-re-subscribe on their next app load.
+For a leaked key, use `--leak --key-id prod_emergency`: old keys are deleted
+rather than archived, old subscriptions tombstone with `key_missing`, and
+clients re-subscribe on their next app load.
 
 The shared PostgreSQL cluster stores subscriptions and preferences, so no push
 stickiness is required. Only the keypair must be consistent.
@@ -394,7 +480,8 @@ restart.
 - `PushSender` logs `[Push] configured key_id=...` or a disabled reason.
 - `PushDispatcher` logs queue/config/worker state, delivery outcomes, retries,
   prunes, and shutdown drops. It never logs message bodies or endpoint paths.
-- `getPushConfig` returns `enabled: false` when the selected key is unusable.
+- `getPushConfig` returns `enabled: false` when the current key is unusable.
+- `vapid.archived` is never loaded or signed with.
 - `getPushPreferences` returns effective per-character values (defaults when no
   row exists); `setPushPreferences` is a partial update.
 - The account settings panel (`#/activity/settings`) owns device
@@ -420,13 +507,18 @@ bash tools/push_sender_test.sh
 bash tools/chat_smoke.sh
 ```
 
-`chat_smoke.sh` uses a temporary content root and a throwaway VAPID keypair.
+`push_config_smoke.sh` generates throwaway P-256 pairs and covers deep
+verification, current and grace-key mismatches, partial entries, archive
+collisions, malformed archives, repair idempotence, dry-run redaction, rotation
+refusal, and leak rotation. `chat_smoke.sh` uses a temporary content root and a
+throwaway VAPID keypair.
 `chat_smoke.mjs` starts a local mock push endpoint, subscribes a test character,
 and asserts that a muted chat sends zero pushes while an unmuted chat sends one
 VAPID-encrypted request. It also verifies the asynchronous test notification,
 `send_test:false` skipping the test ping, unsafe-endpoint rejection, async send
 latency, retry, `410` pruning, preference defaults, partial updates,
-push-enabled gating, and idempotent unsubscribe.
+push-enabled gating, idempotent unsubscribe, and account-notification delivery
+for friend/group invitations.
 
 F7 browser lifecycle behavior has no automated browser harness. Verify manually:
 enable push, inspect the IndexedDB `ravenest_push` marker; reload and confirm a
@@ -448,6 +540,8 @@ standardized by RFC 8030/8291/8292, and unsolicited tests against FCM, Mozilla,
 Apple, or Windows endpoints would be discourteous. Use the mock transport and
 the RFC/VAPID sender test instead.
 
-`node tools/push_sw_test.mjs` covers notification aggregation/preview formatting,
-and `bash tools/check_pages_headers.sh` covers the always-revalidate Pages
-contract.
+`node tools/push_sw_test.mjs` covers notification aggregation/preview formatting
+and the generic account-notification data shape. `bash
+tools/notification_text_test.sh` covers argument substitution, route/url
+mapping, body overrides, and the kind registry. `bash
+tools/check_pages_headers.sh` covers the always-revalidate Pages contract.

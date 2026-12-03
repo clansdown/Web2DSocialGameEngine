@@ -47,7 +47,7 @@ newest first. Notifications persist until read.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `kind` | string | `moderation_action`, `moderation_reversal`, `social_restriction`, `support_lock`, `support_reply`, `support_ticket`, or `staff_notice` |
+| `kind` | string | `moderation_action`, `moderation_reversal`, `social_restriction`, `support_lock`, `support_reply`, `support_ticket`, `staff_notice`, `group_invite`, or `friend_request` |
 | `text_id` | string | Text-system key; the client renders it and substitutes `text_args` |
 | `text_args` | object | Token substitutions (`character_name`, `chat_name`, `subject`, ...) |
 | `ticket_id` | string | Linked support ticket (empty when none) |
@@ -59,5 +59,7 @@ newest first. Notifications persist until read.
 
 - A support-locked or socially restricted account can still read notifications.
 - Notifications never contain custom avatar keys or support free-text bodies.
+- Each notification kind may also produce one account Web Push, controlled by
+  the account-level `notification_types` preference in `getPushPreferences`.
 - `markNotificationRead` and `markAllNotificationsRead` update unread state.
 - See `docs/notifications.md` and `server/tables/notifications.md`.

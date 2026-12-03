@@ -21,4 +21,7 @@ CREATE TABLE push_preferences (
 - `setPushPreferences` is a partial update: omitted fields keep their stored
   (or default) values. `getPushPreferences` returns all three per-character
   fields plus the account-wide `include_body` from
-  `push_account_preferences`.
+  `push_account_preferences` and the ordered account `notification_types` from
+  `push_notification_preferences`.
+- Account notifications use these rows only as an aggregate: at least one
+  character with `push_enabled = 1` makes the account eligible.

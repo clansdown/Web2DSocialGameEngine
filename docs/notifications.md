@@ -10,7 +10,8 @@ belong in support tickets.
 
 - `id`, `account_id`, optional `character_id`
 - `kind`: `moderation_action`, `moderation_reversal`, `social_restriction`,
-  `support_lock`, `support_reply`, `support_ticket`, `staff_notice`
+  `support_lock`, `support_reply`, `support_ticket`, `staff_notice`,
+  `group_invite`, `friend_request`
 - `text_id` + `text_args` (the client resolves localized text)
 - optional `ticket_id`, `action_id`, `route`
 - `created_at`, `read_at`
@@ -24,12 +25,21 @@ belong in support tickets.
   custom avatar keys or ticket free-text bodies.
 - Generated for: adult-status changes, social restrictions, support locks,
   name/avatar moderation, barony identity changes, chat bans/kicks, message
-  deletion, support replies, staff-created tickets, support/unstick notices, and
-  reversal of a moderation action.
+  deletion, support replies, staff-created tickets, support/unstick notices,
+  reversal of a moderation action, group invitations, and friend requests.
 - Reversal notifications link to the compensating journal entry and the support
   surface.
+- Every inbox item may also produce one account Web Push. The type registry
+  controls the default; `group_invite` and `friend_request` default off. Support
+  replies/tickets push generic copy and never include the ticket subject or body.
+  Player messages to staff never create notifications or pushes.
+- Account push is suppressed only when every character has notifications off;
+  it is not gated by the chat-only `include_body` preview setting.
 
 ## Text ids
 
 `ui_notification_*` files live in `game/text/en/`. The client substitutes
-`{key}` tokens from `text_args`.
+`{key}` tokens from `text_args`. Group invitations and friend requests use
+`ui_notification_group_invite` and `ui_notification_friend_request`. Account push
+titles use `push_notification_title_*`; support reply/ticket pushes use generic
+`push_notification_support_*_body` text and never the ticket subject or body.

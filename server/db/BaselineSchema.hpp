@@ -713,6 +713,14 @@ CREATE TABLE IF NOT EXISTS push_account_preferences (
     updated_at BIGINT NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS push_notification_preferences (
+    account_id BIGINT NOT NULL,
+    kind TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, kind)
+);
+
 CREATE TABLE IF NOT EXISTS push_delivery_daily (
     day INTEGER NOT NULL,
     host TEXT NOT NULL,
@@ -766,6 +774,16 @@ CREATE TABLE IF NOT EXISTS push_delivery_daily (
 );
 CREATE INDEX IF NOT EXISTS push_delivery_daily_day_idx
     ON push_delivery_daily (day);
+)RAVENEST_SQL";
+
+inline constexpr const char* k_chat_migration_3 = R"RAVENEST_SQL(
+CREATE TABLE IF NOT EXISTS push_notification_preferences (
+    account_id BIGINT NOT NULL,
+    kind TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, kind)
+);
 )RAVENEST_SQL";
 
 inline constexpr const char* k_staff_schema = R"RAVENEST_SQL(

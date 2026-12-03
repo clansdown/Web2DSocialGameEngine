@@ -278,6 +278,41 @@ expect(
   `default push preferences: ${JSON.stringify(prefs_default)}`
 );
 
+const default_notification_types = Object.fromEntries(
+  prefs_default.notification_types.map((entry) => [entry.kind, entry.enabled])
+);
+expect(
+  default_notification_types.group_invite === false &&
+    default_notification_types.friend_request === false &&
+    default_notification_types.support_reply === true &&
+    prefs_default.notification_types.every((entry) => entry.label_text_id),
+  `notification-type defaults: ${JSON.stringify(prefs_default.notification_types)}`
+);
+
+const prefs_types_on = data(await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  notification_types: { group_invite: true }
+}));
+const enabled_types_on = Object.fromEntries(
+  prefs_types_on.notification_types.map((entry) => [entry.kind, entry.enabled])
+);
+expect(
+  enabled_types_on.group_invite === true &&
+    enabled_types_on.friend_request === false,
+  `notification-type partial update: ${JSON.stringify(prefs_types_on.notification_types)}`
+);
+
+const prefs_bad_notification_type = await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  notification_types: { not_a_kind: true }
+});
+expect(
+  prefs_bad_notification_type.error === 'unknown_notification_type',
+  `unknown notification type: ${JSON.stringify(prefs_bad_notification_type)}`
+);
+
 const prefs_group = data(await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
@@ -349,13 +384,18 @@ const prefs_restored = data(await post('setPushPreferences', {
   push_enabled: true,
   dm_from_friends: true,
   group_mentions: false,
-  include_body: true
+  include_body: true,
+  notification_types: { group_invite: false }
 }));
+const restored_notification_types = Object.fromEntries(
+  prefs_restored.notification_types.map((entry) => [entry.kind, entry.enabled])
+);
 expect(
   prefs_restored.push_enabled === true &&
     prefs_restored.dm_from_friends === true &&
     prefs_restored.group_mentions === false &&
-    prefs_restored.include_body === true,
+    prefs_restored.include_body === true &&
+    restored_notification_types.group_invite === false,
   `restore push preferences: ${JSON.stringify(prefs_restored)}`
 );
 log('push preferences: defaults, partial update, validation');
@@ -937,8 +977,40 @@ expect(bookmarks.messages?.some((m) => m.id === sent.id), `bookmark: ${JSON.stri
 log('bookmark ok');
 
 // ── 5. friends: request → accept ────────────────────────────────────────────
+// The earlier push lifecycle tests unsubscribe the mock endpoint. Re-subscribe
+// so the account-notification delivery path has a live device again.
+const account_push_subscription = make_push_subscription();
+const account_push_subscribed = data(await post('subscribePush', {
+  auth: b.auth,
+  character_id: b.character_id,
+  endpoint: mock_endpoint,
+  p256dh: account_push_subscription.p256dh,
+  auth: account_push_subscription.auth,
+  send_test: false
+}));
+expect(
+  account_push_subscribed.subscribed === true,
+  `account push re-subscribe: ${JSON.stringify(account_push_subscribed)}`
+);
+await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  notification_types: { friend_request: true }
+});
+push_requests.length = 0;
 const fr = await post('sendFriendRequest', { auth: a.auth, character_id: a.character_id, target_character_id: b.character_id });
 expect(!fr.error, `sendFriendRequest: ${JSON.stringify(fr)}`);
+const friend_push_count = await wait_for_push_count_for('/push', 1, 2000);
+expect(friend_push_count === 1, `friend request produced ${friend_push_count} push(es)`);
+const bNotificationsAfterFriend = data(await post('getNotifications', {
+  auth: b.auth
+}));
+expect(
+  bNotificationsAfterFriend.notifications?.some(
+    (notification) => notification.kind === 'friend_request'
+  ),
+  `friend request notification missing: ${JSON.stringify(bNotificationsAfterFriend)}`
+);
 const bFriends = data(await post('getFriends', { auth: b.auth, character_id: b.character_id }));
 expect(bFriends.incoming_requests?.some((r) => r.character_id === a.character_id), 'incoming request missing');
 const acc = data(await post('acceptFriendRequest', { auth: b.auth, character_id: b.character_id, target_character_id: a.character_id }));
@@ -951,7 +1023,24 @@ log('friend request accepted; DM eagerly created');
 const group = data(await post('createGroupChat', { auth: a.auth, character_id: a.character_id, name: 'Test Warband' }));
 const group_id = group.chat_id;
 expect(group_id, `createGroupChat: ${JSON.stringify(group)}`);
+await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  notification_types: { group_invite: true }
+});
+push_requests.length = 0;
 await post('inviteToGroup', { auth: a.auth, character_id: a.character_id, chat_id: group_id, target_character_id: b.character_id });
+const group_push_count = await wait_for_push_count_for('/push', 1, 2000);
+expect(group_push_count === 1, `group invite produced ${group_push_count} push(es)`);
+const bNotificationsAfterInvite = data(await post('getNotifications', {
+  auth: b.auth
+}));
+expect(
+  bNotificationsAfterInvite.notifications?.some(
+    (notification) => notification.kind === 'group_invite'
+  ),
+  `group invite notification missing: ${JSON.stringify(bNotificationsAfterInvite)}`
+);
 const bInvitePoll = data(await post('pollChats', { auth: b.auth, character_id: b.character_id, cursor: 0 }));
 expect(bInvitePoll.invites?.some((i) => i.chat_id === group_id), `group invite not polled: ${JSON.stringify(bInvitePoll.invites)}`);
 await post('acceptGroupInvite', { auth: b.auth, character_id: b.character_id, chat_id: group_id });

@@ -171,6 +171,14 @@ localized `push_body_hidden` text, `preview_enabled` is false, and no message
 text is serialized or translated for push. The service worker aggregates one
 notification per chat and deep-links to the exact message.
 
+Separately, every `ravenest_staff.notifications` row may produce one
+account-notification push. Account-level `notification_types` controls each kind;
+`group_invite` and `friend_request` default off. Account push is eligible when at
+least one character has `push_enabled = 1`, and it ignores the chat-only
+`include_body` setting. Support replies/tickets use generic copy; player messages
+to staff never create notifications or pushes. Group invites and friend requests
+now create inbox notification kinds and route to `#/activity/chat`.
+
 Push bodies are translated exactly as the representative recipient would see the
 message when viewing it: to their display language (`users.language`), skipping
 when the source matches the display language or the recipient disabled that

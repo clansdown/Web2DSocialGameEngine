@@ -10,6 +10,7 @@
 #include "MonthlyPass.hpp"
 #include "Visibility.hpp"
 #include "chat/ChatDB.hpp"
+#include "chat/PushDispatcher.hpp"
 #include "staff/StaffAuth.hpp"
 #include "staff/StaffStore.hpp"
 
@@ -1642,7 +1643,22 @@ void notify_account(int64_t account_id, const std::string& kind, const std::stri
     spec.text_args = text_args;
     spec.route = route;
     spec.action_id = action_id;
-    StaffStore::instance().create_notification(std::move(spec));
+
+    const std::string notification_id =
+        StaffStore::instance().create_notification(std::move(spec));
+    if (notification_id.empty()) return;
+
+    chat::account_push_event event;
+    event.event_id = notification_id;
+    event.enqueued_at_ms = now_seconds() * 1000;
+    event.account_id = account_id;
+    event.character_id = character_id;
+    event.notification_id = notification_id;
+    event.kind = kind;
+    event.text_id = text_id;
+    event.text_args = text_args;
+    event.route = route;
+    chat::PushDispatcher::instance().enqueue_account_event(std::move(event));
 }
 
 void notify_character(int64_t character_id, const std::string& kind, const std::string& text_id,

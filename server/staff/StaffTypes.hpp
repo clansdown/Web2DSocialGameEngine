@@ -8,10 +8,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace staff {
@@ -173,6 +175,48 @@ struct notification_record {
 
     bool read() const { return read_at > 0; }
 };
+
+// Canonical notification kinds. The registry owns the push title, the Settings
+// label, and the default push policy so the preferences API and dispatcher
+// cannot disagree. Unknown kinds remain valid inbox rows but never push.
+struct notification_kind_info {
+    std::string_view kind;
+    std::string_view title_text_id;
+    std::string_view settings_label_text_id;
+    bool push_default = true;
+};
+
+inline constexpr std::array<notification_kind_info, 9> k_notification_kinds{{
+    {"moderation_action", "push_notification_title_moderation",
+     "ui_settings_account_notify_moderation_action", true},
+    {"moderation_reversal", "push_notification_title_moderation",
+     "ui_settings_account_notify_moderation_reversal", true},
+    {"social_restriction", "push_notification_title_account",
+     "ui_settings_account_notify_social_restriction", true},
+    {"support_lock", "push_notification_title_account",
+     "ui_settings_account_notify_support_lock", true},
+    {"support_reply", "push_notification_title_support",
+     "ui_settings_account_notify_support_reply", true},
+    {"support_ticket", "push_notification_title_support",
+     "ui_settings_account_notify_support_ticket", true},
+    {"staff_notice", "push_notification_title_staff",
+     "ui_settings_account_notify_staff_notice", true},
+    {"group_invite", "push_notification_title_group_invite",
+     "ui_settings_account_notify_group_invite", false},
+    {"friend_request", "push_notification_title_friend_request",
+     "ui_settings_account_notify_friend_request", false},
+}};
+
+inline const notification_kind_info* find_notification_kind(std::string_view kind) {
+    for (const auto& entry : k_notification_kinds) {
+        if (entry.kind == kind) return &entry;
+    }
+    return nullptr;
+}
+
+inline bool is_known_notification_kind(std::string_view kind) {
+    return find_notification_kind(kind) != nullptr;
+}
 
 // ── Support tickets ────────────────────────────────────────────────────────
 

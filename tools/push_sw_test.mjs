@@ -55,7 +55,29 @@ const empty = push.build_notification({}, []);
 assert.equal(empty.title, '');
 assert.equal(empty.options.body, '');
 assert.equal(empty.options.data.count, 1);
-assert.equal(empty.options.data.url, '/#/activity/chat');
+assert.equal(empty.options.data.url, '/#/');
+
+const account = push.build_notification(
+  {
+    title: 'Support',
+    body: 'Staff has replied.',
+    notification_id: 'ntf_one',
+    notification_kind: 'support_reply',
+    tag: 'ntf_one',
+    url: '/#/activity/support/t_1',
+    timestamp: 123456
+  },
+  [{ data: { count: 9 } }]
+);
+assert.equal(account.title, 'Support');
+assert.equal(account.options.body, 'Staff has replied.');
+assert.equal(account.options.tag, 'ntf_one');
+assert.equal(account.options.renotify, false);
+assert.equal(account.options.data.count, 1);
+assert.equal(account.options.data.notification_id, 'ntf_one');
+assert.equal(account.options.data.notification_kind, 'support_reply');
+assert.equal(account.options.data.tag, 'ntf_one');
+assert.equal(account.options.data.url, '/#/activity/support/t_1');
 
 const count = push.existing_notification_count([
   { data: { count: 2 } },

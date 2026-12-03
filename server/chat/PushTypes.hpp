@@ -7,6 +7,8 @@
 #include <variant>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 namespace chat {
 
 // A push subscription row plus runtime endpoint-policy fields. The runtime
@@ -43,11 +45,16 @@ struct push_message {
     int64_t timestamp_ms = 0;
     bool preview_enabled = true;
     std::string url;
+    // Account-notification payload metadata. Chat/test pushes leave these empty.
+    std::string notification_id;
+    std::string notification_kind;
+    std::string tag;
 };
 
 enum class push_event_kind {
     chat_message,
-    test_notification
+    test_notification,
+    account_notification
 };
 
 // An immutable snapshot of a sent chat message. Recipients, preferences, and
@@ -80,7 +87,22 @@ struct test_push_event {
     std::string language;
 };
 
-using push_event = std::variant<chat_push_event, test_push_event>;
+// One staff inbox notification. The dispatcher resolves the account language,
+// per-kind preference, character eligibility, and subscriptions.
+struct account_push_event {
+    std::string event_id;
+    int64_t enqueued_at_ms = 0;
+    int64_t account_id = 0;
+    int64_t character_id = 0;
+    std::string notification_id;
+    std::string kind;
+    std::string text_id;
+    nlohmann::json text_args = nlohmann::json::object();
+    std::string route;
+};
+
+using push_event =
+    std::variant<chat_push_event, test_push_event, account_push_event>;
 
 // One delivery attempt for one subscription. Retry jobs preserve the exact
 // subscription and message that failed, so a later retry cannot accidentally
@@ -127,6 +149,8 @@ struct push_delivery_stats {
     uint64_t recipients_collapsed = 0;
     uint64_t test_pings_enqueued = 0;
     uint64_t test_pings_delivered = 0;
+    uint64_t account_notifications_enqueued = 0;
+    uint64_t account_notifications_delivered = 0;
     uint64_t worker_errors = 0;
 };
 

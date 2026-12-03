@@ -7281,8 +7281,9 @@ class ConfigValidator:
         """Validate push.json (VAPID keyring + Web Push defaults).
 
         Empty selected keys are warnings so the normal config linter can run
-        before a developer generates local keys.  The hard deploy gate is
-        tools/check_push_config.py --require-keys.
+        before a developer generates local keys. Structural validation covers
+        all active keyring entries and the inert archive, but deep keypair
+        verification is reserved for tools/check_push_config.py --require-keys.
         """
         data = self._validate_json(content, file)
         if data is None:

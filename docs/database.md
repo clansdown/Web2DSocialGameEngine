@@ -96,6 +96,8 @@ new repositories should target `db::connection_like` / `db::query_executor`.
 - `0001` is the baseline in `BaselineSchema.hpp`.
 - `chat` migration `0002` adds push account preferences, subscription
   failure/tombstone columns, and daily delivery statistics.
+- `chat` migration `0003` adds account-level per-kind notification push
+  preferences (`push_notification_preferences`).
 - Future changes append a new numbered schema/runner step; do not edit an applied baseline in production.
 - There is **no SQLite data migration**. Existing SQLite files are abandoned.
 

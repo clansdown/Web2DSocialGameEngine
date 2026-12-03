@@ -124,6 +124,8 @@ public:
         const chat_push_event& event);
     std::optional<push_delivery> build_test_push_delivery(
         const test_push_event& event);
+    push_delivery_build build_account_push_deliveries(
+        const account_push_event& event);
 
     // Ensure a direct chat exists between two characters; returns its id.
     std::string ensure_direct_chat(int64_t a, int64_t b);

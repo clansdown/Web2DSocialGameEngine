@@ -349,6 +349,21 @@ if (!(notifications.notifications ?? []).some((entry) => entry.kind === 'support
 }
 console.log(`staff-created ticket notified player (unread=${notifications.unread})`);
 
+const staff_reply = data(await post('staffReplySupportTicket', {
+  auth: staff_account.auth,
+  ticket_id: created_ticket.ticket.id,
+  body: 'A staff reply for the notification smoke test.',
+  internal: false
+}));
+if (!staff_reply.message_id) {
+  fail(`staffReplySupportTicket: ${JSON.stringify(staff_reply)}`);
+}
+const reply_notifications = data(await post('getNotifications', { auth: player.auth }));
+if (!(reply_notifications.notifications ?? []).some((entry) => entry.kind === 'support_reply')) {
+  fail('player did not receive a support-reply notification');
+}
+console.log('staff reply notified player');
+
 const player_state = data(await post('getPlayerState', {
   auth: player.auth,
   character_id: player.character_id

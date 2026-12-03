@@ -37,30 +37,37 @@
     return replace_count(payload.summary, count) || body;
   }
 
-  function notification_data(payload, count) {
+  function notification_data(payload, count, tag) {
     return {
-      url: payload.url || '/#/activity/chat',
+      url: payload.url || '/#/',
       chat_id: payload.chat_id || '',
       message_id: payload.message_id || '',
       message_seq: number_or_zero(payload.message_seq),
+      notification_id: payload.notification_id || '',
+      notification_kind: payload.notification_kind || '',
+      tag: tag || '',
       count
     };
   }
 
   function build_notification(payload, notifications) {
     const safe_payload = payload && typeof payload === 'object' ? payload : {};
-    const count = existing_notification_count(notifications) + 1;
+    const single = Boolean(safe_payload.notification_id);
+    const count = single ? 1 : existing_notification_count(notifications) + 1;
     const title = safe_payload.title || '';
+    const tag = safe_payload.tag || safe_payload.chat_id || undefined;
     return {
       title,
       options: {
-        body: format_body(safe_payload, count),
+        body: single
+          ? safe_payload.body || safe_payload.summary || ''
+          : format_body(safe_payload, count),
         icon: safe_payload.icon || undefined,
         badge: safe_payload.badge || undefined,
-        tag: safe_payload.chat_id || undefined,
-        renotify: count > 1,
+        tag,
+        renotify: count > 1 && !single,
         timestamp: number_or_zero(safe_payload.timestamp) || undefined,
-        data: notification_data(safe_payload, count)
+        data: notification_data(safe_payload, count, tag)
       },
       count
     };

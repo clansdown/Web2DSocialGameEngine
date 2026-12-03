@@ -18,6 +18,7 @@
 #include "Visibility.hpp"
 #include "chat/ChatDB.hpp"
 #include "chat/MadladTranslationEngine.hpp"
+#include "chat/NotificationText.hpp"
 #include "chat/Presence.hpp"
 #include "chat/PushDispatcher.hpp"
 #include "chat/PushSender.hpp"
@@ -109,10 +110,12 @@ struct push_preference_patch {
     std::optional<bool> dm_from_friends;
     std::optional<bool> group_mentions;
     std::optional<bool> include_body;
+    std::map<std::string, bool> notification_types;
 
     bool empty() const {
         return !push_enabled.has_value() && !dm_from_friends.has_value() &&
-               !group_mentions.has_value() && !include_body.has_value();
+               !group_mentions.has_value() && !include_body.has_value() &&
+               notification_types.empty();
     }
 };
 
@@ -180,6 +183,66 @@ void store_push_account_preference_patch(
         >> [&](int64_t include_body) { values.include_body = include_body != 0; };
 }
 
+std::map<std::string, bool> default_notification_preferences() {
+    std::map<std::string, bool> values;
+    for (const auto& entry : staff::k_notification_kinds) {
+        values[std::string(entry.kind)] = entry.push_default;
+    }
+    return values;
+}
+
+std::map<std::string, bool> load_notification_preferences(int64_t account_id) {
+    std::map<std::string, bool> values = default_notification_preferences();
+    if (account_id <= 0) return values;
+    ChatDB::instance().db()
+        << "SELECT kind, enabled FROM push_notification_preferences "
+           "WHERE account_id = ?;"
+        << account_id
+        >> [&](std::string kind, int64_t enabled) {
+               const auto it = values.find(kind);
+               if (it != values.end()) it->second = enabled != 0;
+           };
+    return values;
+}
+
+void store_notification_preferences(
+    int64_t account_id, const std::map<std::string, bool>& patch) {
+    if (account_id <= 0 || patch.empty()) return;
+    auto& db = ChatDB::instance().db();
+    db << "BEGIN;";
+    try {
+        for (const auto& [kind, enabled] : patch) {
+            db << "INSERT INTO push_notification_preferences "
+                  "(account_id, kind, enabled, updated_at) VALUES (?, ?, ?, ?) "
+                  "ON CONFLICT(account_id, kind) DO UPDATE SET "
+                  "enabled = excluded.enabled, updated_at = excluded.updated_at;"
+               << account_id << kind << (enabled ? 1 : 0) << now_seconds();
+        }
+        db << "COMMIT;";
+    } catch (...) {
+        try {
+            db << "ROLLBACK;";
+        } catch (...) {
+        }
+        throw;
+    }
+}
+
+json notification_preferences_to_json(
+    const std::map<std::string, bool>& prefs) {
+    json result = json::array();
+    for (const auto& entry : staff::k_notification_kinds) {
+        const std::string kind(entry.kind);
+        const auto it = prefs.find(kind);
+        const bool enabled =
+            it == prefs.end() ? entry.push_default : it->second;
+        result.push_back({{"kind", kind},
+                          {"enabled", enabled},
+                          {"label_text_id", std::string(entry.settings_label_text_id)}});
+    }
+    return result;
+}
+
 json push_preference_values_to_json(const push_preference_values& values) {
     json result;
     result["push_enabled"] = values.push_enabled;
@@ -196,6 +259,23 @@ push_preference_patch parse_push_preference_patch(const json& body) {
         const std::string& key = it.key();
         // Infrastructure keys are added by the HTTP layer / actor resolution.
         if (key == "character_id" || key == "auth") continue;
+        if (key == "notification_types") {
+            if (!it.value().is_object()) {
+                throw chat_error("invalid_push_preference");
+            }
+            for (auto type_it = it.value().begin();
+                 type_it != it.value().end(); ++type_it) {
+                if (!staff::is_known_notification_kind(type_it.key())) {
+                    throw chat_error("unknown_notification_type");
+                }
+                if (!type_it.value().is_boolean()) {
+                    throw chat_error("invalid_push_preference");
+                }
+                patch.notification_types[type_it.key()] =
+                    type_it.value().get<bool>();
+            }
+            continue;
+        }
         if (key != "push_enabled" && key != "dm_from_friends" &&
             key != "group_mentions" && key != "include_body") {
             throw chat_error("unknown_field");
@@ -321,6 +401,42 @@ std::string display_language_for_character(int64_t character_id) {
            "WHERE c.id = ?;"
         << character_id >> [&](std::string v) { language = v; };
     return language;
+}
+
+std::string account_language(int64_t account_id) {
+    std::string language = "en";
+    if (account_id <= 0) return language;
+    Database::getInstance().gameDB()
+        << "SELECT COALESCE(language, 'en') FROM users WHERE id = ?;"
+        << account_id >> [&](std::string v) { language = v; };
+    if (language.empty()) language = "en";
+    return language;
+}
+
+// Account notifications are account-scoped, so one enabled character is
+// enough. A missing push_preferences row means the documented default (on).
+bool account_has_push_enabled_character(int64_t account_id) {
+    if (account_id <= 0) return false;
+    std::vector<int64_t> character_ids;
+    Database::getInstance().gameDB()
+        << "SELECT id FROM characters WHERE user_id = ?;"
+        << account_id
+        >> [&](int64_t id) { character_ids.push_back(id); };
+    if (character_ids.empty()) return false;
+
+    auto& db = ChatDB::instance().db();
+    for (int64_t character_id : character_ids) {
+        bool found = false;
+        bool enabled = true;
+        db << "SELECT push_enabled FROM push_preferences WHERE character_id = ?;"
+           << character_id
+           >> [&](int64_t value) {
+                  found = true;
+                  enabled = value != 0;
+              };
+        if (!found || enabled) return true;
+    }
+    return false;
 }
 
 // True unless the character explicitly disabled translation for this source
@@ -1518,7 +1634,7 @@ void notify_chat_moderation(int64_t target_character_id, const std::string& text
     staff::notify_character(target_character_id, "moderation_action", text_id,
                             {{"character_name", character_safe_name(target_character_id)},
                              {"chat_name", chat_label(chat_id)}},
-                            std::string(), action_id);
+                            "#/activity/chat/" + chat_id, action_id);
 }
 }  // namespace
 
@@ -2383,6 +2499,10 @@ json ChatService::send_friend_request(int64_t character_id, int64_t target_chara
     db << "INSERT OR REPLACE INTO friend_requests (from_character_id, to_character_id, created_at, change_id) "
           "VALUES (?, ?, ?, ?);"
        << character_id << target_character_id << now_seconds() << change_id;
+    staff::notify_character(
+        target_character_id, "friend_request", "ui_notification_friend_request",
+        {{"character_name", character_safe_name(character_id)}},
+        "#/activity/chat");
     json result;
     result["target_character_id"] = target_character_id;
     result["change_id"] = change_id;
@@ -2593,6 +2713,8 @@ json ChatService::get_push_preferences(int64_t character_id) {
     const int64_t account = account_for_character(character_id);
     json result = push_preference_values_to_json(load_push_preference_values(character_id));
     result["include_body"] = load_push_account_preferences(account).include_body;
+    result["notification_types"] =
+        notification_preferences_to_json(load_notification_preferences(account));
     return result;
 }
 
@@ -2719,8 +2841,13 @@ json ChatService::set_push_preferences(int64_t character_id, const json& body) {
     if (patch.include_body.has_value()) {
         store_push_account_preference_patch(account, patch, account_values);
     }
+    if (!patch.notification_types.empty()) {
+        store_notification_preferences(account, patch.notification_types);
+    }
     json result = push_preference_values_to_json(values);
     result["include_body"] = account_values.include_body;
+    result["notification_types"] =
+        notification_preferences_to_json(load_notification_preferences(account));
     return result;
 }
 
@@ -2870,6 +2997,71 @@ push_delivery_build ChatService::build_chat_push_deliveries(
     return result;
 }
 
+push_delivery_build ChatService::build_account_push_deliveries(
+    const account_push_event& event) {
+    push_delivery_build result;
+    if (!PushSender::instance().configured() || !text_manager_) return result;
+
+    const staff::notification_kind_info* type =
+        staff::find_notification_kind(event.kind);
+    if (type == nullptr) {
+        std::cerr << "[ChatPush] unknown notification kind: "
+                  << event.kind << std::endl;
+        return result;
+    }
+
+    const auto notification_prefs =
+        load_notification_preferences(event.account_id);
+    const auto pref_it = notification_prefs.find(event.kind);
+    if (pref_it != notification_prefs.end() && !pref_it->second) {
+        return result;
+    }
+    if (!account_has_push_enabled_character(event.account_id)) {
+        return result;
+    }
+
+    const std::vector<push_subscription> subscriptions =
+        load_push_subscriptions_for_account(event.account_id);
+    if (subscriptions.empty()) return result;
+
+    const std::string language = account_language(event.account_id);
+    const std::string title =
+        text_manager_->get_text(language, std::string(type->title_text_id));
+    const std::string body_text_id = notification_push_body_text_id(
+        event.kind, event.text_id);
+    std::string body = text_manager_->get_text(language, body_text_id);
+    if (title.empty() || body.empty()) {
+        std::cerr << "[ChatPush] notification text missing kind="
+                  << event.kind << " title=" << type->title_text_id
+                  << " body=" << body_text_id << std::endl;
+        return result;
+    }
+    body = render_notification_text_args(std::move(body), event.text_args);
+
+    for (const auto& subscription : subscriptions) {
+        push_delivery delivery;
+        delivery.kind = push_event_kind::account_notification;
+        delivery.event_id = event.event_id;
+        delivery.enqueued_at_ms = event.enqueued_at_ms;
+        delivery.account_id = event.account_id;
+        delivery.character_id = event.character_id;
+        delivery.subscription = subscription;
+        delivery.message.title = title;
+        delivery.message.body = body;
+        delivery.message.icon = PushSender::instance().notification_icon();
+        delivery.message.badge = PushSender::instance().notification_badge();
+        delivery.message.notification_id = event.notification_id;
+        delivery.message.notification_kind = event.kind;
+        delivery.message.tag = event.notification_id;
+        delivery.message.character_id = std::to_string(event.character_id);
+        delivery.message.timestamp_ms = now_milliseconds();
+        delivery.message.preview_enabled = true;
+        delivery.message.url = notification_push_url(event.route);
+        result.deliveries.push_back(std::move(delivery));
+    }
+    return result;
+}
+
 std::optional<push_delivery> ChatService::build_test_push_delivery(
     const test_push_event& event) {
     if (!PushSender::instance().configured() || !text_manager_) return std::nullopt;
@@ -2977,6 +3169,11 @@ json ChatService::invite_to_group(int64_t character_id, const std::string& chat_
     db << "INSERT OR REPLACE INTO chat_invites (chat_id, invited_character_id, "
           "invited_by_character_id, created_at, expires_at, change_id) VALUES (?, ?, ?, ?, ?, ?);"
        << chat_id << target_character_id << character_id << now_seconds() << expires << change_id;
+    staff::notify_character(
+        target_character_id, "group_invite", "ui_notification_group_invite",
+        {{"character_name", character_safe_name(character_id)},
+         {"chat_name", chat_label(chat_id)}},
+        "#/activity/chat");
     json result;
     result["chat_id"] = chat_id;
     result["invited_character_id"] = target_character_id;

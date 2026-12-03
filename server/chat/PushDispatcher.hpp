@@ -63,6 +63,7 @@ public:
 
     bool enqueue_chat_event(chat_push_event event);
     bool enqueue_test_event(test_push_event event);
+    bool enqueue_account_event(account_push_event event);
 
     std::optional<push_endpoint_info> validate_endpoint(
         const std::string& endpoint, push_endpoint_error& error) const;
@@ -102,6 +103,8 @@ private:
         std::atomic<uint64_t> recipients_collapsed{0};
         std::atomic<uint64_t> test_pings_enqueued{0};
         std::atomic<uint64_t> test_pings_delivered{0};
+        std::atomic<uint64_t> account_notifications_enqueued{0};
+        std::atomic<uint64_t> account_notifications_delivered{0};
         std::atomic<uint64_t> worker_errors{0};
     };
 

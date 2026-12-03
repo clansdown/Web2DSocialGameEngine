@@ -192,6 +192,9 @@ int main() {
     message.badge = "/images/ui/push/badge.png";
     message.preview_enabled = false;
     message.url = "/#/activity/chat/c_test/message/m_test?seq=7";
+    message.notification_id = "ntf_test";
+    message.notification_kind = "support_reply";
+    message.tag = "ntf_test";
     message.character_id = "42";
 
     const std::string payload = chat::make_push_payload_json(message);
@@ -208,6 +211,9 @@ int main() {
         parsed.value("badge", "") != "/images/ui/push/badge.png" ||
         parsed.value("preview_enabled", true) != false ||
         parsed.value("url", "") != "/#/activity/chat/c_test/message/m_test?seq=7" ||
+        parsed.value("notification_id", "") != "ntf_test" ||
+        parsed.value("notification_kind", "") != "support_reply" ||
+        parsed.value("tag", "") != "ntf_test" ||
         parsed.contains("character_id")) {
         std::cerr << "push_sender_test: payload envelope mismatch: " << payload
                   << std::endl;

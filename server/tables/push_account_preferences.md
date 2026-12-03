@@ -19,7 +19,8 @@ CREATE TABLE push_account_preferences (
 - The setting applies to every character on the account. Per-character
   `push_preferences` still control eligibility.
 - When false, the server sends the localized `push_body_hidden` body and skips
-  push translation lookup/enqueue.
+  push translation lookup/enqueue. It does not affect account notifications.
+- Account-notification type toggles live in `push_notification_preferences`.
 - `updated_at` is informational; a missing row is the default.
 - Updated by `setPushPreferences`; returned by `getPushPreferences` as
   `include_body`.

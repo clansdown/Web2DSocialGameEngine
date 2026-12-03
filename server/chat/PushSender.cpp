@@ -265,6 +265,13 @@ std::string make_push_payload_json(const push_message& message) {
     if (message.timestamp_ms > 0) payload["timestamp"] = message.timestamp_ms;
     payload["preview_enabled"] = message.preview_enabled;
     payload["url"] = message.url;
+    if (!message.notification_id.empty()) {
+        payload["notification_id"] = message.notification_id;
+    }
+    if (!message.notification_kind.empty()) {
+        payload["notification_kind"] = message.notification_kind;
+    }
+    if (!message.tag.empty()) payload["tag"] = message.tag;
     // Replace invalid UTF-8 instead of throwing. The service worker expects a
     // JSON object; a thrown dump() would silently lose the notification.
     return payload.dump(-1, ' ', false,

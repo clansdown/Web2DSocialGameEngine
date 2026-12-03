@@ -175,12 +175,28 @@ export interface push_config {
   key_id: string;
 }
 
+export interface notification_preference {
+  kind: string;
+  enabled: boolean;
+  label_text_id: string;
+}
+
 export interface push_preferences {
   push_enabled: boolean;
   dm_from_friends: boolean;
   group_mentions: boolean;
   /** Account-wide preview policy; true includes the latest message text. */
   include_body: boolean;
+  /** Account-wide per-notification-kind push controls. */
+  notification_types: notification_preference[];
+}
+
+export interface push_preferences_patch {
+  push_enabled?: boolean;
+  dm_from_friends?: boolean;
+  group_mentions?: boolean;
+  include_body?: boolean;
+  notification_types?: Record<string, boolean>;
 }
 
 export interface push_subscription_result {

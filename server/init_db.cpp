@@ -28,6 +28,10 @@ void apply_chat_migrations(sqlite::database& db) {
                              db::k_chat_migration_2, error)) {
         throw std::runtime_error("schema migration failed for chat: " + error);
     }
+    if (!db::apply_migration(db.conninfo(), 3, "chat-notification-push-preferences",
+                             db::k_chat_migration_3, error)) {
+        throw std::runtime_error("schema migration failed for chat: " + error);
+    }
 }
 
 void ensure_indexes(sqlite::database& db, const char* schema, const char* label) {

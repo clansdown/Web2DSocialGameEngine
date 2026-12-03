@@ -467,11 +467,14 @@ Push, and admin identity locks. Full reference: `server/docs/chat.md`.
   is emitted per account/chat/message and fanned out to every account endpoint;
   the payload is a JSON envelope (`title`, `body`, `summary`, `more_suffix`,
   `icon`, `badge`, `chat_id`, `message_id`, `message_seq`, `timestamp`,
-  `preview_enabled`, `url`). Device opt-in markers live in IndexedDB; app load silently
+  `preview_enabled`, `url`). Account notifications add `notification_id`,
+  `notification_kind`, and `tag` and use the same account endpoints. Device opt-in markers live in IndexedDB; app load silently
   re-registers an existing subscription, and the SW captures
   `pushsubscriptionchange`. Logout does not change push state. VAPID and delivery
-  config are in `game/config/push.json`; server deploys require a usable
-  selected key (`tools/check_push_config.py`). Setup and multi-server rules:
+  config are in `game/config/push.json`; server deploys deep-verify every active
+  key and require an exact public/private match (`tools/check_push_config.py`).
+  Invalid entries are archived with `tools/generate_vapid_keys.py --repair`.
+  Setup and multi-server rules:
   `server/docs/web_push.md`.
 - **Config**: `game/config/chat.json`, `chat_admins.json`, `translation.json`,
   `push.json`, `safe_messages.json`, `safe_reactions.json`, `safe_gifs.json`.

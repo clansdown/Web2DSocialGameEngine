@@ -16,16 +16,17 @@ and prune them once the completion is recorded in the relevant docs or commit.
 
 ## Chat Web Push
 
-F1–F12, F14, F16, F16b, F18, F19, and F20 are implemented: VAPID
+F1–F12, F14, F16, F16b, F17, F18, F19, F20, and F22 are implemented: VAPID
 generation/validation, the server-deploy gate, runtime disabled-state logging,
 the chat-mute push filter, the account settings panel, the partial preference
 API, permission-first enable, subscription lifecycle/re-registration,
 account-scoped device disable, SSRF-safe endpoint admission, per-backend domain
 rate limits, the asynchronous delivery pipeline, test notification,
 retry/backoff, delivery observability, account-level dedupe, the JSON push
-envelope, preview/aggregation/anchor UX, tombstone/stats pruning, rotation, and
-always-revalidate Pages headers. F15b and F21 are intentionally deferred; F13
-and F17 remain open.
+envelope, preview/aggregation/anchor UX, account-notification push, tombstone/
+stats pruning, rotation, deep keypair verification with invalid-key archiving,
+and always-revalidate Pages headers. F15b and F21 are intentionally deferred;
+F13 remains open.
 
 - [x] **F5 — Notification settings UI.** Account settings panel with device
   status, enable/disable/unsubscribe, DM/group preferences, the chat link, and
@@ -68,9 +69,10 @@ and F17 remain open.
 - [x] **F16b — Retryable-failure pruning.** 60-second then hourly retries, a
   24-hour per-message cap, 7-day/domain-aware sustained-failure tombstones,
   fast re-registration, and persistent daily delivery statistics.
-- [ ] **F17 — Account-notification push.** Decide whether support replies,
-  group invites, friend requests, and the notification inbox should also use
-  Web Push.
+- [x] **F17 — Account-notification push.** Inbox notifications push per type
+  with account-level controls; support replies/tickets use generic copy,
+  player-to-staff messages never push, and group/friend invites are inbox kinds.
+  Exact routes, localization, and tests are documented in `server/docs/web_push.md`.
 - [x] **F18 — Service-worker cache headers.** `client/public/_headers` ships
   `Cache-Control: no-cache` for `/sw.js` and HTML; the Pages preflight validates
   it. `SITE_OVERLAY` remains optional for deployment-specific files.
@@ -85,7 +87,9 @@ and F17 remain open.
 - [ ] **F21 — Multi-instance key verification.** Deferred. `.deploy` and the
   deploy script are authoritative for the current single-backend deployment;
   revisit if a real multi-instance fleet is added.
-- [ ] **F22 — Cryptographic keypair verification.** The checker validates
-  structure and lengths, not that the public key matches the private scalar.
-  Add a deep verification using OpenSSL/cryptography or make the generator the
-  only supported writer with a verification manifest.
+- [x] **F22 — Cryptographic keypair verification.** The deploy gate deep-verifies
+  every active P-256 keypair with OpenSSL, archives invalid entries under
+  `vapid.archived`, and generates a fresh current key under a new id via
+  `generate_vapid_keys.py --repair`. Secret-safe dry runs, rotation guards, and
+  malformed-archive handling are covered by `tools/push_config_smoke.sh` and
+  documented in `server/docs/web_push.md`.
