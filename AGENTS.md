@@ -863,6 +863,23 @@ The client is a Vite + Svelte 5 + TypeScript application that provides the game 
 - Bootstrap 5.3.8 integration with dark mode
 - Available storage functions and config storage API
 
+### PWA installation
+
+The Pages shell is installable as a PWA. `client/public/manifest.webmanifest` is
+committed; `client/public/icons/` is generated from
+`game/images/ui/pwa_icon_1600x1600.webp` by
+`tools/generate_pwa_icons.py` and is gitignored. Pages-enabled installs generate
+the icons before the client build and into `client/dist/icons`, then run
+`tools/check_pwa.py`; the manifest is always revalidated by `_headers`.
+
+Install guidance lives in `InstallAppCard.svelte` and
+`client/src/lib/pwa.ts`. The Hub card is dismissable permanently per browser
+via `localStorage` and never hides the Settings card; installation is
+device-local and never stored in the database. The existing push worker is
+registered at startup and keeps its navigation-only passthrough fetch handler:
+no offline shell, no asset/API caching, and no notification permission is
+requested at startup. Full behavior and iOS manual checks: `docs/pwa.md`.
+
 ### Coding Standards
 
 **Complete, Functional Code:**
@@ -1185,6 +1202,7 @@ Build the full game progression and content system with a working tower defense 
 ### Progress
 
 #### Done
+- **PWA installation + install guidance (F13)**: the Pages shell now has a committed manifest, generated 192/512/maskable PWA icons, Apple touch/favicon outputs, iOS standalone metadata, and always-revalidate manifest headers. `tools/generate_pwa_icons.py` derives every size from `game/images/ui/pwa_icon_1600x1600.webp`; `client/public/icons/` is gitignored, and Pages-enabled installs regenerate icons into `client/dist` and run `tools/check_pwa.py`. `InstallAppCard.svelte` shows a permanent Settings card and a Hub card that is permanently dismissable per browser via `localStorage` (never account/DB state). The existing push worker registers at startup and keeps a navigation-only network passthrough fetch handler; it has no offline shell or asset/API caching. Docs: `docs/pwa.md`; iOS installed-app Web Push remains a documented manual release check because no iOS device is available here.
 - **Standalone textured text overlays**: `StoryText`/`GameText` gained `overlay` mode (`on_dismiss`, `continue_label`, `button`) and now render inside `TextOverlayFrame` instead of `DialogOverlay`. The Continue button lives inside the silk/vellum texture and can use an optional image plaque (`ui_textures.json` `button`, with `image_slice_px` for a CSS `border-image` 9-slice) or the `button` prop. The backdrop scrolls the whole textured panel so background, text, and button stay in sync. `DialogOverlay` remains for form dialogs; unused `ParchmentOverlay` removed.
 - **Text texture 9-slice + content-driven selection**: `StoryText`/`GameText` choose the texture whose native aspect best matches the panel, but selection is driven by the **content size**, not the currently applied frame: each candidate's final panel height is derived from content height + safe padding, then scored (mild height tiebreak + current-texture hysteresis). This makes selection deterministic and prevents the texture/height feedback loop that could alternate between short and tall silk textures. The panel is rendered with CSS `border-image` rather than stretching the whole image. Per-file `texture_slice_px` in `ui_textures.json` supplies the source-pixel insets; `/api/getUITextures` returns `slice_vertical_px`/`slice_horizontal_px` per texture. Component padding remains the text safe area, and the client uses `max(padding, slice)` as the total inset, so thick frames never overlap text. Shared math lives in `client/src/lib/text_texture.ts`; measurement writes are idempotent (plain last-texture/last-layout caches + field-by-field layout comparison). `check_configs.py` validates the new config field; `story_text` now declares `texture_prefix` so `check_art.py` checks the silk pool. This also fixes the mobile border squashing caused by the old height-only selection + `background-size: 100% 100%` path.
 - **Non-adult account creation + Profile identity editors**: `/api/createAccount` no longer accepts `adult`, `displayName`, or `digitalCredential`; new accounts always start non-adult with their safe name. The removed creation-time Digital Credentials design (including the Brave `brave://flags/#web-digital-credentials` caveat, protocol list, request/verifier shapes, error codes, and UI copy) is preserved in `docs/adult_verification.md`. Profile now hosts adult custom-name and safe-name editors alongside custom/safe portraits; custom sections appear first for adults and are hidden for minors. `updateCharacterProfile` supports `clear_display_name`, unique safe-name regeneration without self-renaming, `name_locked`, and keeps the visible name following the safe name when no custom name is set. New `tools/profile_smoke.sh`/`.mjs`.

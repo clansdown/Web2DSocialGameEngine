@@ -742,6 +742,25 @@ preflight() {
     preflight_git
     preflight_public_origins
     preflight_push_config
+    preflight_pwa_assets
+}
+
+preflight_pwa_assets() {
+    [ "$RUN_PAGES" = "1" ] || return 0
+    local source="$ENGINE_ROOT/game/images/ui/pwa_icon_1600x1600.webp"
+    [ -f "$source" ] || die "PWA icon source is missing: $source"
+    command -v python3 >/dev/null 2>&1 ||
+        die "python3 is required to generate PWA icons"
+    python3 -c 'import PIL' >/dev/null 2>&1 ||
+        die "Pillow is required to generate PWA icons (pip install Pillow)"
+}
+
+generate_pwa_icons_to() {
+    local output_dir="$1"
+    local source="$ENGINE_ROOT/game/images/ui/pwa_icon_1600x1600.webp"
+    [ -f "$source" ] || die "PWA icon source is missing: $source"
+    python3 "$ENGINE_ROOT/tools/generate_pwa_icons.py" \
+        --source "$source" --output "$output_dir"
 }
 
 preflight_git() {
@@ -801,6 +820,11 @@ stage_build() {
     log "build: api=${PUBLIC_API_ORIGIN:-same-origin} assets=${PUBLIC_ASSETS_ORIGIN:-same-origin} ws=${PUBLIC_WS_ORIGIN:-derived}"
 
     rm -f "$BUILD_STAMP"
+
+    if [ "$RUN_PAGES" = "1" ]; then
+        log "build: PWA icons"
+        generate_pwa_icons_to "$ENGINE_ROOT/client/public/icons"
+    fi
 
     log "build: npm ci"
     npm --prefix client ci --no-audit --no-fund
@@ -925,6 +949,10 @@ stage_pages() {
     [ -f client/dist/index.html ] || die "client/dist/index.html is missing; run without --skip-build first"
     [ -f client/dist/_headers ] || die "client/dist/_headers is missing; the service worker cache contract must ship"
     bash "$ENGINE_ROOT/tools/check_pages_headers.sh" client/dist/_headers
+
+    log "pages: PWA icons"
+    generate_pwa_icons_to "$ENGINE_ROOT/client/dist/icons"
+    python3 "$ENGINE_ROOT/tools/check_pwa.py" --root "$ENGINE_ROOT/client/dist"
 
     local overlay_dir=""
     if [ -z "$SITE_OVERLAY" ]; then

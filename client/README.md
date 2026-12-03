@@ -307,6 +307,23 @@ and publishes only the Pages shell. Never commit real deployment values.
 npm run check   # Run svelte-check and TypeScript compiler
 ```
 
+## PWA installation
+
+The client ships a web app manifest, generated PWA icons, and device-local
+install guidance. Installation is optional and per browser/device; it does not
+change account or character data.
+
+- `public/manifest.webmanifest` is the committed manifest.
+- `public/icons/` is generated from
+  `game/images/ui/pwa_icon_1600x1600.webp` and is gitignored.
+- Generate icons with `python3 tools/generate_pwa_icons.py`.
+- The Hub card is dismissable and stored in `localStorage`; the Settings card is
+  permanent.
+- The service worker remains push-only with a navigation-only passthrough fetch
+  handler. It does not cache or provide offline play.
+
+See `docs/pwa.md` for generation, deploy, and verification details.
+
 ## Storage (OPFS)
 
 The client uses the Origin Private File System for persistent local storage. All storage functions are in `src/lib/storage.ts`.

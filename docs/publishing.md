@@ -173,7 +173,7 @@ Cloudflare:
 | Role | Visibility | Contents |
 |---|---|---|
 | Engine repo (this repository) | public | source, configs, `tools/install.sh`, `publish_engine_server_image.sh`, `docs/publishing.md`, `.deploy.example`, `.publish_engine.example` |
-| Site repo | **private** | generated Pages site only: `index.html`, `assets/`, `_headers`, `robots.txt`, favicon |
+| Site repo | **private** | generated Pages site only: `index.html`, `assets/`, `manifest.webmanifest`, `icons/`, `_headers`, `robots.txt`, favicon |
 | Ops overlay | **private** | files copied into the site repo after the build sync (`_headers`, `robots.txt`, favicon, optional `_redirects`) |
 | `.deploy` | **private** | deployment image/tag, site repo path, R2 credentials, public origins, API server host/path/CORS/restart command |
 | `.publish_engine` | **private** | developer-only image repository, registry credentials, and platform |
@@ -304,7 +304,7 @@ Security notes:
 
 Checklist:
 
-- [ ] private site repo + private overlay (`_headers`, `robots.txt`, favicon);
+- [ ] private site repo + private overlay (`_headers`, `robots.txt`, optional favicon);
 - [ ] Pages project connected to the site repo + `app.example.com`;
 - [ ] R2 bucket + `assets.example.com` custom domain + API token;
 - [ ] R2 CORS policy for the Pages origin;
@@ -358,14 +358,21 @@ The overlay must contain `_headers` with at least:
 /sw.js
   Cache-Control: no-cache
 
+/manifest.webmanifest
+  Cache-Control: no-cache
+
+/icons/*
+  Cache-Control: public, max-age=86400
+
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 ```
 
 Vite hashes files under `assets/`, so the immutable rule is safe. `index.html`
 must not be cached, otherwise a deploy can leave clients on an old shell that
-references removed bundles. `sw.js` must also be revalidated so the service
-worker can update.
+references removed bundles. `sw.js` and the PWA manifest must also be
+revalidated so installed apps can update. PWA icons are generated during the
+Pages stage and are cached for one day.
 
 Optional overlay files:
 
@@ -536,7 +543,8 @@ Start at one hour. Once the art is stable, raise both values in the dashboard;
 no re-upload is needed because the TTL is not stored on the R2 objects.
 
 Pages caching is controlled by the site's `_headers`, not by these rules:
-`index.html` is `no-cache`, `assets/*` is immutable.
+`index.html` and `manifest.webmanifest` are `no-cache`, `assets/*` is immutable,
+and generated PWA icons are cached for one day.
 
 ### 5.6 Staging
 
@@ -668,7 +676,16 @@ releases otherwise add checksums that R2 does not accept.
 
 ### Pages stage
 
+Before syncing, the stage generates `client/dist/icons/` from
+`game/images/ui/pwa_icon_1600x1600.webp`, runs `tools/check_pwa.py`, and
+revalidates the `_headers` contract. A missing icon source, missing Pillow, or
+malformed manifest fails the deploy before any Pages write.
+
 ```bash
+python3 tools/generate_pwa_icons.py \
+    --source game/images/ui/pwa_icon_1600x1600.webp \
+    --output client/dist/icons
+python3 tools/check_pwa.py --root client/dist
 rsync -a --delete --exclude=.git client/dist/ "$SITE_REPO/"
 [ -n "$SITE_OVERLAY" ] && rsync -a --exclude=.git "$SITE_OVERLAY/" "$SITE_REPO/"
 git -C "$SITE_REPO" add -A
@@ -1208,6 +1225,8 @@ These guard the repository, the build, and the publish destinations.
 |---|---|
 | Pages `/` and `/index.html` | `no-cache` via `_headers` |
 | Pages `/sw.js` | `no-cache` via `_headers` (service worker updates) |
+| Pages `/manifest.webmanifest` | `no-cache` via `_headers` (installed-app metadata updates) |
+| Pages `/icons/*` | `public, max-age=86400` via `_headers` (generated PWA icons) |
 | Pages `/assets/*` | `public, max-age=31536000, immutable` via `_headers` (hashed by Vite) |
 | `assets.example.com/*` | Cloudflare Cache Rule: Edge 1h, Browser 1h |
 | `assets.example.com/avatars/*` | object `Cache-Control: public, max-age=31536000, immutable`; purge exact URL on removal |

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Verify the Pages build always ships an always-revalidate service worker and
-# HTML. Exits non-zero when the _headers contract is missing or malformed.
+# Verify the Pages build always ships an always-revalidate service worker,
+# manifest, and HTML. Exits non-zero when the _headers contract is missing or
+# malformed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,6 +30,7 @@ require_no_cache() {
 }
 
 require_no_cache "/sw.js"
+require_no_cache "/manifest.webmanifest"
 require_no_cache "/index.html"
 require_no_cache "/"
 

@@ -31,6 +31,7 @@
     push_preferences_patch
   } from '../chat/chat_protocol';
   import { clear_hub_attention } from '../lib/hub_attention';
+  import InstallAppCard from './InstallAppCard.svelte';
 
   interface Props {
     onBack: () => void;
@@ -391,6 +392,8 @@
         <div class="small mt-1"><code>{action_error}</code></div>
       </div>
     {/if}
+
+    <InstallAppCard variant="settings" />
 
     <div class="row g-3">
       <div class="col-lg-6">

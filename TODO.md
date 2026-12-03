@@ -16,7 +16,7 @@ and prune them once the completion is recorded in the relevant docs or commit.
 
 ## Chat Web Push
 
-F1–F12, F14, F16, F16b, F17, F18, F19, F20, and F22 are implemented: VAPID
+F1–F14, F16, F16b, F17, F18, F19, F20, and F22 are implemented: VAPID
 generation/validation, the server-deploy gate, runtime disabled-state logging,
 the chat-mute push filter, the account settings panel, the partial preference
 API, permission-first enable, subscription lifecycle/re-registration,
@@ -25,8 +25,10 @@ rate limits, the asynchronous delivery pipeline, test notification,
 retry/backoff, delivery observability, account-level dedupe, the JSON push
 envelope, preview/aggregation/anchor UX, account-notification push, tombstone/
 stats pruning, rotation, deep keypair verification with invalid-key archiving,
-and always-revalidate Pages headers. F15b and F21 are intentionally deferred;
-F13 remains open.
+PWA installation and install guidance, and always-revalidate Pages headers.
+Installed iOS Home Screen Web Push remains a documented manual release check
+because no iOS device is available here. F15b and F21 are intentionally
+deferred.
 
 - [x] **F5 — Notification settings UI.** Account settings panel with device
   status, enable/disable/unsubscribe, DM/group preferences, the chat link, and
@@ -52,8 +54,11 @@ F13 remains open.
   and cancels the browser subscription only when no account marker remains.
   Cross-account removal on a shared device is intentionally not supported;
   removing another account requires logging in as that account.
-- [ ] **F13 — iOS/PWA support.** Deferred. Add a web app manifest, icons, and
-  display metadata; verify Web Push in an installed iOS Home Screen app.
+- [x] **F13 — iOS/PWA support.** Web app manifest, generated icons, Pages
+  headers/checks, Hub/Settings install guidance, and startup push-worker
+  registration are implemented. The installed iOS Home Screen install/Web Push
+  procedure is documented in `docs/pwa.md` as a manual release check; no iOS
+  device is available here.
 - [x] **F14 — Notification payload UX.** Account-wide preview toggle (default
   on), configurable icon/badge, localized per-chat aggregation, exact message
   anchors, and SW/server tests.

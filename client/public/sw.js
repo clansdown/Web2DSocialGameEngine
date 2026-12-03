@@ -1,5 +1,5 @@
-/* Ravenest chat service worker — Web Push display, click routing, and
- * subscription rotation capture.
+/* Ravenest app service worker — Web Push display, click routing, subscription
+ * rotation capture, and a navigation-only network passthrough.
  *
  * Dedupe is per device: if any client window is focused, the OS notification is
  * suppressed (the open tab will poll the message itself). No server-side
@@ -115,6 +115,15 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
+});
+
+// Navigation-only passthrough. This worker intentionally has no offline or
+// asset cache: the handler exists for legacy Chromium install-prompt
+// eligibility and never intercepts API, image, or WebSocket traffic.
+self.addEventListener('fetch', (event) => {
+  if (event.request.mode === 'navigate') {
+    event.respondWith(fetch(event.request));
+  }
 });
 
 self.addEventListener('push', (event) => {

@@ -20,6 +20,7 @@
   import StaffScreen from '../staff/StaffScreen.svelte';
   import InvitationPanel from '../invitations/InvitationPanel.svelte';
   import HubAttention from './HubAttention.svelte';
+  import InstallAppCard from './InstallAppCard.svelte';
 
   interface Props {
     activities?: string[];
@@ -161,6 +162,8 @@
         </p>
       {/if}
     </div>
+
+    <InstallAppCard variant="hub" />
 
     <div class="d-flex justify-content-end align-items-center gap-3 mb-3 small hub-utilities">
       {#if $playerGameState?.invitations?.can_generate}

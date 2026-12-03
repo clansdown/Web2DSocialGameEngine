@@ -25,6 +25,8 @@
   import { handleError } from './lib/errors';
   import { request_push_sync, handle_push_subscription_changed } from './chat/push_lifecycle';
   import { clear_all_hub_attention, clear_hub_attention } from './lib/hub_attention';
+  import { initialize_pwa } from './lib/pwa';
+  import { register_app_service_worker } from './lib/service_worker';
 
   let needsAuth = $state(false);
   let initialized = $state(false);
@@ -481,6 +483,12 @@
       await attemptAutoLogin();
     }
     initialized = true;
+  });
+
+  onMount(() => {
+    const dispose_pwa = initialize_pwa();
+    void register_app_service_worker().catch(() => {});
+    return dispose_pwa;
   });
 
   onMount(() => {

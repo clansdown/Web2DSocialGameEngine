@@ -7,6 +7,12 @@ worker at `client/public/sw.js`. The server transport lives in
 VAPID keys are deployment **secrets**. They live in the gitignored
 `game/config/push.json` and must be identical on every backend instance.
 
+On iOS/iPadOS 16.4+, Web Push works only in a Home Screen web app. Players must
+install Ravenest from Safari's Share → Add to Home Screen first. The install
+manifest, guidance, and manual installed-app test procedure are documented in
+`docs/pwa.md`. That iOS check remains a manual, unverified release step in this
+environment.
+
 ## Config shape
 
 ```json

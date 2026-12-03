@@ -13,6 +13,10 @@ import { getPushConfigRequest, subscribePushRequest, unsubscribePushRequest } fr
 import type { push_config } from './chat_protocol';
 import { clear_hub_attention } from '../lib/hub_attention';
 import {
+  get_app_service_worker_registration,
+  register_app_service_worker
+} from '../lib/service_worker';
+import {
   delete_pending_push_subscription,
   delete_pending_push_subscription_if_endpoint,
   delete_push_account_marker,
@@ -119,28 +123,12 @@ function make_status(
 }
 
 /**
- * Returns the existing service-worker registration, optionally creating it.
- *
- * @param create When true, registers `/sw.js` if no registration exists.
- * @returns The registration, or null when absent and create is false.
- */
-async function get_service_worker_registration(
-  create: boolean
-): Promise<ServiceWorkerRegistration | null> {
-  if (!('serviceWorker' in navigator)) return null;
-  const existing = await navigator.serviceWorker.getRegistration('/');
-  if (existing) return existing;
-  if (!create) return null;
-  return navigator.serviceWorker.register('/sw.js', { scope: '/' });
-}
-
-/**
  * Registers the push service worker if needed.
  *
  * @returns The registration, or null when service workers are unavailable.
  */
 export async function register_push_service_worker(): Promise<ServiceWorkerRegistration | null> {
-  return get_service_worker_registration(true);
+  return register_app_service_worker();
 }
 
 /**
@@ -150,7 +138,7 @@ export async function register_push_service_worker(): Promise<ServiceWorkerRegis
  * @returns The existing subscription, or null.
  */
 export async function get_existing_push_subscription(): Promise<PushSubscription | null> {
-  const registration = await get_service_worker_registration(false);
+  const registration = await get_app_service_worker_registration();
   if (!registration) return null;
   return registration.pushManager.getSubscription();
 }
@@ -420,7 +408,7 @@ export async function disable_push(
   character_id: number,
   config?: push_config
 ): Promise<push_device_status> {
-  const registration = await get_service_worker_registration(false);
+  const registration = await get_app_service_worker_registration();
   const subscription = registration
     ? await registration.pushManager.getSubscription()
     : null;
