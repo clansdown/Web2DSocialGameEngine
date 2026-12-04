@@ -32,8 +32,7 @@ returns `adult_status_managed`.
   "data": {
     "adult": false,
     "adult_status_managed": true,
-    "language": "en",
-    "token": "hex_token_string"
+    "language": "en"
   }
 }
 ```

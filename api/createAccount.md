@@ -1,11 +1,12 @@
 # POST /api/createAccount
 
-Create a new user account and automatically log in.
+Create a new user account and automatically log in. This endpoint does **not**
+create a character; the authenticated client calls `/api/createCharacter` next.
 
-> Account creation always starts **non-adult**. New characters use their safe
-> display name. Custom names and 18+ status are post-creation Profile actions.
-> See `docs/adult_verification.md` for the deferred self-service verification
-> design.
+> Account creation always starts **non-adult**. The character name, sex, and
+> portrait are chosen on the following character-creation screen. Custom names,
+> custom portraits, and 18+ status are post-creation Profile/character actions.
+> See `docs/adult_verification.md` for verification details.
 
 ## Request
 
@@ -13,9 +14,6 @@ Create a new user account and automatically log in.
 {
   "username": "new_player",
   "password": "password_value",
-  "word1": "Cloud",
-  "word2": "Dragon",
-  "sex": "female",
   "language": "en",
   "invitation_code": "ABCD-EFGH-JKLM"
 }
@@ -25,14 +23,8 @@ Create a new user account and automatically log in.
 |---|---|---|---|
 | username | string | Yes | Login username (case-insensitively unique) |
 | password | string | Yes | Account password (minimum 8 characters, client-enforced) |
-| word1 | string | Yes | First word from `safe_words_1.txt` |
-| word2 | string | Yes | Second word from `safe_words_2.txt` |
-| sex | string | No | Character sex: `"male"` or `"female"` for gender-substituted text |
 | language | string | No | Chosen interface / display language (default `"en"`); also the default chat translation target |
 | invitation_code | string | Conditional | Required when the server is in `global_code` or `invite_only` registration mode. Ignored in `off` mode. Dashes/spaces are optional. |
-
-`word1` must exist in the configured `safe_words_1.txt` and `word2` must exist
-in `safe_words_2.txt`.
 
 No authentication is required.
 
@@ -48,15 +40,10 @@ No authentication is required.
     "username": "new_player",
     "adult": false,
     "language": "en",
-    "characters": [
-      {
-        "id": 1,
-        "display_name": "CloudDragon",
-        "safe_display_name": "CloudDragon",
-        "level": 1
-      }
-    ],
-    "token": "hex_token_string"
+    "characters": []
+  },
+  "session": {
+    "access_token": "rvs_at_..."
   }
 }
 ```
@@ -67,8 +54,8 @@ No authentication is required.
 | username | string | Created username |
 | adult | boolean | Always `false` at creation |
 | language | string | Persisted interface / display language |
-| characters | array | New character list (one character) |
-| token | string | Access token for immediate authenticated requests |
+| characters | array | Always empty; call `/api/createCharacter` next |
+| session.access_token | string | Access token for immediate authenticated requests |
 
 ### Errors
 
@@ -77,22 +64,6 @@ No authentication is required.
   "status": "ok",
   "data": {},
   "error": "username and password required"
-}
-```
-
-```json
-{
-  "status": "ok",
-  "data": {},
-  "error": "word1 and word2 required for safe display name"
-}
-```
-
-```json
-{
-  "status": "ok",
-  "data": {},
-  "error": "Invalid word1 or word2 - words must exist in safe word lists"
 }
 ```
 
@@ -124,13 +95,12 @@ No authentication is required.
 
 - Passwords are hashed with Argon2id.
 - The account is created non-adult; `adult` in the response is always `false`.
-- The character's `safe_display_name` is built from `word1 + word2`. If the
-  combination is taken, a unique suffix is appended (for example
-  `CloudDragon-2`).
-- The visible `display_name` starts equal to `safe_display_name`.
+- No character is created. Call `/api/createCharacter` with the new session token
+  to choose the safe name and sex. The safe name is allocated there, with a
+  unique suffix when the combination is taken (for example `CloudDragon-2`).
 - A custom display name is set later via `/api/updateCharacterProfile`
-  (`display_name` / `clear_display_name`), and 18+ status is requested from the
-  Profile activity.
+  (`display_name` / `clear_display_name`), and 18+ status can be requested from
+  the character-creation page or Profile activity.
 - The response token is generated immediately and can be used for authenticated
   requests.
 - The account-creation rate limiter is config-driven and in-memory. It applies

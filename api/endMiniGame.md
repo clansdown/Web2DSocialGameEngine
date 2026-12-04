@@ -34,8 +34,7 @@ Ends an active mini-game session, records the outcome, and processes rewards.
     "game_phase": "initial_mission",
     "next_level_id": 4,
     "rewards": { "gold": 15, "grain": 8 }
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 
@@ -55,8 +54,7 @@ Ends an active mini-game session, records the outcome, and processes rewards.
     "next_level_id": null,
     "rewards": { "gold": 40, "grain": 20 },
     "completion_bonus": { "gold": 100, "wood": 50, "grain": 50 }
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 
@@ -75,8 +73,7 @@ Ends an active mini-game session, records the outcome, and processes rewards.
     "game_phase": "initial_mission",
     "next_level_id": 3,
     "rewards": {}
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 

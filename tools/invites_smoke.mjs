@@ -15,6 +15,7 @@ import {
   writeFileSync
 } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 function arg(name, fallback) {
@@ -99,13 +100,20 @@ async function attempt_create(prefix, invitation_code) {
 async function create(prefix, suffix, invitation_code) {
   const username = `${prefix}_${suffix}_${create_counter++}`;
   const created = await post('createAccount', account_body(username, invitation_code));
-  if (created.error || !created.data?.token) {
+  if (created.error || !created.session?.access_token) {
     fail(`createAccount ${prefix}: ${JSON.stringify(created)}`);
   }
+  const character = await create_character_for_account({
+    base,
+    token: created.session.access_token,
+    word1: words1[0],
+    word2: words2[0],
+    sex: 'male'
+  });
   return {
     username,
     password: 'invite_smoke_pass_123',
-    character_id: created.data.characters?.[0]?.id,
+    character_id: character.id,
     created
   };
 }
@@ -114,7 +122,7 @@ async function login(account) {
   const result = await post('login', {
     auth: { username: account.username, password: account.password }
   });
-  const token = result.data?.token;
+  const token = result.session?.access_token;
   const character_id = result.data?.characters?.[0]?.id;
   if (!token || !character_id) {
     fail(`login ${account.username}: ${JSON.stringify(result)}`);
@@ -134,7 +142,7 @@ async function scenario_off() {
   expect(config.invite_required === false, 'off must not require a code');
 
   const created = await create('staff', Date.now().toString(36));
-  expect(created.created.data?.token, 'off account creation failed');
+  expect(created.created.session?.access_token, 'off account creation failed');
   // `off` must ignore any submitted code rather than consuming/validating it.
   const player = await create('player', Date.now().toString(36), 'BOGUS-CODE-XYZ');
 
@@ -213,7 +221,7 @@ async function scenario_invite_only() {
   expect(staff_code.code, `staff code generation failed: ${JSON.stringify(staff_code)}`);
 
   const invited = await create('invited', state.suffix, staff_code.code);
-  expect(invited.created.data?.token, 'staff-generated code did not create an account');
+  expect(invited.created.session?.access_token, 'staff-generated code did not create an account');
 
   const reuse = await attempt_create('reuse', staff_code.code);
   expect(
@@ -238,7 +246,7 @@ async function scenario_invite_only() {
   );
 
   const player_invited = await create('playercode', state.suffix, p1.code);
-  expect(player_invited.created.data?.token, 'player-generated code did not work');
+  expect(player_invited.created.session?.access_token, 'player-generated code did not work');
 
   const player_state = data(await post('getPlayerState', {
     auth: player.auth,
@@ -351,7 +359,7 @@ async function scenario_global() {
   );
 
   const via_global = await create('viaglobal', state.suffix, global_code);
-  expect(via_global.created.data?.token, 'global code did not create an account');
+  expect(via_global.created.session?.access_token, 'global code did not create an account');
 
   const via_individual = await create(
     'viaindividual',
@@ -359,7 +367,7 @@ async function scenario_global() {
     state.global_individual_code
   );
   expect(
-    via_individual.created.data?.token,
+    via_individual.created.session?.access_token,
     'global_code mode rejected a still-valid individual code'
   );
 

@@ -116,8 +116,7 @@ Retrieve all game configuration data including buildings, combatants, heroes, of
       "combatants": {...},
       "heroes": {...},
       "portraits": {...}
-    },
-    "token": "hex_token_value"
+    }
   }
 }
 ```

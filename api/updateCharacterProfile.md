@@ -51,8 +51,7 @@ supplied together.
     "safe_display_name": "FireKnight",
     "level": 1,
     "is_adult": true,
-    "name_locked": false,
-    "token": "hex_token_string"
+    "name_locked": false
   }
 }
 ```

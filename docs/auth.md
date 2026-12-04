@@ -46,8 +46,9 @@ Set-Cookie: ravenest_refresh=<token>;
 
 ```text
 POST /api/login                 body: {auth:{username,password}}
-POST /api/createAccount         public; sets refresh cookie
-POST /api/auth/refresh          cookie only; returns user/characters + access token
+POST /api/createAccount         public; creates account only; sets refresh cookie
+POST /api/createCharacter       Bearer; creates the first/all character(s)
+POST /api/auth/refresh          cookie only; returns user/characters + session.access_token
 POST /api/auth/logout           cookie only; revokes the refresh session
 POST /api/auth/logoutAll        Bearer; revokes every session
 POST /api/auth/changePassword   Bearer; revokes all other sessions
@@ -59,6 +60,19 @@ The server normalizes the documented `/api/auth/<action>` paths to the internal
 `auth<Action>` endpoint names before routing. Keep the slash paths in clients:
 the refresh cookie is scoped to `Path=/api/auth` (and is therefore also sent to
 `/api/auth/logout`).
+
+Login, account creation, and refresh return the access token in the response
+envelope, never in `data`:
+
+```json
+{ "status": "ok", "data": { ... }, "session": { "access_token": "rvs_at_..." } }
+```
+
+Account creation returns `data.characters: []`. The authenticated client then
+calls `/api/createCharacter` to choose the character's safe name and sex. An
+account may have zero characters until that step completes.
+
+Ordinary authenticated responses contain no `session` object.
 
 Normal endpoints use:
 

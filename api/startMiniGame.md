@@ -36,8 +36,7 @@ When `game_phase` is `"initial_mission"`, the server auto-selects the next incom
     "num_waves": 6,
     "lane_count": 1,
     "enemy_types": ["basic"]
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 
@@ -58,8 +57,7 @@ When `game_phase` is `"sandbox"`, the server generates a random level:
     "lane_count": 1,
     "enemy_types": ["basic"],
     "rewards": { "gold": 5 }
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 

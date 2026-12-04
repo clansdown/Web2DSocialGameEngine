@@ -4,12 +4,13 @@
    * UI only hides tools the account cannot use. Grant/revoke is CLI-only, so
    * the staff section is a read-only list.
    *
-   * @param onBack - Returns to the hub
+   * @param onHome - Returns to the hub
    * @param rest - Nested route segments after #/activity/staff
    */
   import { onMount } from 'svelte';
   import { loadTexts } from '../lib/text';
   import { navigate } from '../lib/router';
+  import HomeButton from '../components/HomeButton.svelte';
   import StaffInvitationsPanel from './StaffInvitationsPanel.svelte';
   import type { support_message_dto, support_ticket_dto } from '../support/support_api';
   import {
@@ -53,13 +54,13 @@
   } from './staff_api';
 
   interface Props {
-    onBack: () => void;
+    onHome: () => void;
     rest?: string[];
   }
-  let { onBack, rest = [] }: Props = $props();
+  let { onHome, rest = [] }: Props = $props();
 
   const TEXT_IDS: string[] = [
-    'ui_staff_title', 'ui_staff_back', 'ui_staff_accounts', 'ui_staff_baronies',
+    'ui_staff_title', 'ui_staff_accounts', 'ui_staff_baronies',
     'ui_staff_support', 'ui_staff_audit', 'ui_staff_unstick', 'ui_staff_chats',
     'ui_staff_search', 'ui_staff_search_placeholder', 'ui_staff_account', 'ui_staff_username',
     'ui_staff_adult', 'ui_staff_social_restricted', 'ui_staff_support_locked', 'ui_staff_save',
@@ -527,7 +528,7 @@
 
 <div class="container-fluid py-3 staff-shell">
   <div class="d-flex align-items-center gap-2 mb-3">
-    <button class="btn btn-sm btn-outline-secondary" onclick={onBack}>&larr; {t('ui_staff_back')}</button>
+    <HomeButton onHome={onHome} class="btn-sm" />
     <h2 class="h4 mb-0 flex-grow-1">{t('ui_staff_title')}</h2>
     {#if context}
       <span class="badge text-bg-dark">{context.roles.join(', ')}</span>

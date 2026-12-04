@@ -86,17 +86,12 @@ async function refresh_body(cookie) {
   return { response, body };
 }
 
-const words1 = safe_words('safe_words_1.txt');
-const words2 = safe_words('safe_words_2.txt');
 const username = `auth_smoke_${Date.now().toString(36)}`;
 const password = 'auth_smoke_pass_123';
 
 const created = await post('createAccount', {
   username,
-  password,
-  adult: false,
-  word1: words1[0],
-  word2: words2[0]
+  password
 });
 expect(!created.error, `createAccount: ${JSON.stringify(created)}`);
 
@@ -105,7 +100,7 @@ const login_response = await post_raw('login', {
 });
 const login = await login_response.json();
 expect(!login.error, `login: ${JSON.stringify(login)}`);
-expect(login.data?.token, 'login did not return an access token');
+expect(login.session?.access_token, 'login did not return an access token');
 
 const login_cookie_header = refresh_cookie_header(login_response);
 expect(login_cookie_header, 'login did not set ravenest_refresh');
@@ -132,7 +127,7 @@ expect(bogus.body?.error === 'invalid_refresh_token',
 const valid = await refresh_body(login_cookie);
 expect(valid.response.status === 200,
   `valid refresh status=${valid.response.status}, expected 200`);
-expect(valid.body?.data?.token, 'valid refresh did not return a new access token');
+expect(valid.body?.session?.access_token, 'valid refresh did not return a new access token');
 const refreshed_cookie_header = refresh_cookie_header(valid.response);
 expect(refreshed_cookie_header, 'valid refresh did not re-set ravenest_refresh');
 expect(refresh_cookie_value(valid.response) === login_cookie,

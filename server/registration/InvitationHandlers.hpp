@@ -11,7 +11,6 @@
 ApiResponse handleGetRegistrationConfig(GameConfigCache& config_cache,
                                         const nlohmann::json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token);
+                                        const ClientInfo& client);
 
 void register_invitation_handlers(std::unordered_map<std::string, ApiHandler>& handlers);

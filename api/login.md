@@ -40,8 +40,10 @@ API calls use `Authorization: Bearer <access token>`.
         "avatar_changed_at": 0,
         "avatar_url": "/images/avatars/safe/male/3.png"
       }
-    ],
-    "token": "rvs_at_..."
+    ]
+  },
+  "session": {
+    "access_token": "rvs_at_..."
   }
 }
 ```
@@ -55,8 +57,8 @@ Set-Cookie: ravenest_refresh=rvs_rt_...;
 
 | Field | Type | Description |
 |-------|------|-------------|
-| data.token | string | 15-minute access token; send as `Authorization: Bearer` |
-| data.characters | array | Characters owned by the account |
+| session.access_token | string | 15-minute access token; send as `Authorization: Bearer` |
+| data.characters | array | Characters owned by the account; may be empty before character creation |
 | data.language | string | Account interface/display language |
 | data.adult | boolean | Staff/credential-verified adult status |
 

@@ -16,6 +16,7 @@
  * reaching it through public player APIs requires completing nine intro levels.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
@@ -96,9 +97,16 @@ async function create_character(tag, words1, words2) {
   if (!account.data && !account.token) {
     throw new Error(`createAccount failed: ${JSON.stringify(account)}`);
   }
+  await create_character_for_account({
+    base,
+    token: account.session?.access_token,
+    word1: words1[0],
+    word2: words2[0],
+    sex: 'male'
+  });
 
   const login = await post('login', { auth: { username, password } });
-  const token = login.data?.token ?? login.token;
+  const token = login.session?.access_token;
   assert(token, `login failed: ${JSON.stringify(login)}`);
   const character = login.data?.characters?.[0];
   assert(character, `no characters: ${JSON.stringify(login)}`);

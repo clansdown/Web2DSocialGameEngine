@@ -11,6 +11,7 @@
  * (see tools/offerings_smoke.sh for the server-harness wrapper)
  */
 import { readFileSync } from 'node:fs';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
@@ -46,12 +47,20 @@ try {
     word1: w1[0],
     word2: w2[0]
   });
-  if (!acct.data && !acct.token) {
+  if (!acct.session?.access_token) {
     throw new Error(`createAccount failed: ${JSON.stringify(acct)}`);
   }
 
+  await create_character_for_account({
+    base,
+    token: acct.session?.access_token,
+    word1: w1[0],
+    word2: w2[0],
+    sex: 'male'
+  });
+
   const login = await post('login', { auth: { username, password } });
-  const token = login.data?.token ?? login.token;
+  const token = login.session?.access_token;
   if (!token) throw new Error(`login failed: ${JSON.stringify(login)}`);
   const character = login.data?.characters?.[0];
   if (!character) throw new Error(`no characters: ${JSON.stringify(login)}`);

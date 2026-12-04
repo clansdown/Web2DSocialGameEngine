@@ -327,7 +327,13 @@ construction completion, gating `{"manor_level": N}` prerequisites.
 
 All endpoints accept POST requests with JSON bodies and respond with:
 - Success: `{ "status": "ok", "data": {...} }`
+- Session issuance (login / createAccount / auth refresh only):
+  `{ "status": "ok", "data": {...}, "session": { "access_token": "..." } }`
 - Error: `{ "error": "error_message_string" }`
+
+`data` is domain payload only and must never contain auth fields. Ordinary
+authenticated requests do not echo an access token. The refresh token is
+HttpOnly-cookie-only. Full contract: `server/docs/api_contract.md`.
 
 **IMPORTANT:** Each API endpoint has corresponding documentation in `api/` directory:
 - See `api/login.md` for `/api/login` documentation
@@ -394,7 +400,8 @@ All endpoints accept POST requests with JSON bodies and respond with:
 #### Endpoint Overview
 
 - **/api/login**: Authenticate user and return all characters
-- **/api/createAccount**: Create an account; in `global_code`/`invite_only` registration modes requires `invitation_code`. Accounts always start non-adult (`docs/adult_verification.md`).
+- **/api/createAccount**: Create an account; in `global_code`/`invite_only` registration modes requires `invitation_code`. Accounts always start non-adult and have no character (`characters: []`).
+- **/api/createCharacter**: Authenticated character creation (safe-name words + sex); creates the character and initial player state. The client shows this after account creation.
 - **/api/getRegistrationConfig**: Public registration mode/flags (never returns the global code)
 - **/api/getInvitationStatus**: Player invitation allowance + own codes
 - **/api/createInvitationCode**: Player generates a single-use invitation code (config-limited)
@@ -770,6 +777,18 @@ createAccount → login → `/api/auth/refresh` with no cookie (`invalid_refresh
 never `token_missing`) → bogus cookie → valid cookie (200 + new access token +
 re-issued cookie) → `/api/auth/logout` (clearing `Set-Cookie`) → old cookie
 rejected. Exits 0 on pass, 2 on failure; isolated per-port scratch DB.
+
+**API contract smoke test** (`bash tools/api_contract_smoke.sh [PORT]`):
+createAccount/login/refresh return `session.access_token` with no `data.token`;
+`getMiniGameConfig` data contains exactly `tower_defense` and `weeding`; ordinary
+authenticated requests return no session. Exits 0 on pass, 2 on failure;
+isolated per-port scratch DB. Static guard: `python3 tools/check_api_contract.py`.
+
+**Account-first signup smoke test** (`bash tools/account_first_signup_smoke.sh [PORT]`):
+createAccount returns `characters: []`; an account-level support request works
+before character creation; createCharacter creates the first character; login
+and getPlayerState see it. Exits 0 on pass, 2 on failure; isolated per-port
+scratch DB.
 
 **Combat determinism / replay** (`tools/replay_combat.sh [SEED] [PORT]`):
 records a scripted match with `--combat-replay-dir` + `--combat-seed`, then
@@ -1202,6 +1221,8 @@ Build the full game progression and content system with a working tower defense 
 ### Progress
 
 #### Done
+- **Account-first signup + character creation**: `/api/createAccount` now creates only the account and returns `characters: []`; authenticated `/api/createCharacter` creates the first character (safe-name words + sex) and initial player state. `CreateCharacterPage` is shown for authenticated accounts with no characters; it hosts the name, sex, and shared 18+ verification request before the portrait/path steps. `ProfilePanel` reuses `AdultVerificationRequest`; the explanation now explicitly covers user-supplied names and profile pictures. Existing smoke helpers create a character after account creation, and `tools/account_first_signup_smoke.sh` covers the flow.
+- **API session contract cutover**: access tokens are no longer written into endpoint `data`. Login, account creation, and auth refresh return `session.access_token`; ordinary authenticated responses carry no session. The REST handler signature and `ApiHandler` map no longer carry `new_token`, and all `data["token"]` writes/helpers were removed. Client auth reads `session.access_token`; refresh stores the in-memory token and `authenticatedPost` consumes future rotations. Contract: `server/docs/api_contract.md`; smoke: `tools/api_contract_smoke.sh`.
 - **PWA installation + install guidance (F13)**: the Pages shell now has a committed manifest, generated 192/512/maskable PWA icons, Apple touch/favicon outputs, iOS standalone metadata, and always-revalidate manifest headers. `tools/generate_pwa_icons.py` derives every size from `game/images/ui/pwa_icon_1600x1600.webp`; `client/public/icons/` is gitignored, and Pages-enabled installs regenerate icons into `client/dist` and run `tools/check_pwa.py`. `InstallAppCard.svelte` shows a permanent Settings card and a Hub card that is permanently dismissable per browser via `localStorage` (never account/DB state). The existing push worker registers at startup and keeps a navigation-only network passthrough fetch handler; it has no offline shell or asset/API caching. Docs: `docs/pwa.md`; iOS installed-app Web Push remains a documented manual release check because no iOS device is available here.
 - **Standalone textured text overlays**: `StoryText`/`GameText` gained `overlay` mode (`on_dismiss`, `continue_label`, `button`) and now render inside `TextOverlayFrame` instead of `DialogOverlay`. The Continue button lives inside the silk/vellum texture and can use an optional image plaque (`ui_textures.json` `button`, with `image_slice_px` for a CSS `border-image` 9-slice) or the `button` prop. The backdrop scrolls the whole textured panel so background, text, and button stay in sync. `DialogOverlay` remains for form dialogs; unused `ParchmentOverlay` removed.
 - **Text texture 9-slice + content-driven selection**: `StoryText`/`GameText` choose the texture whose native aspect best matches the panel, but selection is driven by the **content size**, not the currently applied frame: each candidate's final panel height is derived from content height + safe padding, then scored (mild height tiebreak + current-texture hysteresis). This makes selection deterministic and prevents the texture/height feedback loop that could alternate between short and tall silk textures. The panel is rendered with CSS `border-image` rather than stretching the whole image. Per-file `texture_slice_px` in `ui_textures.json` supplies the source-pixel insets; `/api/getUITextures` returns `slice_vertical_px`/`slice_horizontal_px` per texture. Component padding remains the text safe area, and the client uses `max(padding, slice)` as the total inset, so thick frames never overlap text. Shared math lives in `client/src/lib/text_texture.ts`; measurement writes are idempotent (plain last-texture/last-layout caches + field-by-field layout comparison). `check_configs.py` validates the new config field; `story_text` now declares `texture_prefix` so `check_art.py` checks the silk pool. This also fixes the mobile border squashing caused by the old height-only selection + `background-size: 100% 100%` path.

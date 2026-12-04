@@ -18,7 +18,7 @@
   import { setConfig } from '../../lib/storage';
   import { loadTexts as fetchTexts } from '../../lib/text';
   import GameText from '../../components/GameText.svelte';
-  import MiniGameHomeButton from '../MiniGameHomeButton.svelte';
+  import HomeButton from '../../components/HomeButton.svelte';
 
   interface Props {
     onStartLevel: (gameId: string, levelId: number) => void;
@@ -167,7 +167,7 @@
 
 <div class="container py-5">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-4">
-    <MiniGameHomeButton {onHome} />
+    <HomeButton {onHome} />
     <button class="btn btn-sm btn-link text-secondary p-0" onclick={onBackToGames}>
       &larr; {ui['ui_back_to_games'] ?? ''}
     </button>

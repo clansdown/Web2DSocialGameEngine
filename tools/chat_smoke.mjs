@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import { createECDH, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
@@ -199,9 +200,16 @@ async function make_user(tag) {
   const acct = await post('createAccount', {
     username, password, adult: true, word1: w1[0], word2: w2[0]
   });
-  if (!acct.data && !acct.token) fail(`createAccount(${tag}): ${JSON.stringify(acct)}`);
+  if (!acct.session?.access_token) fail(`createAccount(${tag}): ${JSON.stringify(acct)}`);
+  await create_character_for_account({
+    base,
+    token: acct.session?.access_token,
+    word1: w1[0],
+    word2: w2[0],
+    sex: 'male'
+  });
   const login = await post('login', { auth: { username, password } });
-  const token = login.data?.token ?? login.token;
+  const token = login.session?.access_token;
   const character_id = login.data?.characters?.[0]?.id;
   if (!token || !character_id) fail(`login(${tag}): ${JSON.stringify(login)}`);
   return { username, password, token, character_id, auth: { username, token } };
@@ -249,7 +257,7 @@ async function attach_secondary_character(account, tag) {
   const login = await post('login', {
     auth: { username: account.username, password: account.password }
   });
-  const token = login.data?.token ?? login.token;
+  const token = login.session?.access_token;
   if (token) {
     account.token = token;
     account.auth = { username: account.username, token };

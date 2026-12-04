@@ -77,6 +77,7 @@ Auth endpoints:
 ```
 POST /api/login
 POST /api/createAccount
+POST /api/createCharacter
 POST /api/auth/refresh
 POST /api/auth/logout
 POST /api/auth/logoutAll
@@ -120,6 +121,12 @@ The game-side redemption ledger is `users.invitation_code_id` (partial unique in
 ## API endpoints
 
 Every endpoint has a file in `api/`. Authenticated endpoints use the Bearer header; `createAccount`, `getRegistrationConfig`, `getTexts`, and `getUITextures` are public. The documented `/api/auth/<action>` paths are normalized to the internal `auth<Action>` names; `/api/auth/refresh` and `/api/auth/logout` use the refresh cookie.
+
+REST responses use `{"status":"ok","data":{...}}`; `data` is domain payload
+only. Login, account creation, and refresh additionally return
+`"session":{"access_token":"..."}`. Ordinary authenticated requests do not echo
+the access token, and the refresh token is cookie-only. See
+`docs/api_contract.md`.
 
 ## Realtime Combat (WebSocket)
 

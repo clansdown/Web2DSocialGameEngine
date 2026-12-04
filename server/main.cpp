@@ -512,7 +512,7 @@ void sendJsonResponse(auto* res, const ApiResponse& response) {
     } else if (response.http_status == 503) {
         res->writeStatus("503 Service Unavailable");
     }
-    if (response.no_store) {
+    if (response.no_store || response.session) {
         res->writeHeader("Cache-Control", "no-store");
         res->writeHeader("Pragma", "no-cache");
     }
@@ -625,7 +625,7 @@ std::string extractEndpointName(std::string_view path) {
 
 struct AuthResult {
     std::optional<std::string> username;
-    std::optional<std::string> new_token;
+    std::optional<std::string> access_token;
     std::optional<std::string> refresh_token;
     std::string session_id;
     int64_t account_id = 0;
@@ -704,7 +704,7 @@ AuthResult handleAuth(const std::string& endpoint,
             return result;
         }
         fill_auth_from_snapshot(result, issued->snapshot);
-        result.new_token = issued->access_token;
+        result.access_token = issued->access_token;
         result.refresh_token = issued->refresh_token;
         return result;
     }
@@ -725,8 +725,6 @@ AuthResult handleAuth(const std::string& endpoint,
             return result;
         }
         fill_auth_from_snapshot(result, *snapshot);
-        // Echo the current token for legacy handlers that surface response.data.token.
-        result.new_token = bearer;
         return result;
     }
 
@@ -750,7 +748,6 @@ AuthResult handleAuth(const std::string& endpoint,
                 return result;
             }
             fill_auth_from_snapshot(result, *snapshot);
-            result.new_token = token;
             return result;
         }
     }
@@ -764,11 +761,10 @@ AuthResult handleAuth(const std::string& endpoint,
 
 ApiResponse handleLogin(GameConfigCache& config_cache, const json& body,
                        const std::optional<std::string>& username,
-                       const ClientInfo& client,
-                       const std::optional<std::string>& new_token)
+                       const ClientInfo& client)
 {
-    if (login_debug) std::cout << "[DEBUG] handleLogin: username=" << (username ? *username : "(nullopt)")
-                               << " has_token=" << (new_token ? "yes" : "no") << std::endl;
+    if (login_debug) std::cout << "[DEBUG] handleLogin: username="
+                               << (username ? *username : "(nullopt)") << std::endl;
     ApiResponse response;
 
     auto& db = Database::getInstance().gameDB();
@@ -807,9 +803,6 @@ ApiResponse handleLogin(GameConfigCache& config_cache, const json& body,
     response.data["language"] = language;
     response.data["characters"] = characters_list;
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
@@ -858,7 +851,7 @@ ApiResponse handleAuthRefresh(GameConfigCache& config_cache, const json&,
     }
     ApiResponse refreshed = handleLogin(config_cache, json::object(),
                                         std::optional<std::string>(issued->snapshot.username),
-                                        client, issued->access_token);
+                                        client);
     if (refreshed.error) {
         log_warn("authRefresh",
                  "projection failed ip=" + ip + " account_id=" +
@@ -867,6 +860,7 @@ ApiResponse handleAuthRefresh(GameConfigCache& config_cache, const json&,
                      std::to_string(duration_ms()));
         return refreshed;
     }
+    refreshed.session = api_session{issued->access_token};
     refreshed.refresh_token = refresh_token;
     refreshed.no_store = true;
     log_info("authRefresh",
@@ -1019,8 +1013,7 @@ static bool character_owned_by(const json& body,
 
 ApiResponse handleGetCharacter(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -1039,17 +1032,13 @@ ApiResponse handleGetCharacter(GameConfigCache& config_cache, const json& body,
         username ? visibility::load_viewer_context(*username) : visibility::viewer_context{};
     response.data = visibility::project_character_identity(viewer, *identity);
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleBuild(GameConfigCache& config_cache, const json& body,
                          const std::optional<std::string>& username,
-                         const ClientInfo& client,
-                         const std::optional<std::string>& new_token)
+                         const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -1115,30 +1104,22 @@ ApiResponse handleBuild(GameConfigCache& config_cache, const json& body,
         response.error_code = result.error_code;
     }
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleGetWorld(GameConfigCache& config_cache, const json& body,
                            const std::optional<std::string>& username,
-                           const ClientInfo& client,
-                           const std::optional<std::string>& new_token)
+                           const ClientInfo& client)
 {
     ApiResponse response;
     response.data["message"] = "getWorld endpoint received";
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
 ApiResponse handleGetFiefdom(GameConfigCache& config_cache, const json& body,
                              const std::optional<std::string>& username,
-                             const ClientInfo& client,
-                             const std::optional<std::string>& new_token)
+                             const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -1357,49 +1338,34 @@ ApiResponse handleGetFiefdom(GameConfigCache& config_cache, const json& body,
         response.data["forest_land"] = std::move(forest);
     }
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleSally(GameConfigCache& config_cache, const json& body,
                         const std::optional<std::string>& username,
-                        const ClientInfo& client,
-                        const std::optional<std::string>& new_token)
+                        const ClientInfo& client)
 {
     ApiResponse response;
     response.data["message"] = "sally endpoint received";
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
 ApiResponse handleCampaign(GameConfigCache& config_cache, const json& body,
                            const std::optional<std::string>& username,
-                           const ClientInfo& client,
-                           const std::optional<std::string>& new_token)
+                           const ClientInfo& client)
 {
     ApiResponse response;
     response.data["message"] = "campaign endpoint received";
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
 ApiResponse handleHunt(GameConfigCache& config_cache, const json& body,
                        const std::optional<std::string>& username,
-                       const ClientInfo& client,
-                       const std::optional<std::string>& new_token)
+                       const ClientInfo& client)
 {
     ApiResponse response;
     response.data["message"] = "hunt endpoint received";
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
@@ -1444,15 +1410,12 @@ static std::string allocate_safe_display_name(sqlite::database& db, const std::s
 
 ApiResponse handleCreateAccount(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token)
+                                const ClientInfo& client)
 {
     ApiResponse response;
 
     std::string new_username = body.value("username", "");
     std::string password = body.value("password", "");
-    std::string word1 = body.value("word1", "");
-    std::string word2 = body.value("word2", "");
     std::string invitation_code = body.value("invitation_code", "");
 
     // The account-creation rate limiter is config-driven and in-memory. It
@@ -1496,15 +1459,10 @@ ApiResponse handleCreateAccount(GameConfigCache& config_cache, const json& body,
         return response;
     }
 
-    if (word1.empty() || word2.empty()) {
-        std::cout << "[DEBUG] handleCreateAccount: empty word1 or word2" << std::endl;
-        response.error = "word1 and word2 required for safe display name";
-        return response;
-    }
-
     // Account creation always starts non-adult. Self-service 18+ verification is
-    // a deferred post-creation Profile action; the removed creation-time Digital
-    // Credentials design is preserved in docs/adult_verification.md.
+    // requested from the character-creation page or Profile; the removed
+    // creation-time Digital Credentials design is preserved in
+    // docs/adult_verification.md.
     //
     // Test-harness-only escape hatch. It is enabled only when the server is in
     // bounded test mode AND the environment explicitly opts in. It is never
@@ -1558,21 +1516,7 @@ ApiResponse handleCreateAccount(GameConfigCache& config_cache, const json& body,
         return response;
     }
 
-    std::cout << "[DEBUG] handleCreateAccount: calling SafeNameGenerator..." << std::endl;
-    std::optional<std::string> safeDisplayNameOpt = SafeNameGenerator::getInstance().generateSafeDisplayName(
-        word1, word2, new_username);
-    std::cout << "[DEBUG] handleCreateAccount: SafeNameGenerator done" << std::endl;
-
-    if (!safeDisplayNameOpt) {
-        std::cout << "[DEBUG] handleCreateAccount: invalid word1 or word2" << std::endl;
-        response.error = "Invalid word1 or word2 - words must exist in safe word lists";
-        return response;
-    }
-
-    std::string safe_display_name = *safeDisplayNameOpt;
-
-    std::cout << "[DEBUG] handleCreateAccount: adult=" << adult
-              << " display_name=" << safe_display_name << std::endl;
+    std::cout << "[DEBUG] handleCreateAccount: adult=" << adult << std::endl;
 
     std::string password_hash;
     try {
@@ -1587,7 +1531,6 @@ ApiResponse handleCreateAccount(GameConfigCache& config_cache, const json& body,
     }
 
     int user_id = 0;
-    int character_id = 0;
 
     std::cout << "[DEBUG] handleCreateAccount: starting DB writes..." << std::endl;
 
@@ -1650,59 +1593,6 @@ ApiResponse handleCreateAccount(GameConfigCache& config_cache, const json& body,
         user_id = db.last_insert_rowid();
         std::cout << "[DEBUG] handleCreateAccount: user_id=" << user_id << std::endl;
 
-        // Allocate a case-insensitively unique safe name. The visible name of a
-        // new account always follows the allocated safe name; a custom display
-        // name can be set later from the Profile activity.
-        {
-            const std::string original_safe = safe_display_name;
-            safe_display_name = allocate_safe_display_name(db, original_safe);
-        }
-
-        // Step 2: insert character
-        {
-            std::string sex_str = body.value("sex", "");
-            std::unique_ptr<std::string> sex_ptr;
-            if (sex_str == "male" || sex_str == "female") {
-                sex_ptr = std::make_unique<std::string>(sex_str);
-            }
-
-            std::string sql = "INSERT INTO characters (user_id, display_name, safe_display_name, level, sex) VALUES (?, ?, ?, 1, ?)";
-            std::cout << "[DEBUG] handleCreateAccount: Step 2 - INSERT character" << std::endl;
-            log_sql("handleCreateAccount", sql);
-            try {
-                db << sql << user_id << safe_display_name << safe_display_name << sex_ptr;
-                std::cout << "[DEBUG] handleCreateAccount: Step 2 done" << std::endl;
-            } catch (const std::exception& e) {
-                rollback();
-                std::cerr << "[DEBUG] handleCreateAccount: Step 2 exception type=" << typeid(e).name() << " what=" << e.what() << std::endl;
-                log_error("handleCreateAccount",
-                    std::string("Step 2 (insert character) exception: type=") + typeid(e).name() +
-                    " what=" + e.what());
-                response.error = std::string("Account creation failed: ") + e.what();
-                return response;
-            }
-        }
-
-        character_id = db.last_insert_rowid();
-        std::cout << "[DEBUG] handleCreateAccount: character_id=" << character_id << std::endl;
-        // Step 3: create player game state
-        {
-            std::cout << "[DEBUG] handleCreateAccount: Step 3 - player_game_state" << std::endl;
-            log_sql("handleCreateAccount", "INSERT OR IGNORE INTO player_game_state ...");
-            try {
-                player_state_db::create_player_game_state(db, character_id);
-                std::cout << "[DEBUG] handleCreateAccount: Step 3 done" << std::endl;
-            } catch (const std::exception& e) {
-                rollback();
-                std::cerr << "[DEBUG] handleCreateAccount: Step 3 exception type=" << typeid(e).name() << " what=" << e.what() << std::endl;
-                log_error("handleCreateAccount",
-                    std::string("Step 3 (player game state) exception: type=") + typeid(e).name() +
-                    " what=" + e.what());
-                response.error = std::string("Account creation failed: ") + e.what();
-                return response;
-            }
-        }
-
         try {
             db << "COMMIT;";
         } catch (const std::exception& e) {
@@ -1734,25 +1624,12 @@ ApiResponse handleCreateAccount(GameConfigCache& config_cache, const json& body,
             return response;
         }
 
-        visibility::viewer_context viewer;
-        viewer.account_id = user_id;
-        viewer.character_id = character_id;
-        viewer.is_adult = adult;
-        json character;
-        if (auto identity = visibility::load_character_identity(character_id)) {
-            character = visibility::project_character_identity_for_self(viewer, *identity);
-        } else {
-            character["id"] = character_id;
-            character["display_name"] = safe_display_name;
-            character["level"] = 1;
-        }
-
         response.data["user_id"] = user_id;
         response.data["username"] = new_username;
         response.data["adult"] = adult;
         response.data["language"] = language;
-        response.data["characters"] = std::vector<json>{character};
-        response.data["token"] = issued->access_token;
+        response.data["characters"] = std::vector<json>{};
+        response.session = api_session{issued->access_token};
         response.refresh_token = issued->refresh_token;
         response.no_store = true;
     }
@@ -1761,10 +1638,104 @@ ApiResponse handleCreateAccount(GameConfigCache& config_cache, const json& body,
     return response;
 }
 
+ApiResponse handleCreateCharacter(GameConfigCache& config_cache, const json& body,
+                                  const std::optional<std::string>& username,
+                                  const ClientInfo& client)
+{
+    (void)config_cache;
+    (void)client;
+
+    ApiResponse response;
+    if (!username || username->empty()) {
+        response.needs_auth = true;
+        return response;
+    }
+
+    const std::string word1 = body.value("word1", std::string());
+    const std::string word2 = body.value("word2", std::string());
+    const std::string sex = body.value("sex", std::string());
+
+    if (word1.empty() || word2.empty()) {
+        response.error = "word1 and word2 required for safe display name";
+        return response;
+    }
+    if (sex.empty()) {
+        response.error = "sex_required";
+        return response;
+    }
+    if (sex != "male" && sex != "female") {
+        response.error = "invalid_sex";
+        return response;
+    }
+
+    const visibility::viewer_context viewer = visibility::load_viewer_context(*username);
+    if (viewer.account_id <= 0) {
+        response.needs_auth = true;
+        return response;
+    }
+
+    auto& db = Database::getInstance().gameDB();
+    auto rollback = [&]() {
+        try {
+            db << "ROLLBACK;";
+        } catch (const std::exception&) {
+        }
+    };
+
+    int64_t character_id = 0;
+    bool committed = false;
+    try {
+        db << "BEGIN IMMEDIATE;";
+
+        const auto generated_name = SafeNameGenerator::getInstance().generateSafeDisplayName(
+            word1, word2, *username);
+        if (!generated_name) {
+            rollback();
+            response.error = "Invalid word1 or word2 - words must exist in safe word lists";
+            return response;
+        }
+
+        const std::string safe_display_name = allocate_safe_display_name(db, *generated_name);
+        const std::string sql =
+            "INSERT INTO characters (user_id, display_name, safe_display_name, level, sex) "
+            "VALUES (?, ?, ?, 1, ?);";
+        log_sql("handleCreateCharacter", sql);
+        db << sql << viewer.account_id << safe_display_name << safe_display_name << sex;
+        character_id = db.last_insert_rowid();
+
+        player_state_db::create_player_game_state(db, character_id);
+        db << "COMMIT;";
+        committed = true;
+    } catch (const std::exception& e) {
+        if (!committed) rollback();
+        log_error("handleCreateCharacter",
+                  std::string("character creation failed: type=") + typeid(e).name() +
+                      " what=" + e.what());
+        response.error = std::string("character_create_failed: ") + e.what();
+        return response;
+    }
+
+    std::vector<int64_t> character_ids;
+    db << "SELECT id FROM characters WHERE user_id = ? ORDER BY id;"
+       << viewer.account_id
+       >> [&](int64_t id) { character_ids.push_back(id); };
+    auth::SessionManager::instance().update_character_ids(viewer.account_id, character_ids);
+
+    const auto identity = visibility::load_character_identity(character_id);
+    if (!identity) {
+        response.error = "character_create_failed: identity_missing";
+        return response;
+    }
+
+    visibility::viewer_context self_viewer = viewer;
+    self_viewer.character_id = character_id;
+    response.data = visibility::project_character_identity_for_self(self_viewer, *identity);
+    return response;
+}
+
 ApiResponse handleUpdateUserProfile(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token)
+                                    const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -1818,17 +1789,13 @@ ApiResponse handleUpdateUserProfile(GameConfigCache& config_cache, const json& b
     response.data["adult"] = adult;
     response.data["adult_status_managed"] = true;
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleUpdateCharacterProfile(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token)
+                                        const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -1964,17 +1931,13 @@ ApiResponse handleUpdateCharacterProfile(GameConfigCache& config_cache, const js
     viewer.character_id = character_id;
     response.data = visibility::project_character_identity_for_self(viewer, *updated_identity);
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleGetGameInfo(GameConfigCache& config_cache, const json& body,
                               const std::optional<std::string>& username,
-                              const ClientInfo& client,
-                              const std::optional<std::string>& new_token)
+                              const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -2056,17 +2019,13 @@ ApiResponse handleGetGameInfo(GameConfigCache& config_cache, const json& body,
     response.data["configs"] = configs;
     response.data["images"] = images;
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleGetPlayerState(GameConfigCache& config_cache, const json& body,
                                   const std::optional<std::string>& username,
-                                  const ClientInfo& client,
-                                  const std::optional<std::string>& new_token)
+                                  const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -2270,9 +2229,6 @@ ApiResponse handleGetPlayerState(GameConfigCache& config_cache, const json& body
                 ? barony_left_at + progression::join_cooldown_seconds(config_cache.getProgression())
                 : 0;
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleGetPlayerState", e.what());
         response.error = std::string("Failed to get player state: ") + e.what();
@@ -2976,8 +2932,7 @@ static json load_spawn_schedule_for_round(
 
 ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                            const std::optional<std::string>& username,
-                           const ClientInfo& client,
-                           const std::optional<std::string>& new_token)
+                           const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -3234,9 +3189,6 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                 }
             }
 
-            if (new_token) {
-                response.data["token"] = *new_token;
-            }
         } catch (const std::exception& e) {
             log_error("handleTDRound(completion)", e.what());
             response.error = std::string("Failed to process round: ") + e.what();
@@ -3405,7 +3357,6 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     resolve_td_image_urls(response.data["towers"]["towers"], "towers");
                     resolve_td_image_urls(response.data["units"]["units"], "units");
 
-                    if (new_token) response.data["token"] = *new_token;
                     return response;
                     }
                 }
@@ -3665,9 +3616,6 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
         resolve_td_image_urls(response.data["units"]["units"], "units");
         resolve_td_image_urls(response.data["projectiles"]["projectiles"], "projectiles");
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleTDRound(kickoff)", e.what());
         response.error = std::string("Failed to start TD session: ") + e.what();
@@ -3858,8 +3806,7 @@ static json board_options_to_json(
 
 ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token)
+                                const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -4045,9 +3992,6 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                         response.data["text_outro_id"] = text_outro_val;
                     }
 
-                    if (new_token) {
-                        response.data["token"] = *new_token;
-                    }
                     return response;
                 }
                 // Stale current_mini_game — clear it and start fresh
@@ -4358,9 +4302,6 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
             response.data["text_outro_id"] = text_outro_val;
         }
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleWeedingStart", e.what());
         response.error = std::string("Failed to start weeding: ") + e.what();
@@ -4371,8 +4312,7 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleWeedingTurn(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -4447,9 +4387,6 @@ ApiResponse handleWeedingTurn(GameConfigCache& config_cache, const json& body,
             auto updated_state = player_state_db::get_player_game_state(db, character_id);
             response.data["game_phase"] = updated_state.game_phase;
 
-            if (new_token) {
-                response.data["token"] = *new_token;
-            }
             return response;
         }
 
@@ -4610,9 +4547,6 @@ ApiResponse handleWeedingTurn(GameConfigCache& config_cache, const json& body,
             response.data["rewards"] = level_rewards;
         }
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleWeedingTurn", e.what());
         response.error = std::string("Failed to process weeding turn: ") + e.what();
@@ -4623,8 +4557,7 @@ ApiResponse handleWeedingTurn(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleStartMiniGame(GameConfigCache& config_cache, const json& body,
                                  const std::optional<std::string>& username,
-                                 const ClientInfo& client,
-                                 const std::optional<std::string>& new_token)
+                                 const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -4725,9 +4658,6 @@ ApiResponse handleStartMiniGame(GameConfigCache& config_cache, const json& body,
         response.data = level_config;
         response.data["character_id"] = character_id;
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleStartMiniGame", e.what());
         response.error = std::string("Failed to start mini-game: ") + e.what();
@@ -4738,8 +4668,7 @@ ApiResponse handleStartMiniGame(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleEndMiniGame(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -4912,9 +4841,6 @@ ApiResponse handleEndMiniGame(GameConfigCache& config_cache, const json& body,
         }
         response.data["next_level_id"] = next_level ? nlohmann::json(*next_level) : nlohmann::json(nullptr);
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleEndMiniGame", e.what());
         response.error = std::string("Failed to end mini-game: ") + e.what();
@@ -4925,8 +4851,7 @@ ApiResponse handleEndMiniGame(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleGetMiniGameConfig(GameConfigCache& config_cache, const json& body,
                                      const std::optional<std::string>& username,
-                                     const ClientInfo& client,
-                                     const std::optional<std::string>& new_token)
+                                     const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -4973,17 +4898,13 @@ ApiResponse handleGetMiniGameConfig(GameConfigCache& config_cache, const json& b
         }
     }
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleEstimateOngoingRewards(GameConfigCache& config_cache, const json& body,
                                          const std::optional<std::string>& username,
-                                         const ClientInfo& client,
-                                         const std::optional<std::string>& new_token)
+                                         const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -5071,9 +4992,6 @@ ApiResponse handleEstimateOngoingRewards(GameConfigCache& config_cache, const js
         {"half", pools.half_pool}
     };
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
@@ -5099,8 +5017,7 @@ static json normalize_ui_book_block(const json& raw_book) {
 
 ApiResponse handleGetUITextures(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token)
+                                const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -5228,17 +5145,13 @@ ApiResponse handleGetUITextures(GameConfigCache& config_cache, const json& body,
         response.data["button"] = button;
     }
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleGetTexts(GameConfigCache& config_cache, const json& body,
                            const std::optional<std::string>& username,
-                           const ClientInfo& client,
-                           const std::optional<std::string>& new_token)
+                           const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -5271,17 +5184,13 @@ ApiResponse handleGetTexts(GameConfigCache& config_cache, const json& body,
 
     response.data["texts"] = texts;
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleGetCharacterTexts(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token)
+                                    const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -5399,17 +5308,13 @@ ApiResponse handleGetCharacterTexts(GameConfigCache& config_cache, const json& b
 
     response.data["texts"] = texts;
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleGetSafeContent(GameConfigCache& config_cache, const json& body,
                                  const std::optional<std::string>& username,
-                                 const ClientInfo& client,
-                                 const std::optional<std::string>& new_token)
+                                 const ClientInfo& client)
 {
     (void)body;
     (void)client;
@@ -5438,14 +5343,12 @@ ApiResponse handleGetSafeContent(GameConfigCache& config_cache, const json& body
     response.data["reactions"] = filter_catalog(visibility::safe_catalog_kind::reaction);
     response.data["gifs"] = filter_catalog(visibility::safe_catalog_kind::gif);
     response.data["ban_reasons"] = filter_catalog(visibility::safe_catalog_kind::ban_reason);
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleAdminSetAdultStatus(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token)
+                                      const ClientInfo& client)
 {
     (void)client;
     ApiResponse response;
@@ -5482,14 +5385,12 @@ ApiResponse handleAdminSetAdultStatus(GameConfigCache& config_cache, const json&
     response.data["account_id"] = account_id;
     response.data["adult"] = adult;
     response.data["method"] = method;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleAdminGetDeletedMessages(GameConfigCache& config_cache, const json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token)
+                                          const ClientInfo& client)
 {
     (void)client;
     ApiResponse response;
@@ -5505,14 +5406,12 @@ ApiResponse handleAdminGetDeletedMessages(GameConfigCache& config_cache, const j
     const int64_t limit = body.value("limit", static_cast<int64_t>(100));
     response.data["messages"] =
         visibility::list_deleted_messages(config_cache, admin, limit);
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleSetBaronyAcceptsMinors(GameConfigCache& config_cache, const json& body,
                                          const std::optional<std::string>& username,
-                                         const ClientInfo& client,
-                                         const std::optional<std::string>& new_token)
+                                         const ClientInfo& client)
 {
     (void)config_cache;
     (void)client;
@@ -5569,15 +5468,13 @@ ApiResponse handleSetBaronyAcceptsMinors(GameConfigCache& config_cache, const js
        << (accepts ? 1 : 0) << barony_id;
     response.data["barony_id"] = barony_id;
     response.data["accepts_minors"] = accepts;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 
 ApiResponse handleAdminSetBaronyIdentity(GameConfigCache& config_cache, const json& body,
                                          const std::optional<std::string>& username,
-                                         const ClientInfo& client,
-                                         const std::optional<std::string>& new_token)
+                                         const ClientInfo& client)
 {
     (void)client;
     ApiResponse response;
@@ -5637,14 +5534,12 @@ ApiResponse handleAdminSetBaronyIdentity(GameConfigCache& config_cache, const js
     response.data["safe_name_id"] = safe_name_id;
     response.data["safe_tag_ids"] = tags;
     response.data["name"] = name;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleSetCharacterArchetype(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token)
+                                        const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -5727,17 +5622,13 @@ ApiResponse handleSetCharacterArchetype(GameConfigCache& config_cache, const jso
         response.data["sex"] = nullptr;
     }
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
 
 ApiResponse handleSwitchInitialCampaign(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token)
+                                        const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -5797,7 +5688,6 @@ ApiResponse handleSwitchInitialCampaign(GameConfigCache& config_cache, const jso
             response.data["deleted_progress"] = 0;
             response.data["discarded_sessions"] = 0;
             response.data["switch_count"] = switch_count;
-            if (new_token) response.data["token"] = *new_token;
             transaction.commit();
             return response;
         }
@@ -5845,7 +5735,6 @@ ApiResponse handleSwitchInitialCampaign(GameConfigCache& config_cache, const jso
         response.data["deleted_progress"] = deleted_progress;
         response.data["discarded_sessions"] = discarded_sessions;
         response.data["switch_count"] = switch_count + 1;
-        if (new_token) response.data["token"] = *new_token;
         return response;
     } catch (const std::exception& e) {
         std::cerr << "[switchInitialCampaign] " << e.what() << std::endl;
@@ -5856,8 +5745,7 @@ ApiResponse handleSwitchInitialCampaign(GameConfigCache& config_cache, const jso
 
 ApiResponse handleSetFiefdomImport(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token)
+                                    const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -5909,14 +5797,12 @@ ApiResponse handleSetFiefdomImport(GameConfigCache& config_cache, const json& bo
         response.error = std::string("Failed to update import settings: ") + e.what();
     }
 
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleSetFiefdomReserve(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token)
+                                    const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -5968,14 +5854,12 @@ ApiResponse handleSetFiefdomReserve(GameConfigCache& config_cache, const json& b
         response.error = std::string("Failed to update reserves: ") + e.what();
     }
 
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleSetBuildingOutputRate(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token)
+                                        const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -6090,14 +5974,12 @@ ApiResponse handleSetBuildingOutputRate(GameConfigCache& config_cache, const jso
         response.error = std::string("Failed to set building output rate: ") + e.what();
     }
 
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleSetCharacterSex(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token)
+                                   const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -6166,9 +6048,6 @@ ApiResponse handleSetCharacterSex(GameConfigCache& config_cache, const json& bod
     }
     response.data["sex"] = sex;
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
@@ -6227,7 +6106,6 @@ struct avatar_upload_context {
     uWS::HttpResponse<false>* res = nullptr;
     uWS::Loop* loop = nullptr;
     std::shared_ptr<std::atomic<bool>> aborted;
-    std::optional<std::string> new_token;
 };
 
 void queue_avatar_cleanup(thread_pool& maintenance_pool,
@@ -6271,7 +6149,6 @@ void complete_avatar_upload(avatar_upload_context context,
     if (!result.ok) {
         ApiResponse response;
         response.error = result.error.empty() ? "avatar_upload_failed" : result.error;
-        if (context.new_token) response.data["token"] = *context.new_token;
         respond(response);
         return;
     }
@@ -6289,7 +6166,6 @@ void complete_avatar_upload(avatar_upload_context context,
         }
         ApiResponse response;
         response.error = "avatar_hash_banned";
-        if (context.new_token) response.data["token"] = *context.new_token;
         respond(response);
         return;
     }
@@ -6311,7 +6187,6 @@ void complete_avatar_upload(avatar_upload_context context,
             }
             ApiResponse response;
             response.error = avatar_locked ? "avatar_locked" : "avatar_upload_conflict";
-            if (context.new_token) response.data["token"] = *context.new_token;
             respond(response);
             return;
         }
@@ -6337,7 +6212,6 @@ void complete_avatar_upload(avatar_upload_context context,
         response.data["avatar_storage"] = storage_name;
         response.data["avatar_changed_at"] = now;
         response.data["avatar_url"] = avatar_url;
-        if (context.new_token) response.data["token"] = *context.new_token;
         respond(response);
     } catch (const std::exception& e) {
         log_error("complete_avatar_upload", e.what());
@@ -6347,7 +6221,6 @@ void complete_avatar_upload(avatar_upload_context context,
         }
         ApiResponse response;
         response.error = "avatar_upload_failed";
-        if (context.new_token) response.data["token"] = *context.new_token;
         respond(response);
     }
 }
@@ -6359,8 +6232,7 @@ void complete_avatar_upload(avatar_upload_context context,
 // (seeded from the username) so the same portraits are not always first.
 ApiResponse handleGetAvatarPool(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token)
+                                const ClientInfo& client)
 {
     (void)config_cache; (void)client;
     ApiResponse response;
@@ -6384,7 +6256,6 @@ ApiResponse handleGetAvatarPool(GameConfigCache& config_cache, const json& body,
     std::shuffle(safe.begin(), safe.end(), shuffle_rng);
     response.data["safe"] = safe;
     response.data["adult"] = user_is_adult(username);
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
@@ -6394,8 +6265,7 @@ ApiResponse handleGetAvatarPool(GameConfigCache& config_cache, const json& body,
 // the rectangle is the portrait's draw box, not a mask.
 ApiResponse handleGetPortraitFrames(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token)
+                                    const ClientInfo& client)
 {
     (void)body; (void)client;
     ApiResponse response;
@@ -6404,7 +6274,6 @@ ApiResponse handleGetPortraitFrames(GameConfigCache& config_cache, const json& b
         return response;
     }
     response.data = config_cache.getPortraitFrames();
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
@@ -6412,8 +6281,7 @@ ApiResponse handleGetPortraitFrames(GameConfigCache& config_cache, const json& b
 // very first pick, which is the creation flow.
 ApiResponse handleSetCharacterAvatar(GameConfigCache& config_cache, const json& body,
                                      const std::optional<std::string>& username,
-                                     const ClientInfo& client,
-                                     const std::optional<std::string>& new_token)
+                                     const ClientInfo& client)
 {
     (void)config_cache; (void)client;
     ApiResponse response;
@@ -6474,7 +6342,6 @@ ApiResponse handleSetCharacterAvatar(GameConfigCache& config_cache, const json& 
     response.data["avatar_safe_id"] = safe_id;
     response.data["avatar_changed_at"] = now;
     response.data["avatar_url"] = resolve_avatar_url(character_id, user_is_adult(username));
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
@@ -6487,7 +6354,6 @@ ApiResponse handleSetCharacterAvatar(GameConfigCache& config_cache, const json& 
 void handle_upload_character_avatar_async(
     const json& body,
     const std::optional<std::string>& username,
-    const std::optional<std::string>& new_token,
     uWS::HttpResponse<false>* res,
     const std::shared_ptr<std::atomic<bool>>& aborted,
     avatar_runtime& runtime) {
@@ -6598,7 +6464,6 @@ void handle_upload_character_avatar_async(
     context->res = res;
     context->loop = uWS::Loop::get();
     context->aborted = aborted;
-    context->new_token = new_token;
 
     if (!runtime.uploads.try_begin(static_cast<int>(character_id))) {
         ApiResponse response;
@@ -6626,7 +6491,6 @@ void handle_upload_character_avatar_async(
         runtime.uploads.finish(static_cast<int>(character_id));
         ApiResponse response;
         response.error = "server_busy";
-        if (new_token) response.data["token"] = *new_token;
         respond_now(response);
     }
 }
@@ -6636,7 +6500,6 @@ void handle_upload_character_avatar_async(
 // the Cloudflare purge are queued on the maintenance pool.
 ApiResponse handle_remove_custom_avatar(const json& body,
                                         const std::optional<std::string>& username,
-                                        const std::optional<std::string>& new_token,
                                         avatar_runtime& runtime) {
     ApiResponse response;
     if (!username) {
@@ -6681,7 +6544,6 @@ ApiResponse handle_remove_custom_avatar(const json& body,
             runtime.uploads.finish(static_cast<int>(character_id));
             response.data["result"] = "no_custom";
             response.data["avatar_url"] = resolve_avatar_url(character_id, true);
-            if (new_token) response.data["token"] = *new_token;
             return response;
         }
 
@@ -6712,7 +6574,6 @@ ApiResponse handle_remove_custom_avatar(const json& body,
         response.data["avatar_storage"] = "local";
         response.data["avatar_changed_at"] = now;
         response.data["avatar_url"] = resolve_avatar_url(character_id, true);
-        if (new_token) response.data["token"] = *new_token;
         return response;
     } catch (const std::exception& e) {
         runtime.uploads.finish(static_cast<int>(character_id));
@@ -6724,8 +6585,7 @@ ApiResponse handle_remove_custom_avatar(const json& body,
 
 ApiResponse handleAcknowledgeLandPatent(GameConfigCache& config_cache, const json& body,
                                          const std::optional<std::string>& username,
-                                         const ClientInfo& client,
-                                         const std::optional<std::string>& new_token)
+                                         const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -6753,14 +6613,12 @@ ApiResponse handleAcknowledgeLandPatent(GameConfigCache& config_cache, const jso
         response.error = std::string("Failed to acknowledge land patent: ") + e.what();
     }
 
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleGetBaronies(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -6829,9 +6687,6 @@ ApiResponse handleGetBaronies(GameConfigCache& config_cache, const json& body,
                   });
         response.data["baronies"] = baronies_list;
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleGetBaronies", e.what());
         response.error = std::string("Failed to fetch baronies: ") + e.what();
@@ -6846,8 +6701,7 @@ ApiResponse handleGetBaronies(GameConfigCache& config_cache, const json& body,
  */
 ApiResponse handleGetBaronyMembers(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token)
+                                   const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -6899,7 +6753,6 @@ ApiResponse handleGetBaronyMembers(GameConfigCache& config_cache, const json& bo
             members_arr.push_back(std::move(entry));
         }
         response.data["members"] = members_arr;
-        if (new_token) response.data["token"] = *new_token;
     } catch (const std::exception& e) {
         log_error("handleGetBaronyMembers", e.what());
         response.error = std::string("Failed to fetch barony members: ") + e.what();
@@ -6947,8 +6800,7 @@ void checkBaronPromotion(int barony_id) {
 
 ApiResponse handleJoinBarony(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -7058,9 +6910,6 @@ ApiResponse handleJoinBarony(GameConfigCache& config_cache, const json& body,
         response.data["game_phase"] = "sandbox";
         response.data["base_unlocked"] = true;
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleJoinBarony", e.what());
         response.error = std::string("Failed to join barony: ") + e.what();
@@ -7071,8 +6920,7 @@ ApiResponse handleJoinBarony(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleCreateBarony(GameConfigCache& config_cache, const json& body,
                                  const std::optional<std::string>& username,
-                                 const ClientInfo& client,
-                                 const std::optional<std::string>& new_token)
+                                 const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -7210,9 +7058,6 @@ ApiResponse handleCreateBarony(GameConfigCache& config_cache, const json& body,
         response.data["safe_name_id"] = safe_name_id;
         response.data["accepts_minors"] = accepts_minors;
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleCreateBarony", e.what());
         response.error = std::string("Failed to create barony: ") + e.what();
@@ -7223,8 +7068,7 @@ ApiResponse handleCreateBarony(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleStartBaronTrack(GameConfigCache& config_cache, const json& body,
                                   const std::optional<std::string>& username,
-                                  const ClientInfo& client,
-                                  const std::optional<std::string>& new_token)
+                                  const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -7318,9 +7162,6 @@ ApiResponse handleStartBaronTrack(GameConfigCache& config_cache, const json& bod
         response.data["honor_name"] = honor_name;
         response.data["safe_barony_name_id"] = safe_name_id;
 
-        if (new_token) {
-            response.data["token"] = *new_token;
-        }
     } catch (const std::exception& e) {
         log_error("handleStartBaronTrack", e.what());
         response.error = std::string("Failed to start baron track: ") + e.what();
@@ -7336,8 +7177,7 @@ ApiResponse handleStartBaronTrack(GameConfigCache& config_cache, const json& bod
  */
 ApiResponse handleFoundFreehold(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token)
+                                const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -7381,7 +7221,6 @@ ApiResponse handleFoundFreehold(GameConfigCache& config_cache, const json& body,
         response.data["fiefdom_id"] = fiefdom_id;
         response.data["game_phase"] = "freehold";
         response.data["base_unlocked"] = true;
-        if (new_token) response.data["token"] = *new_token;
     } catch (const std::exception& e) {
         log_error("handleFoundFreehold", e.what());
         response.error = std::string("Failed to found freehold: ") + e.what();
@@ -7398,8 +7237,7 @@ ApiResponse handleFoundFreehold(GameConfigCache& config_cache, const json& body,
  */
 ApiResponse handleLeaveBarony(GameConfigCache& config_cache, const json& body,
                               const std::optional<std::string>& username,
-                              const ClientInfo& client,
-                              const std::optional<std::string>& new_token)
+                              const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -7496,7 +7334,6 @@ ApiResponse handleLeaveBarony(GameConfigCache& config_cache, const json& body,
            << character_id >> [&](std::string p) { new_phase = p; };
         response.data["game_phase"] = new_phase;
         response.data["left_barony_id"] = barony_id;
-        if (new_token) response.data["token"] = *new_token;
     } catch (const std::exception& e) {
         log_error("handleLeaveBarony", e.what());
         response.error = std::string("Failed to leave barony: ") + e.what();
@@ -7511,8 +7348,7 @@ ApiResponse handleLeaveBarony(GameConfigCache& config_cache, const json& body,
  */
 ApiResponse handleApplyForMesneLord(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token)
+                                    const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -7619,7 +7455,6 @@ ApiResponse handleApplyForMesneLord(GameConfigCache& config_cache, const json& b
         response.data["fiefdom_id"] = fiefdom_id;
         response.data["game_phase"] = "sandbox";
         response.data["base_unlocked"] = true;
-        if (new_token) response.data["token"] = *new_token;
     } catch (const std::exception& e) {
         log_error("handleApplyForMesneLord", e.what());
         response.error = std::string("Failed to apply for mesne lord: ") + e.what();
@@ -7629,8 +7464,7 @@ ApiResponse handleApplyForMesneLord(GameConfigCache& config_cache, const json& b
 
 ApiResponse handleGetLetters(GameConfigCache& config_cache, const json& body,
                              const std::optional<std::string>& username,
-                             const ClientInfo& client,
-                             const std::optional<std::string>& new_token)
+                             const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -7661,7 +7495,6 @@ ApiResponse handleGetLetters(GameConfigCache& config_cache, const json& body,
             });
         }
         response.data["letters"] = letters_arr;
-        if (new_token) response.data["token"] = *new_token;
     } catch (const std::exception& e) {
         log_error("handleGetLetters", e.what());
         response.error = std::string("Failed to get letters: ") + e.what();
@@ -7671,8 +7504,7 @@ ApiResponse handleGetLetters(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleMarkLetterRead(GameConfigCache& config_cache, const json& body,
                                  const std::optional<std::string>& username,
-                                 const ClientInfo& client,
-                                 const std::optional<std::string>& new_token)
+                                 const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -7703,7 +7535,6 @@ ApiResponse handleMarkLetterRead(GameConfigCache& config_cache, const json& body
             return response;
         }
         response.data["result"] = "read";
-        if (new_token) response.data["token"] = *new_token;
     } catch (const std::exception& e) {
         log_error("handleMarkLetterRead", e.what());
         response.error = std::string("Failed to mark letter read: ") + e.what();
@@ -7713,8 +7544,7 @@ ApiResponse handleMarkLetterRead(GameConfigCache& config_cache, const json& body
 
 ApiResponse handleGetBuildingConfigs(GameConfigCache& config_cache, const nlohmann::json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token)
+                                      const ClientInfo& client)
 {
     ApiResponse response;
 
@@ -7793,9 +7623,6 @@ ApiResponse handleGetBuildingConfigs(GameConfigCache& config_cache, const nlohma
     }
     response.data["build_order"] = build_order;
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
 
     return response;
 }
@@ -7954,8 +7781,7 @@ retinue_db::recovery_settings recovery_settings_for(GameConfigCache& config_cach
 
 ApiResponse handleCombatCreate(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -8179,16 +8005,12 @@ ApiResponse handleCombatCreate(GameConfigCache& config_cache, const json& body,
         response.data["tier"] = opportunity.value("tier", 1);
     }
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
 ApiResponse handleCombatJoin(GameConfigCache& config_cache, const json& body,
                              const std::optional<std::string>& username,
-                             const ClientInfo& client,
-                             const std::optional<std::string>& new_token)
+                             const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -8222,16 +8044,12 @@ ApiResponse handleCombatJoin(GameConfigCache& config_cache, const json& body,
     response.data["match_code"] = match->code();
     response.data["mode"] = match->mode();
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
 ApiResponse handleCombatList(GameConfigCache& config_cache, const json& body,
                              const std::optional<std::string>& username,
-                             const ClientInfo& client,
-                             const std::optional<std::string>& new_token)
+                             const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -8239,16 +8057,12 @@ ApiResponse handleCombatList(GameConfigCache& config_cache, const json& body,
         return response;
     }
     response.data["matches"] = g_combat_manager.list_lobby_matches();
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
 ApiResponse handleCombatMatchmaking(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token)
+                                    const ClientInfo& client)
 {
     // PvP matchmaking (challenges/acceptances/handicaps) is a later milestone.
     ApiResponse response;
@@ -8347,8 +8161,7 @@ nlohmann::json authored_combatant_clips(const std::string& class_id,
 
 ApiResponse handleCombatGetConfigs(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token)
+                                   const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -8482,9 +8295,6 @@ ApiResponse handleCombatGetConfigs(GameConfigCache& config_cache, const json& bo
     response.data["maps"] = maps;
     response.data["opportunities"] = opportunities;
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
@@ -8494,8 +8304,7 @@ ApiResponse handleCombatGetConfigs(GameConfigCache& config_cache, const json& bo
 // `offering_id` back to combatCreate, which re-derives and validates it.
 ApiResponse handleGetCombatOfferings(GameConfigCache& config_cache, const json& body,
                                      const std::optional<std::string>& username,
-                                     const ClientInfo& client,
-                                     const std::optional<std::string>& new_token)
+                                     const ClientInfo& client)
 {
     ApiResponse response;
     (void)client;
@@ -8528,9 +8337,6 @@ ApiResponse handleGetCombatOfferings(GameConfigCache& config_cache, const json& 
     response.data["tiers"] = std::move(tiers);
     response.data["offerings"] = std::move(offerings);
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
@@ -8548,8 +8354,7 @@ bool is_valid_cosmetic_slot(const std::string& slot) {
 
 ApiResponse handleGetStore(GameConfigCache& config_cache, const json& body,
                            const std::optional<std::string>& username,
-                           const ClientInfo& client,
-                           const std::optional<std::string>& new_token)
+                           const ClientInfo& client)
 {
     ApiResponse response;
     (void)client;
@@ -8570,14 +8375,12 @@ ApiResponse handleGetStore(GameConfigCache& config_cache, const json& body,
     auto& db = Database::getInstance().gameDB();
     response.data["platinum"] = cosmetics_db::get_platinum(db, character_id);
     response.data["owned"] = cosmetics_db::owned_cosmetics(db, character_id);
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleGetCosmetics(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
     (void)config_cache;
@@ -8596,14 +8399,12 @@ ApiResponse handleGetCosmetics(GameConfigCache& config_cache, const json& body,
     response.data["owned"] = cosmetics_db::owned_cosmetics(db, character_id);
     response.data["loadout"] = cosmetics_db::get_loadout(db, character_id);
     response.data["platinum"] = cosmetics_db::get_platinum(db, character_id);
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handlePurchasePremiumItem(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token)
+                                      const ClientInfo& client)
 {
     ApiResponse response;
     (void)client;
@@ -8671,8 +8472,7 @@ ApiResponse handlePurchasePremiumItem(GameConfigCache& config_cache, const json&
 
 ApiResponse handlePurchasePlatinum(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token)
+                                   const ClientInfo& client)
 {
     ApiResponse response;
     (void)client;
@@ -8719,8 +8519,7 @@ ApiResponse handlePurchasePlatinum(GameConfigCache& config_cache, const json& bo
 
 ApiResponse handleSettlePlatinum(GameConfigCache& config_cache, const json& body,
                                  const std::optional<std::string>& username,
-                                 const ClientInfo& client,
-                                 const std::optional<std::string>& new_token)
+                                 const ClientInfo& client)
 {
     // Mock gateway webhook stand-in — the only place Platinum is minted.
     ApiResponse response;
@@ -8761,8 +8560,7 @@ ApiResponse handleSettlePlatinum(GameConfigCache& config_cache, const json& body
 
 ApiResponse handleEquipCosmetic(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token)
+                                const ClientInfo& client)
 {
     ApiResponse response;
     (void)client;
@@ -8809,8 +8607,7 @@ ApiResponse handleEquipCosmetic(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleDeassignCosmetic(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token)
+                                   const ClientInfo& client)
 {
     ApiResponse response;
     (void)config_cache;
@@ -8840,8 +8637,7 @@ ApiResponse handleDeassignCosmetic(GameConfigCache& config_cache, const json& bo
 
 ApiResponse handleRefundPremiumItem(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token)
+                                    const ClientInfo& client)
 {
     // Refunds revoke (rts_design.md §15.4/§15.8): the item is marked revoked and
     // cleared from any loadout slot; no Platinum is credited. Server-authoritative
@@ -8883,8 +8679,7 @@ ApiResponse handleRefundPremiumItem(GameConfigCache& config_cache, const json& b
 
 ApiResponse handleGetRetinue(GameConfigCache& config_cache, const json& body,
                              const std::optional<std::string>& username,
-                             const ClientInfo& client,
-                             const std::optional<std::string>& new_token)
+                             const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -8951,9 +8746,6 @@ ApiResponse handleGetRetinue(GameConfigCache& config_cache, const json& body,
         {"available", (capacity - recruited > 0) ? (capacity - recruited) : 0}
     };
 
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
@@ -8962,8 +8754,7 @@ ApiResponse handleGetRetinue(GameConfigCache& config_cache, const json& body,
 // are deterministic from (character_id, hour bucket), never stored.
 ApiResponse handleListRecruitCandidates(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token)
+                                        const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -9020,9 +8811,6 @@ ApiResponse handleListRecruitCandidates(GameConfigCache& config_cache, const jso
         {"total", capacity}, {"recruited", recruited},
         {"available", (capacity - recruited > 0) ? (capacity - recruited) : 0}
     };
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
@@ -9033,8 +8821,7 @@ ApiResponse handleListRecruitCandidates(GameConfigCache& config_cache, const jso
 // headshot uniqueness are a generation-time property, not a server gate.
 ApiResponse handleHireRecruit(GameConfigCache& config_cache, const json& body,
                               const std::optional<std::string>& username,
-                              const ClientInfo& client,
-                              const std::optional<std::string>& new_token)
+                              const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -9121,9 +8908,6 @@ ApiResponse handleHireRecruit(GameConfigCache& config_cache, const json& body,
         {"total", capacity}, {"recruited", recruited + 1},
         {"available", (capacity - recruited - 1 > 0) ? (capacity - recruited - 1) : 0}
     };
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
@@ -9132,8 +8916,7 @@ ApiResponse handleHireRecruit(GameConfigCache& config_cache, const json& body,
 // members in their new order (a full permutation of the current roster).
 ApiResponse handleSetRetinuePriority(GameConfigCache& config_cache, const json& body,
                                      const std::optional<std::string>& username,
-                                     const ClientInfo& client,
-                                     const std::optional<std::string>& new_token)
+                                     const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) {
@@ -9169,9 +8952,6 @@ ApiResponse handleSetRetinuePriority(GameConfigCache& config_cache, const json& 
         members.push_back({{"id", m.id}, {"priority", m.priority}});
     }
     response.data["members"] = members;
-    if (new_token) {
-        response.data["token"] = *new_token;
-    }
     return response;
 }
 
@@ -9225,8 +9005,7 @@ static json building_type_config(GameConfigCache& config_cache, const std::strin
 
 ApiResponse handleGetTechTrees(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9267,14 +9046,12 @@ ApiResponse handleGetTechTrees(GameConfigCache& config_cache, const json& body,
            };
     }
     response.data["buildings"] = buildings;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleLearnTechNode(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token)
+                                const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9345,7 +9122,6 @@ ApiResponse handleLearnTechNode(GameConfigCache& config_cache, const json& body,
             response.data["node_id"] = node_id;
             response.data["tech_xp"] = xp - cost;
             response.data["tech_nodes"] = node_json;
-            if (new_token) response.data["token"] = *new_token;
             return response;
         }
     }
@@ -9355,8 +9131,7 @@ ApiResponse handleLearnTechNode(GameConfigCache& config_cache, const json& body,
 
 ApiResponse handleStartForgeOrder(GameConfigCache& config_cache, const json& body,
                                   const std::optional<std::string>& username,
-                                  const ClientInfo& client,
-                                  const std::optional<std::string>& new_token)
+                                  const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9451,14 +9226,12 @@ ApiResponse handleStartForgeOrder(GameConfigCache& config_cache, const json& bod
     db << "UPDATE fiefdom_buildings SET forge_order = ? WHERE id = ?;"
        << order.dump() << building_id;
     response.data["forge_order"] = order;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleGetRetinueGear(GameConfigCache& config_cache, const json& body,
                                  const std::optional<std::string>& username,
-                                 const ClientInfo& client,
-                                 const std::optional<std::string>& new_token)
+                                 const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9507,14 +9280,12 @@ ApiResponse handleGetRetinueGear(GameConfigCache& config_cache, const json& body
     }
     response.data["armory"] = armory;
     response.data["storage"] = storage;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleEquipGear(GameConfigCache& config_cache, const json& body,
                             const std::optional<std::string>& username,
-                            const ClientInfo& client,
-                            const std::optional<std::string>& new_token)
+                            const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9594,14 +9365,12 @@ ApiResponse handleEquipGear(GameConfigCache& config_cache, const json& body,
     response.data["member_id"] = member_id;
     response.data["slot"] = slot;
     response.data["item_id"] = item_id;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleDeassignGear(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
-                               const ClientInfo& client,
-                               const std::optional<std::string>& new_token)
+                               const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9645,14 +9414,12 @@ ApiResponse handleDeassignGear(GameConfigCache& config_cache, const json& body,
     response.data["member_id"] = member_id;
     response.data["slot"] = slot;
     response.data["item_id"] = item_id;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleSellItem(GameConfigCache& config_cache, const json& body,
                            const std::optional<std::string>& username,
-                           const ClientInfo& client,
-                           const std::optional<std::string>& new_token)
+                           const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9700,14 +9467,12 @@ ApiResponse handleSellItem(GameConfigCache& config_cache, const json& body,
         db << "UPDATE fiefdoms SET gold = gold + ? WHERE id = ?;" << value_gold << fiefdom_id;
     }
     response.data["gold"] = value_gold;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleBuyGearCity(GameConfigCache& config_cache, const json& body,
                               const std::optional<std::string>& username,
-                              const ClientInfo& client,
-                              const std::optional<std::string>& new_token)
+                              const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9763,14 +9528,12 @@ ApiResponse handleBuyGearCity(GameConfigCache& config_cache, const json& body,
     response.data["item_id"] = item_id;
     response.data["armory_id"] = db.last_insert_rowid();
     response.data["gold"] = city_price;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleHireTeacher(GameConfigCache& config_cache, const json& body,
                               const std::optional<std::string>& username,
-                              const ClientInfo& client,
-                              const std::optional<std::string>& new_token)
+                              const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9825,14 +9588,12 @@ ApiResponse handleHireTeacher(GameConfigCache& config_cache, const json& body,
     json tr = {{"grant_xp", grant_xp}, {"start_ts", now}, {"duration_hours", hours}};
     db << "UPDATE fiefdom_buildings SET training = ? WHERE id = ?;" << tr.dump() << building_id;
     response.data["training"] = tr;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
 ApiResponse handleApplyBookItem(GameConfigCache& config_cache, const json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token)
+                                const ClientInfo& client)
 {
     ApiResponse response;
     if (!username) { response.needs_auth = true; return response; }
@@ -9897,7 +9658,6 @@ ApiResponse handleApplyBookItem(GameConfigCache& config_cache, const json& body,
     db << "UPDATE fiefdom_buildings SET training = ? WHERE id = ?;" << tr.dump() << building_id;
     response.data["training"] = tr;
     response.data["item_id"] = item_id;
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
@@ -9978,7 +9738,7 @@ void handleApiRequest(GameConfigCache& config_cache, auto* res, auto* req,
             }
             increment_request_count();
             handle_upload_character_avatar_async(
-                upload_body, upload_auth.username, upload_auth.new_token, res, aborted, avatar_services);
+                upload_body, upload_auth.username, res, aborted, avatar_services);
             return;
         }
 
@@ -10017,14 +9777,14 @@ void handleApiRequest(GameConfigCache& config_cache, auto* res, auto* req,
                 if (PUBLIC_ENDPOINTS.count(endpoint)) {
                     ApiResponse response;
                     if (endpoint == "createAccount") {
-                        response = handleCreateAccount(config_cache, body, std::nullopt, client, std::nullopt);
+                        response = handleCreateAccount(config_cache, body, std::nullopt, client);
                     } else if (endpoint == "getRegistrationConfig") {
                         response = handleGetRegistrationConfig(config_cache, body, std::nullopt,
-                                                               client, std::nullopt);
+                                                               client);
                     } else if (endpoint == "getTexts") {
-                        response = handleGetTexts(config_cache, body, std::nullopt, client, std::nullopt);
+                        response = handleGetTexts(config_cache, body, std::nullopt, client);
                     } else if (endpoint == "getUITextures") {
-                        response = handleGetUITextures(config_cache, body, std::nullopt, client, std::nullopt);
+                        response = handleGetUITextures(config_cache, body, std::nullopt, client);
                     }
                     respond(response);
                     return;
@@ -10064,14 +9824,17 @@ void handleApiRequest(GameConfigCache& config_cache, auto* res, auto* req,
                 }
                 if (endpoint == "removeCustomAvatar") {
                     respond(handle_remove_custom_avatar(
-                        body, auth_result.username, auth_result.new_token, avatar_services));
+                        body, auth_result.username, avatar_services));
                     return;
                 }
 
                 auto handlers = getEndpointHandlers(config_cache);
                 if (handlers.count(endpoint)) {
                     ApiResponse response = handlers[endpoint](
-                        config_cache, body, auth_result.username, client, auth_result.new_token);
+                        config_cache, body, auth_result.username, client);
+                    if (auth_result.access_token) {
+                        response.session = api_session{*auth_result.access_token};
+                    }
                     if (endpoint == "login") {
                         if (auth_result.refresh_token) response.refresh_token = *auth_result.refresh_token;
                         response.no_store = true;

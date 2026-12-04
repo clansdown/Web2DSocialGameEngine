@@ -1,6 +1,11 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <string>
+
+struct api_session {
+    std::string access_token;
+};
 
 struct ApiResponse {
     nlohmann::json data;
@@ -8,6 +13,9 @@ struct ApiResponse {
     std::optional<std::string> error_code;
     bool needs_auth = false;
     bool auth_failed = false;
+
+    // Serialized under "session" only when an access token was issued.
+    std::optional<api_session> session;
 
     // Transport-only fields. They are never serialized into the JSON body.
     std::optional<std::string> refresh_token;
@@ -23,6 +31,9 @@ struct ApiResponse {
         if (error_code) result["error_code"] = *error_code;
         result["needs_auth"] = needs_auth;
         result["auth_failed"] = auth_failed;
+        if (session) {
+            result["session"] = {{"access_token", session->access_token}};
+        }
         return result;
     }
 };

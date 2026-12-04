@@ -12,6 +12,7 @@
  * Usage: node tools/translation_smoke.mjs --port 3394
  */
 import { readFileSync } from 'node:fs';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
@@ -67,9 +68,16 @@ async function make_user(tag, language, is_adult = true) {
   if (language) body.language = language;
   if (invite_index < invite_codes.length) body.invitation_code = invite_codes[invite_index++];
   const acct = await post('createAccount', body);
-  if (!acct.data && !acct.token) fail(`createAccount(${tag}): ${JSON.stringify(acct)}`);
+  if (!acct.session?.access_token) fail(`createAccount(${tag}): ${JSON.stringify(acct)}`);
+  await create_character_for_account({
+    base,
+    token: acct.session?.access_token,
+    word1: w1[0],
+    word2: w2[0],
+    sex: 'male'
+  });
   const login = await post('login', { auth: { username, password } });
-  const token = login.data?.token ?? login.token;
+  const token = login.session?.access_token;
   const character_id = login.data?.characters?.[0]?.id;
   if (!token || !character_id) fail(`login(${tag}): ${JSON.stringify(login)}`);
   return {

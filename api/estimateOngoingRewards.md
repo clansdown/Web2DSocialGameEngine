@@ -39,8 +39,7 @@ recomputes and enforces the actual payout when the game completes.
     "base_silver_pence": 12,
     "reward_multiplier": 0.5,
     "pool": { "full": 0, "half": 4 }
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 

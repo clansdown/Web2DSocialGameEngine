@@ -49,8 +49,7 @@ Execute any registered action with validation.
       }
     ],
     "action_timestamp": 1757520000
-  },
-  "token": "new-token-if-refreshed"
+  }
 }
 ```
 

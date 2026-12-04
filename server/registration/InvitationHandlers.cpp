@@ -16,11 +16,6 @@ namespace {
 
 using json = nlohmann::json;
 
-ApiResponse with_token(ApiResponse response, const std::optional<std::string>& new_token) {
-    if (new_token) response.data["token"] = *new_token;
-    return response;
-}
-
 std::int64_t account_id_for(const std::optional<std::string>& username) {
     if (!username) return 0;
     return staff::account_id_for_username(*username).value_or(0);
@@ -65,12 +60,10 @@ staff::staff_context resolve_staff(const std::optional<std::string>& username,
 ApiResponse handleGetRegistrationConfig(GameConfigCache& config_cache,
                                         const nlohmann::json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token) {
+                                        const ClientInfo& client) {
     (void)body;
     (void)username;
     (void)client;
-    (void)new_token;
     ApiResponse response;
     const registration_settings settings =
         parse_registration_settings(config_cache.getRegistrationConfig());
@@ -88,8 +81,7 @@ namespace {
 ApiResponse handle_get_invitation_status(GameConfigCache& config_cache,
                                          const nlohmann::json& body,
                                          const std::optional<std::string>& username,
-                                         const ClientInfo& client,
-                                         const std::optional<std::string>& new_token) {
+                                         const ClientInfo& client) {
     (void)body;
     (void)client;
     ApiResponse response;
@@ -122,14 +114,13 @@ ApiResponse handle_get_invitation_status(GameConfigCache& config_cache,
         codes.push_back(invitation_to_json(record, false));
     }
     response.data["codes"] = std::move(codes);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handle_create_invitation_code(GameConfigCache& config_cache,
                                           const nlohmann::json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     (void)body;
     (void)client;
     ApiResponse response;
@@ -153,13 +144,12 @@ ApiResponse handle_create_invitation_code(GameConfigCache& config_cache,
     }
     response.data["invitation"] = invitation_to_json(*record, false);
     response.data["code"] = display_invitation_code(record->code);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handle_staff_list_invitation_codes(
     GameConfigCache& config_cache, const nlohmann::json& body,
-    const std::optional<std::string>& username, const ClientInfo& client,
-    const std::optional<std::string>& new_token) {
+    const std::optional<std::string>& username, const ClientInfo& client) {
     (void)client;
     ApiResponse response;
     const staff::staff_context context = resolve_staff(username, response);
@@ -195,13 +185,12 @@ ApiResponse handle_staff_list_invitation_codes(
              {"query_present", !filter.query.empty()}});
     }
     response.data["codes"] = std::move(codes);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handle_staff_create_invitation_code(
     GameConfigCache& config_cache, const nlohmann::json& body,
-    const std::optional<std::string>& username, const ClientInfo& client,
-    const std::optional<std::string>& new_token) {
+    const std::optional<std::string>& username, const ClientInfo& client) {
     (void)client;
     ApiResponse response;
     const staff::staff_context context = resolve_staff(username, response);
@@ -242,13 +231,12 @@ ApiResponse handle_staff_create_invitation_code(
         response.data["invitation"] = {{"id", draft.id},
                                         {"code", display_invitation_code(draft.code)}};
     }
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handle_staff_revoke_invitation_code(
     GameConfigCache& config_cache, const nlohmann::json& body,
-    const std::optional<std::string>& username, const ClientInfo& client,
-    const std::optional<std::string>& new_token) {
+    const std::optional<std::string>& username, const ClientInfo& client) {
     (void)client;
     ApiResponse response;
     const staff::staff_context context = resolve_staff(username, response);
@@ -293,7 +281,7 @@ ApiResponse handle_staff_revoke_invitation_code(
     if (auto record = InvitationStore::instance().find_by_id(code_id)) {
         response.data["invitation"] = invitation_to_json(*record, true);
     }
-    return with_token(response, new_token);
+    return response;
 }
 
 }  // namespace
@@ -301,9 +289,8 @@ ApiResponse handle_staff_revoke_invitation_code(
 void register_invitation_handlers(std::unordered_map<std::string, ApiHandler>& handlers) {
     auto reg = [&](const std::string& name, auto fn) {
         handlers[name] = [fn](GameConfigCache& c, const nlohmann::json& b,
-                              const std::optional<std::string>& u, const ClientInfo& cl,
-                              const std::optional<std::string>& t) {
-            return fn(c, b, u, cl, t);
+                              const std::optional<std::string>& u, const ClientInfo& cl) {
+            return fn(c, b, u, cl);
         };
     };
     reg("getInvitationStatus", handle_get_invitation_status);

@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 function arg(name, fallback) {
@@ -62,9 +63,16 @@ async function create(name) {
     word1: words1[0],
     word2: words2[0]
   });
-  if (created.error || !created.data?.token) fail(`createAccount ${name}: ${JSON.stringify(created)}`);
+  if (created.error || !created.session?.access_token) fail(`createAccount ${name}: ${JSON.stringify(created)}`);
+  await create_character_for_account({
+    base,
+    token: created.session?.access_token,
+    word1: words1[0],
+    word2: words2[0],
+    sex: 'male'
+  });
   const login = await post('login', { auth: { username, password } });
-  const token = login.data?.token;
+  const token = login.session?.access_token;
   const character = login.data?.characters?.[0];
   const character_id = character?.id;
   if (!token || !character_id) fail(`login ${name}: ${JSON.stringify(login)}`);

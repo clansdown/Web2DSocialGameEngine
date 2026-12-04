@@ -19,7 +19,7 @@
   import WeedingMainMenu from './weeding/WeedingMainMenu.svelte';
   import TowerDefenseOngoing from './tower_defense/TowerDefenseOngoing.svelte';
   import WeedingOngoing from './weeding/WeedingOngoing.svelte';
-  import MiniGameHomeButton from './MiniGameHomeButton.svelte';
+  import HomeButton from '../components/HomeButton.svelte';
 
   const ARCHETYPE_TO_GAME: Record<string, string> = {
     wolf_warden: 'tower_defense',
@@ -106,7 +106,7 @@
 {:else if inCampaign}
   <div class="container py-5">
     <div class="mb-4">
-      <MiniGameHomeButton {onHome} />
+      <HomeButton {onHome} />
     </div>
     <div class="alert alert-warning">{texts['ui_minigame_no_track'] || ''}</div>
   </div>
@@ -125,7 +125,7 @@
 {:else if loading}
   <div class="container py-4">
     <div class="mb-4">
-      <MiniGameHomeButton {onHome} />
+      <HomeButton {onHome} />
     </div>
     <div class="d-flex justify-content-center py-5">
       <div class="spinner-border" role="status">
@@ -136,7 +136,7 @@
 {:else if loadError}
   <div class="container py-4">
     <div class="mb-4">
-      <MiniGameHomeButton {onHome} />
+      <HomeButton {onHome} />
     </div>
     <div class="alert alert-danger">{texts['ui_minigame_load_error'] ?? ''}</div>
   </div>
@@ -144,7 +144,7 @@
   <div class="container py-4">
     <div class="d-flex align-items-center mb-4">
       <div class="me-3">
-        <MiniGameHomeButton {onHome} />
+        <HomeButton {onHome} />
       </div>
       <h2 class="mb-0">{texts['ui_minigame_select_title'] || ''}</h2>
     </div>

@@ -1,18 +1,22 @@
 <script lang="ts">
   /**
-   * Shared mini-game navigation button that always returns to the hub grid.
+   * Shared navigation button that always returns to the hub grid.
    *
    * The label comes from the text system. A small house icon keeps the control
    * recognizable across languages.
+   *
+   * @param onHome - Returns to the hub grid
+   * @param class - Optional additional Bootstrap classes for size/spacing
    */
   import { loadText } from '../lib/text';
   import { language, currentCharacter } from '../lib/stores';
 
   interface Props {
     onHome: () => void;
+    class?: string;
   }
 
-  let { onHome }: Props = $props();
+  let { onHome, class: extra_class = '' }: Props = $props();
 
   let label = $state('');
 
@@ -35,7 +39,7 @@
 
 <button
   type="button"
-  class="btn btn-outline-secondary d-inline-flex align-items-center gap-1"
+  class="btn btn-outline-secondary d-inline-flex align-items-center gap-1 {extra_class}"
   title={label}
   aria-label={label}
   onclick={onHome}

@@ -11,6 +11,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 function arg(name, fallback) {
@@ -47,9 +48,16 @@ const password = 'smoke_pass_123';
 const acct = await post('createAccount', {
   username, password, word1: words1[0], word2: words2[0]
 });
-if (!acct.data && !acct.token) throw new Error(`createAccount failed: ${JSON.stringify(acct)}`);
+if (!acct.session?.access_token) throw new Error(`createAccount failed: ${JSON.stringify(acct)}`);
+await create_character_for_account({
+  base,
+  token: acct.session?.access_token,
+  word1: words1[0],
+  word2: words2[0],
+  sex: 'male'
+});
 const login = await post('login', { auth: { username, password } });
-const token = login.data?.token ?? login.token;
+const token = login.session?.access_token;
 const character = login.data?.characters?.[0];
 if (!token || !character) throw new Error(`login failed: ${JSON.stringify(login)}`);
 const auth = { username, token };

@@ -20,11 +20,6 @@ using json = nlohmann::json;
 using staff::StaffStore;
 using staff::staff_context;
 
-ApiResponse with_token(ApiResponse response, const std::optional<std::string>& new_token) {
-    if (new_token) response.data["token"] = *new_token;
-    return response;
-}
-
 staff_context resolve_staff(const std::optional<std::string>& username, ApiResponse& response) {
     if (!username) {
         response.needs_auth = true;
@@ -263,8 +258,7 @@ void journal_support_action(const staff_context& context, const std::string& act
     }
 }
 
-ApiResponse staff_action_response(const staff::staff_action_result& result,
-                                 const std::optional<std::string>& new_token) {
+ApiResponse staff_action_response(const staff::staff_action_result& result) {
     ApiResponse response;
     if (!result.ok) {
         response.error = result.error;
@@ -272,7 +266,7 @@ ApiResponse staff_action_response(const staff::staff_action_result& result,
     }
     response.data = result.data;
     response.data["action_id"] = result.action_id;
-    return with_token(response, new_token);
+    return response;
 }
 
 }  // namespace
@@ -281,8 +275,7 @@ ApiResponse staff_action_response(const staff::staff_action_result& result,
 
 ApiResponse handleGetSupportContext(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token) {
+                                    const ClientInfo& client) {
     (void)config_cache;
     (void)body;
     (void)client;
@@ -299,13 +292,12 @@ ApiResponse handleGetSupportContext(GameConfigCache& config_cache, const json& b
     response.data["support_locked"] = staff::account_is_support_locked(*account_id);
     response.data["unread_tickets"] = StaffStore::instance().unread_tickets_for_player(*account_id);
     response.data["unread_notifications"] = StaffStore::instance().unread_notifications(*account_id);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleListSupportTickets(GameConfigCache& config_cache, const json& body,
                                      const std::optional<std::string>& username,
-                                     const ClientInfo& client,
-                                     const std::optional<std::string>& new_token) {
+                                     const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -331,13 +323,12 @@ ApiResponse handleListSupportTickets(GameConfigCache& config_cache, const json& 
     response.data["tickets"] = std::move(tickets);
     response.data["support_locked"] = staff::account_is_support_locked(*account_id);
     response.data["unread_notifications"] = StaffStore::instance().unread_notifications(*account_id);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleGetSupportTicket(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token) {
+                                   const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -365,13 +356,12 @@ ApiResponse handleGetSupportTicket(GameConfigCache& config_cache, const json& bo
     response.data["ticket"] = ticket_to_json(*ticket, false);
     response.data["messages"] = std::move(messages);
     response.data["support_locked"] = staff::account_is_support_locked(*account_id);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleCreateSupportTicket(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token) {
+                                      const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -436,13 +426,12 @@ ApiResponse handleCreateSupportTicket(GameConfigCache& config_cache, const json&
         }
     }
     response.data["ticket"] = ticket_to_json(*StaffStore::instance().get_ticket(ticket_id), false);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleReplySupportTicket(GameConfigCache& config_cache, const json& body,
                                      const std::optional<std::string>& username,
-                                     const ClientInfo& client,
-                                     const std::optional<std::string>& new_token) {
+                                     const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -496,13 +485,12 @@ ApiResponse handleReplySupportTicket(GameConfigCache& config_cache, const json& 
     }
     response.data["message_id"] = message_id;
     response.data["ticket"] = ticket_to_json(*StaffStore::instance().get_ticket(ticket_id), false);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleReopenSupportTicket(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token) {
+                                      const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -532,13 +520,12 @@ ApiResponse handleReopenSupportTicket(GameConfigCache& config_cache, const json&
     std::string error;
     StaffStore::instance().set_ticket_status(ticket_id, "awaiting_staff", error);
     response.data["ticket"] = ticket_to_json(*StaffStore::instance().get_ticket(ticket_id), false);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleGetNotifications(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token) {
+                                   const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -559,13 +546,12 @@ ApiResponse handleGetNotifications(GameConfigCache& config_cache, const json& bo
     response.data["notifications"] = std::move(notifications);
     response.data["unread"] = StaffStore::instance().unread_notifications(*account_id);
     response.data["support_locked"] = staff::account_is_support_locked(*account_id);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleMarkNotificationRead(GameConfigCache& config_cache, const json& body,
                                        const std::optional<std::string>& username,
-                                       const ClientInfo& client,
-                                       const std::optional<std::string>& new_token) {
+                                       const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -585,13 +571,12 @@ ApiResponse handleMarkNotificationRead(GameConfigCache& config_cache, const json
     }
     StaffStore::instance().mark_notification_read(*account_id, id);
     response.data["unread"] = StaffStore::instance().unread_notifications(*account_id);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleMarkAllNotificationsRead(GameConfigCache& config_cache, const json& body,
                                            const std::optional<std::string>& username,
-                                           const ClientInfo& client,
-                                           const std::optional<std::string>& new_token) {
+                                           const ClientInfo& client) {
     (void)config_cache;
     (void)body;
     (void)client;
@@ -607,15 +592,14 @@ ApiResponse handleMarkAllNotificationsRead(GameConfigCache& config_cache, const 
     }
     StaffStore::instance().mark_all_notifications_read(*account_id);
     response.data["unread"] = 0;
-    return with_token(response, new_token);
+    return response;
 }
 
 // ── Staff console ──────────────────────────────────────────────────────────
 
 ApiResponse handleStaffGetContext(GameConfigCache& config_cache, const json& body,
                                   const std::optional<std::string>& username,
-                                  const ClientInfo& client,
-                                  const std::optional<std::string>& new_token) {
+                                  const ClientInfo& client) {
     (void)body;
     (void)client;
     ApiResponse response;
@@ -642,13 +626,12 @@ ApiResponse handleStaffGetContext(GameConfigCache& config_cache, const json& bod
             {{"id", role.id}, {"name", role.name}, {"description", role.description},
              {"capabilities", role.capabilities}});
     }
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffListStaff(GameConfigCache& config_cache, const json& body,
                                  const std::optional<std::string>& username,
-                                 const ClientInfo& client,
-                                 const std::optional<std::string>& new_token) {
+                                 const ClientInfo& client) {
     (void)config_cache;
     (void)body;
     (void)client;
@@ -665,13 +648,12 @@ ApiResponse handleStaffListStaff(GameConfigCache& config_cache, const json& body
                            {"revoked_at", account.revoked_at}});
     }
     response.data["staff"] = std::move(entries);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffSetChatModerationMode(GameConfigCache& config_cache, const json& body,
                                              const std::optional<std::string>& username,
-                                             const ClientInfo& client,
-                                             const std::optional<std::string>& new_token) {
+                                             const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -681,13 +663,12 @@ ApiResponse handleStaffSetChatModerationMode(GameConfigCache& config_cache, cons
     const bool enabled = body.value("enabled", false);
     StaffStore::instance().set_chat_moderation_mode(context.account_id, enabled);
     response.data["chat_moderation_mode"] = enabled;
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffSearchAccounts(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token) {
+                                      const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -712,13 +693,12 @@ ApiResponse handleStaffSearchAccounts(GameConfigCache& config_cache, const json&
     response.data["accounts"] = std::move(accounts);
     staff::record_read_event(context, "read.account", "account_search", query.substr(0, 64),
                              std::string(), {{"query", query}});
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffGetAccount(GameConfigCache& config_cache, const json& body,
                                   const std::optional<std::string>& username,
-                                  const ClientInfo& client,
-                                  const std::optional<std::string>& new_token) {
+                                  const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -734,13 +714,12 @@ ApiResponse handleStaffGetAccount(GameConfigCache& config_cache, const json& bod
     response.data = std::move(account);
     staff::record_read_event(context, "read.account", "account", std::to_string(account_id),
                              std::string(), response.data);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffSetAdultStatus(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token) {
+                                      const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -763,14 +742,12 @@ ApiResponse handleStaffSetAdultStatus(GameConfigCache& config_cache, const json&
     request.reason = body.value("reason", std::string());
     request.parameters = {{"adult", body["adult"].get<bool>()},
                           {"method", body.value("method", std::string("customer_service"))}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffSetSocialRestriction(GameConfigCache& config_cache, const json& body,
                                             const std::optional<std::string>& username,
-                                            const ClientInfo& client,
-                                            const std::optional<std::string>& new_token) {
+                                            const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -788,14 +765,12 @@ ApiResponse handleStaffSetSocialRestriction(GameConfigCache& config_cache, const
     request.target_id = std::to_string(account_id);
     request.reason = body.value("reason", std::string());
     request.parameters = {{"restricted", body["restricted"].get<bool>()}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffSetSupportLock(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token) {
+                                      const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -813,14 +788,12 @@ ApiResponse handleStaffSetSupportLock(GameConfigCache& config_cache, const json&
     request.target_id = std::to_string(account_id);
     request.reason = body.value("reason", std::string());
     request.parameters = {{"locked", body["locked"].get<bool>()}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffGrantMonthlyPass(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token) {
+                                        const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -874,14 +847,12 @@ ApiResponse handleStaffGrantMonthlyPass(GameConfigCache& config_cache, const jso
     request.target_id = std::to_string(character_id);
     request.reason = body.value("reason", std::string());
     request.parameters = {{"months", months}, {"permanent", permanent}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffRevokeMonthlyPass(GameConfigCache& config_cache, const json& body,
                                          const std::optional<std::string>& username,
-                                         const ClientInfo& client,
-                                         const std::optional<std::string>& new_token) {
+                                         const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -914,14 +885,12 @@ ApiResponse handleStaffRevokeMonthlyPass(GameConfigCache& config_cache, const js
     request.target_type = "character";
     request.target_id = std::to_string(character_id);
     request.reason = body.value("reason", std::string());
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffGetIdentityHistory(GameConfigCache& config_cache, const json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -947,13 +916,12 @@ ApiResponse handleStaffGetIdentityHistory(GameConfigCache& config_cache, const j
     response.data["history"] = std::move(history);
     staff::record_read_event(context, "read.identity_history", "character",
                              std::to_string(character_id), std::string(), response.data);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffLockIdentity(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token) {
+                                    const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -978,14 +946,12 @@ ApiResponse handleStaffLockIdentity(GameConfigCache& config_cache, const json& b
     // other flag.
     if (body.contains("lock_name")) request.parameters["lock_name"] = body["lock_name"];
     if (body.contains("lock_avatar")) request.parameters["lock_avatar"] = body["lock_avatar"];
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffRevertIdentity(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token) {
+                                      const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1008,14 +974,12 @@ ApiResponse handleStaffRevertIdentity(GameConfigCache& config_cache, const json&
                           {"revert_to", body.value("revert_to", std::string("safe"))}};
     if (body.contains("lock_name")) request.parameters["lock_name"] = body["lock_name"];
     if (body.contains("lock_avatar")) request.parameters["lock_avatar"] = body["lock_avatar"];
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffRemoveCustomAvatar(GameConfigCache& config_cache, const json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1032,14 +996,12 @@ ApiResponse handleStaffRemoveCustomAvatar(GameConfigCache& config_cache, const j
     request.target_type = "character";
     request.target_id = std::to_string(character_id);
     request.reason = body.value("reason", std::string());
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffBanAvatarHash(GameConfigCache& config_cache, const json& body,
                                      const std::optional<std::string>& username,
-                                     const ClientInfo& client,
-                                     const std::optional<std::string>& new_token) {
+                                     const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1053,14 +1015,12 @@ ApiResponse handleStaffBanAvatarHash(GameConfigCache& config_cache, const json& 
     request.target_id = sha;
     request.reason = body.value("reason", std::string());
     request.parameters = {{"sha256", sha}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffUnbanAvatarHash(GameConfigCache& config_cache, const json& body,
                                        const std::optional<std::string>& username,
-                                       const ClientInfo& client,
-                                       const std::optional<std::string>& new_token) {
+                                       const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1074,14 +1034,12 @@ ApiResponse handleStaffUnbanAvatarHash(GameConfigCache& config_cache, const json
     request.target_id = sha;
     request.reason = body.value("reason", std::string());
     request.parameters = {{"sha256", sha}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffListAvatarHashBans(GameConfigCache& config_cache, const json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1098,13 +1056,12 @@ ApiResponse handleStaffListAvatarHashBans(GameConfigCache& config_cache, const j
                         {"action_id", ban.action_id}});
     }
     response.data["bans"] = std::move(bans);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffSearchBaronies(GameConfigCache& config_cache, const json& body,
                                       const std::optional<std::string>& username,
-                                      const ClientInfo& client,
-                                      const std::optional<std::string>& new_token) {
+                                      const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1143,13 +1100,12 @@ ApiResponse handleStaffSearchBaronies(GameConfigCache& config_cache, const json&
     response.data["baronies"] = std::move(baronies);
     staff::record_read_event(context, "read.barony", "barony_search", query.substr(0, 64),
                              std::string(), {{"query", query}});
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffSetBaronyIdentity(GameConfigCache& config_cache, const json& body,
                                          const std::optional<std::string>& username,
-                                         const ClientInfo& client,
-                                         const std::optional<std::string>& new_token) {
+                                         const ClientInfo& client) {
     ApiResponse response;
     staff_context context = resolve_staff(username, response);
     if (response.needs_auth) return response;
@@ -1188,14 +1144,12 @@ ApiResponse handleStaffSetBaronyIdentity(GameConfigCache& config_cache, const js
                                              safe_name_id)},
                           {"name", body.value("name", std::string())},
                           {"description", body.value("description", std::string())}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffSetBaronyAcceptsMinors(GameConfigCache& config_cache, const json& body,
                                               const std::optional<std::string>& username,
-                                              const ClientInfo& client,
-                                              const std::optional<std::string>& new_token) {
+                                              const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1214,14 +1168,12 @@ ApiResponse handleStaffSetBaronyAcceptsMinors(GameConfigCache& config_cache, con
     request.target_id = std::to_string(barony_id);
     request.reason = body.value("reason", std::string());
     request.parameters = {{"accepts_minors", body["accepts_minors"].get<bool>()}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffReassignBaronyOwner(GameConfigCache& config_cache, const json& body,
                                            const std::optional<std::string>& username,
-                                           const ClientInfo& client,
-                                           const std::optional<std::string>& new_token) {
+                                           const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1240,14 +1192,12 @@ ApiResponse handleStaffReassignBaronyOwner(GameConfigCache& config_cache, const 
     request.target_id = std::to_string(barony_id);
     request.reason = body.value("reason", std::string());
     request.parameters = {{"owner_character_id", owner}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffListJournal(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token) {
+                                   const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1271,13 +1221,12 @@ ApiResponse handleStaffListJournal(GameConfigCache& config_cache, const json& bo
     response.data["entries"] = std::move(entries);
     staff::record_read_event(context, "read.staff_journal", "journal", "list",
                              std::string(), {{"filters", body}});
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffGetJournalEntry(GameConfigCache& config_cache, const json& body,
                                        const std::optional<std::string>& username,
-                                       const ClientInfo& client,
-                                       const std::optional<std::string>& new_token) {
+                                       const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1297,13 +1246,12 @@ ApiResponse handleStaffGetJournalEntry(GameConfigCache& config_cache, const json
                                   {"resources", preflight.resource_results}};
     staff::record_read_event(context, "read.staff_journal", "journal", action_id,
                              std::string(), response.data["entry"]);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffPreflightUndo(GameConfigCache& config_cache, const json& body,
                                      const std::optional<std::string>& username,
-                                     const ClientInfo& client,
-                                     const std::optional<std::string>& new_token) {
+                                     const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1315,13 +1263,12 @@ ApiResponse handleStaffPreflightUndo(GameConfigCache& config_cache, const json& 
     response.data["status"] = staff::preflight_status_name(preflight.status);
     response.data["reason"] = preflight.reason;
     response.data["resources"] = preflight.resource_results;
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffUndo(GameConfigCache& config_cache, const json& body,
                             const std::optional<std::string>& username,
-                            const ClientInfo& client,
-                            const std::optional<std::string>& new_token) {
+                            const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1331,14 +1278,12 @@ ApiResponse handleStaffUndo(GameConfigCache& config_cache, const json& body,
     const std::string action_id = body.value("action_id", std::string());
     return staff_action_response(
         staff::StaffActionEngine::instance().undo(context, action_id,
-                                                  body.value("reason", std::string())),
-        new_token);
+                                                  body.value("reason", std::string())));
 }
 
 ApiResponse handleStaffRecoverPendingAction(GameConfigCache& config_cache, const json& body,
                                             const std::optional<std::string>& username,
-                                            const ClientInfo& client,
-                                            const std::optional<std::string>& new_token) {
+                                            const ClientInfo& client) {
     (void)config_cache;
     (void)body;
     (void)client;
@@ -1348,13 +1293,12 @@ ApiResponse handleStaffRecoverPendingAction(GameConfigCache& config_cache, const
     if (!staff::require_capability(context, "staff.audit.read", response)) return response;
     staff::StaffActionEngine::instance().recover_interrupted_actions();
     response.data["recovered"] = true;
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffListSupportQueue(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token) {
+                                        const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1375,13 +1319,12 @@ ApiResponse handleStaffListSupportQueue(GameConfigCache& config_cache, const jso
     response.data["unread"] = StaffStore::instance().unread_tickets_for_staff(context.account_id);
     staff::record_read_event(context, "read.support_ticket", "support_queue", "list",
                              std::string(), {{"filters", body}});
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffGetSupportTicket(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token) {
+                                        const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1411,13 +1354,12 @@ ApiResponse handleStaffGetSupportTicket(GameConfigCache& config_cache, const jso
     response.data["actions"] = std::move(actions);
     staff::record_read_event(context, "read.support_ticket", "support_ticket", ticket_id,
                              std::string(), response.data["ticket"]);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffReplySupportTicket(GameConfigCache& config_cache, const json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1469,13 +1411,12 @@ ApiResponse handleStaffReplySupportTicket(GameConfigCache& config_cache, const j
     }
     response.data["message_id"] = message_id;
     response.data["ticket"] = ticket_to_json(*StaffStore::instance().get_ticket(ticket_id), true);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffCreateSupportTicket(GameConfigCache& config_cache, const json& body,
                                            const std::optional<std::string>& username,
-                                           const ClientInfo& client,
-                                           const std::optional<std::string>& new_token) {
+                                           const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1534,13 +1475,12 @@ ApiResponse handleStaffCreateSupportTicket(GameConfigCache& config_cache, const 
                            {{"message_id", message_id}, {"account_id", account_id}});
     staff::notify_support_reply(ticket_id, account_id, ticket.subject, true, std::string());
     response.data["ticket"] = ticket_to_json(*StaffStore::instance().get_ticket(ticket_id), true);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffSetSupportTicketStatus(GameConfigCache& config_cache, const json& body,
                                               const std::optional<std::string>& username,
-                                              const ClientInfo& client,
-                                              const std::optional<std::string>& new_token) {
+                                              const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1561,13 +1501,12 @@ ApiResponse handleStaffSetSupportTicketStatus(GameConfigCache& config_cache, con
     }
     journal_support_action(context, "support.set_ticket_status", ticket_id, {{"status", status}});
     response.data["ticket"] = ticket_to_json(*StaffStore::instance().get_ticket(ticket_id), true);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffAssignSupportTicket(GameConfigCache& config_cache, const json& body,
                                            const std::optional<std::string>& username,
-                                           const ClientInfo& client,
-                                           const std::optional<std::string>& new_token) {
+                                           const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1586,13 +1525,12 @@ ApiResponse handleStaffAssignSupportTicket(GameConfigCache& config_cache, const 
     journal_support_action(context, "support.assign_ticket", ticket_id,
                            {{"assigned_account_id", assigned}});
     response.data["ticket"] = ticket_to_json(*StaffStore::instance().get_ticket(ticket_id), true);
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffLinkSupportAction(GameConfigCache& config_cache, const json& body,
                                          const std::optional<std::string>& username,
-                                         const ClientInfo& client,
-                                         const std::optional<std::string>& new_token) {
+                                         const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1612,13 +1550,12 @@ ApiResponse handleStaffLinkSupportAction(GameConfigCache& config_cache, const js
     }
     journal_support_action(context, "support.link_action", ticket_id, {{"action_id", action_id}});
     response.data["linked"] = true;
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffUnstickGameSession(GameConfigCache& config_cache, const json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1635,14 +1572,12 @@ ApiResponse handleStaffUnstickGameSession(GameConfigCache& config_cache, const j
     request.target_type = "character";
     request.target_id = std::to_string(character_id);
     request.reason = body.value("reason", std::string());
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffSetGamePhase(GameConfigCache& config_cache, const json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token) {
+                                    const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1661,14 +1596,12 @@ ApiResponse handleStaffSetGamePhase(GameConfigCache& config_cache, const json& b
     request.target_id = std::to_string(character_id);
     request.reason = body.value("reason", std::string());
     request.parameters = {{"game_phase", phase}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffSetMarchProgress(GameConfigCache& config_cache, const json& body,
                                         const std::optional<std::string>& username,
-                                        const ClientInfo& client,
-                                        const std::optional<std::string>& new_token) {
+                                        const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1688,14 +1621,12 @@ ApiResponse handleStaffSetMarchProgress(GameConfigCache& config_cache, const jso
     request.target_id = std::to_string(character_id);
     request.reason = body.value("reason", std::string());
     request.parameters = {{"mini_game", mini_game}, {"next_level", next_level}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffCancelConstruction(GameConfigCache& config_cache, const json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1712,14 +1643,12 @@ ApiResponse handleStaffCancelConstruction(GameConfigCache& config_cache, const j
     request.target_type = "building";
     request.target_id = std::to_string(building_id);
     request.reason = body.value("reason", std::string());
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffAdjustFiefdomResource(GameConfigCache& config_cache, const json& body,
                                              const std::optional<std::string>& username,
-                                             const ClientInfo& client,
-                                             const std::optional<std::string>& new_token) {
+                                             const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1739,14 +1668,12 @@ ApiResponse handleStaffAdjustFiefdomResource(GameConfigCache& config_cache, cons
     request.target_id = std::to_string(fiefdom_id);
     request.reason = body.value("reason", std::string());
     request.parameters = {{"resource", resource}, {"value", body["value"].get<double>()}};
-    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request),
-                                 new_token);
+    return staff_action_response(staff::StaffActionEngine::instance().execute(context, request));
 }
 
 ApiResponse handleStaffSearchChats(GameConfigCache& config_cache, const json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token) {
+                                   const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     ApiResponse response;
@@ -1773,13 +1700,12 @@ ApiResponse handleStaffSearchChats(GameConfigCache& config_cache, const json& bo
     response.data["chats"] = std::move(chats);
     staff::record_read_event(context, "read.chat_messages", "chat_search", query.substr(0, 64),
                              std::string(), {{"query", query}});
-    return with_token(response, new_token);
+    return response;
 }
 
 ApiResponse handleStaffGetDeletedMessages(GameConfigCache& config_cache, const json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     ApiResponse response;
     staff_context context = resolve_staff(username, response);
     if (response.needs_auth) return response;
@@ -1790,7 +1716,7 @@ ApiResponse handleStaffGetDeletedMessages(GameConfigCache& config_cache, const j
         visibility::list_deleted_messages(config_cache, viewer, body.value("limit", 100));
     staff::record_read_event(context, "read.deleted_messages", "deleted_messages", "list",
                              std::string(), {{"limit", body.value("limit", 100)}});
-    return with_token(response, new_token);
+    return response;
 }
 
 void register_staff_handlers(std::unordered_map<std::string, ApiHandler>& handlers) {
@@ -1799,8 +1725,9 @@ void register_staff_handlers(std::unordered_map<std::string, ApiHandler>& handle
     };
     auto reg = [&](const std::string& name, auto fn) {
         add(name, [fn](GameConfigCache& c, const nlohmann::json& b,
-                       const std::optional<std::string>& u, const ClientInfo& cl,
-                       const std::optional<std::string>& t) { return fn(c, b, u, cl, t); });
+                       const std::optional<std::string>& u, const ClientInfo& cl) {
+            return fn(c, b, u, cl);
+        });
     };
 
     // Player-facing support + notifications (available to every account).

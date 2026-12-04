@@ -6,8 +6,8 @@
    * creation is never blocked; the Profile activity is where a portrait is
    * chosen later.
    *
-   * The 18+ custom upload flow lives in ProfilePanel; this step is safe-pool
-   * only.
+   * The 18+ verification request lives on the character-creation profile page
+   * and in ProfilePanel; this step is safe-pool only.
    */
   import { onMount } from 'svelte';
   import { currentCharacter } from '../lib/stores';

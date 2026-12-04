@@ -12,6 +12,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
@@ -95,9 +96,17 @@ try {
   if (!account.data && !account.token) {
     throw new Error(`createAccount failed: ${JSON.stringify(account)}`);
   }
+  await create_character_for_account({
+    base,
+    token: account.session?.access_token,
+    word1: w1[0],
+    word2: w2[0],
+    sex: 'male'
+  });
 
-  const login = data(await post('login', { auth: { username, password } }));
-  const token = login.token;
+  const login_response = await post('login', { auth: { username, password } });
+  const login = data(login_response);
+  const token = login_response.session?.access_token;
   const character = login.characters?.[0];
   if (!token || !character) {
     throw new Error(`login failed: ${JSON.stringify(login)}`);

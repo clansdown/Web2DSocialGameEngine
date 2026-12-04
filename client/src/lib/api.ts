@@ -4,10 +4,14 @@ import { get } from 'svelte/store';
 import { language } from './stores';
 import type { td_ui_theme } from './tower_defense_types';
 
+export interface api_session {
+  access_token: string;
+}
+
 export interface ApiResponse<T = unknown> {
   status: 'ok';
   data: T;
-  token?: string;
+  session?: api_session;
   needs_auth?: boolean;
   auth_failed?: boolean;
   error?: string;
@@ -45,17 +49,13 @@ export interface AuthResponse {
   /** Account interface / display language (persisted at creation). */
   language?: string;
   characters: Character[];
-  token?: string;
 }
 
 export interface ProfileResponse {
   adult: boolean;
-  token?: string;
 }
 
-export interface CharacterProfileResponse extends Character {
-  token?: string;
-}
+export interface CharacterProfileResponse extends Character {}
 
 interface RequestOptions {
   token?: string;
@@ -290,14 +290,15 @@ async function perform_refresh_access_token(): Promise<AuthResponse | null> {
     }
 
     const data = parsed.data as AuthResponse | undefined;
+    const access_token = parsed.session?.access_token;
     if (parsed.error === 'invalid_refresh_token') {
       console.warn('[auth] refresh token invalid; clearing session');
       auth.setSessionToken(null);
       auth.clearInMemoryCredentials();
       return null;
     }
-    if (parsed.error || !data?.token) {
-      console.warn('[auth] refresh response error', parsed.error ?? 'missing token');
+    if (parsed.error || !data || !access_token) {
+      console.warn('[auth] refresh response error', parsed.error ?? 'missing session token');
       if (attempt < REFRESH_RETRY_DELAYS_MS.length) {
         const delay = REFRESH_RETRY_DELAYS_MS[attempt];
         console.debug(`[auth] refresh retry in ${delay}ms`);
@@ -309,7 +310,7 @@ async function perform_refresh_access_token(): Promise<AuthResponse | null> {
     }
 
     console.debug('[auth] refresh succeeded');
-    auth.setSessionToken(data.token);
+    auth.setSessionToken(access_token);
     auth.setStoredUsername(data.username);
     return data;
   }
@@ -350,8 +351,8 @@ export async function authenticatedPost<T>(
 
   let token = auth.getSessionToken();
   if (!token) {
-    const refreshed = await refreshAccessToken();
-    token = refreshed?.token ?? null;
+    await refreshAccessToken();
+    token = auth.getSessionToken();
     if (!token) throw new Error('Not authenticated');
   }
 
@@ -359,15 +360,22 @@ export async function authenticatedPost<T>(
     await apiPost<T>(endpoint, body, { token: accessToken });
 
   let response = await doFetch(token);
+  if (response.session?.access_token) {
+    auth.setSessionToken(response.session.access_token);
+  }
 
   const tokenRejected = response.needs_auth || response.auth_failed ||
     response.error === 'token_expired' || response.error === 'token_invalid' ||
     response.error === 'token_missing';
 
   if (tokenRejected) {
-    const refreshed = await refreshAccessToken();
-    if (!refreshed?.token) throw new Error('Session expired');
-    response = await doFetch(refreshed.token);
+    await refreshAccessToken();
+    const refreshed_token = auth.getSessionToken();
+    if (!refreshed_token) throw new Error('Session expired');
+    response = await doFetch(refreshed_token);
+    if (response.session?.access_token) {
+      auth.setSessionToken(response.session.access_token);
+    }
     if (response.needs_auth || response.auth_failed) throw new Error('Session expired');
   }
 
@@ -377,12 +385,13 @@ export async function authenticatedPost<T>(
 
 /**
  * Authenticates a user with username and password.
- * Returns user data, character list, and session token on success.
- * 
+ * Returns user data and character list on success; the session token is stored
+ * separately from the response envelope.
+ *
  * @param username - User's account username
  * @param password - User's account password
- * @returns Promise<AuthResponse> - User data, characters, and token
- * 
+ * @returns Promise<AuthResponse> - User data and characters
+ *
  * Usage: Called from LoginPage when user submits login form
  */
 export async function loginRequest(
@@ -394,10 +403,12 @@ export async function loginRequest(
     throw new Error(res.error);
   }
   const data = res.data as AuthResponse;
-  if (data.token) {
-    auth.setSessionToken(data.token);
-    auth.setStoredUsername(data.username);
+  const access_token = res.session?.access_token;
+  if (!access_token) {
+    throw new Error('No access token received from server');
   }
+  auth.setSessionToken(access_token);
+  auth.setStoredUsername(data.username);
   return data;
 }
 
@@ -405,37 +416,27 @@ export async function loginRequest(
  * Creates a new user account with character.
  * New accounts always start non-adult; self-service 18+ verification is a
  * deferred post-creation Profile action (see docs/adult_verification.md).
- * Returns user data, character list, and session token on success.
+ * Returns user data and character list on success; the access token is stored
+ * separately from the response envelope.
  *
  * @param username - Desired username for the new account
  * @param password - Password for the new account (min 8 characters)
- * @param word1 - First word for safe character display name
- * @param word2 - Second word for safe character display name
- * @param sex - Optional character sex: "male" or "female"
  * @param language - Optional interface / display language
  * @param invitationCode - Optional invitation code when registration requires one
- * @returns Promise<AuthResponse> - New user data, character, and token
+ * @returns Promise<AuthResponse> - New account data; characters is empty
  *
  * Usage: Called from CreateAccountPage when creating new account
  */
 export async function createAccountRequest(
   username: string,
   password: string,
-  word1: string,
-  word2: string,
-  sex?: string,
   language?: string,
   invitationCode?: string
 ): Promise<AuthResponse> {
   const body: Record<string, unknown> = {
     username,
-    password,
-    word1,
-    word2
+    password
   };
-  if (sex) {
-    body.sex = sex;
-  }
   if (language) {
     body.language = language;
   }
@@ -448,11 +449,39 @@ export async function createAccountRequest(
     throw new Error(res.error);
   }
   const data = res.data as AuthResponse;
-  if (data.token) {
-    auth.setSessionToken(data.token);
-    auth.setStoredUsername(data.username);
+  const access_token = res.session?.access_token;
+  if (!access_token) {
+    throw new Error('No access token received from server');
   }
+  auth.setSessionToken(access_token);
+  auth.setStoredUsername(data.username);
   return data;
+}
+
+/**
+ * Creates the first character for an authenticated account.
+ *
+ * The account must already exist; account creation intentionally does not
+ * create a character. The server allocates a unique safe display name from the
+ * two safe words and persists the initial player state.
+ *
+ * @param word1 - First safe-name word
+ * @param word2 - Second safe-name word
+ * @param sex - Character sex: "male" or "female"
+ * @returns Promise<Character> - Newly created character
+ *
+ * Usage: Called from CreateCharacterPage
+ */
+export async function createCharacterRequest(
+  word1: string,
+  word2: string,
+  sex: string
+): Promise<Character> {
+  return await authenticatedPost<Character>('createCharacter', {
+    word1,
+    word2,
+    sex
+  });
 }
 
 export type registration_mode = 'off' | 'global_code' | 'invite_only';
@@ -517,7 +546,7 @@ export interface character_profile_update {
  *
  * @param characterId - Unique identifier of the character to update
  * @param update - Name fields to change; omitted fields are left untouched
- * @returns Promise<CharacterProfileResponse> - Updated character data and new token
+ * @returns Promise<CharacterProfileResponse> - Updated character data
  *
  * Usage: Called when user wants to change character name
  */
@@ -551,10 +580,11 @@ export async function refreshToken(
   _password: string
 ): Promise<{ token: string }> {
   const refreshed = await refreshAccessToken();
-  if (!refreshed?.token) {
+  const token = auth.getSessionToken();
+  if (!refreshed || !token) {
     throw new Error('Failed to refresh token');
   }
-  return { token: refreshed.token };
+  return { token };
 }
 
 /**

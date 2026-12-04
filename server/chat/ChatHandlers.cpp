@@ -41,7 +41,7 @@ Actor resolve_actor(const nlohmann::json& body, const std::optional<std::string>
     return actor;
 }
 
-ApiResponse run(const std::function<json()>& fn, const std::optional<std::string>& new_token) {
+ApiResponse run(const std::function<json()>& fn) {
     ApiResponse response;
     try {
         response.data = fn();
@@ -50,7 +50,6 @@ ApiResponse run(const std::function<json()>& fn, const std::optional<std::string
     } catch (const std::exception& e) {
         response.error = std::string("chat_error: ") + e.what();
     }
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }
 
@@ -63,13 +62,12 @@ ApiResponse auth_error(const Actor& actor, bool has_username) {
 
 #define CHAT_HANDLER(name, expr)                                                                 \
     ApiResponse name(GameConfigCache& config_cache, const nlohmann::json& body,                  \
-                     const std::optional<std::string>& username, const ClientInfo& client,        \
-                     const std::optional<std::string>& new_token) {                              \
+                     const std::optional<std::string>& username, const ClientInfo& client) {      \
         (void)config_cache;                                                                      \
         (void)client;                                                                            \
         Actor actor = resolve_actor(body, username);                                             \
         if (!actor.ok) return auth_error(actor, username.has_value());                           \
-        return run([&]() -> json { return (expr); }, new_token);                                 \
+        return run([&]() -> json { return (expr); });                                             \
     }
 
 // ── Core ─────────────────────────────────────────────────────────────────────
@@ -151,20 +149,18 @@ CHAT_HANDLER(handleSetPushPreferences,
 
 ApiResponse handleChatHeartbeat(GameConfigCache& config_cache, const nlohmann::json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token) {
+                                const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     Actor actor = resolve_actor(body, username);
     if (!actor.ok) return auth_error(actor, username.has_value());
     chat::Presence::instance().heartbeat(actor.character_id, chat::now_seconds());
-    return run([]() -> json { return json{{"ok", true}}; }, new_token);
+    return run([]() -> json { return json{{"ok", true}}; });
 }
 
 ApiResponse handleSetChatTyping(GameConfigCache& config_cache, const nlohmann::json& body,
                                 const std::optional<std::string>& username,
-                                const ClientInfo& client,
-                                const std::optional<std::string>& new_token) {
+                                const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     Actor actor = resolve_actor(body, username);
@@ -172,7 +168,7 @@ ApiResponse handleSetChatTyping(GameConfigCache& config_cache, const nlohmann::j
     chat::Presence::instance().set_typing(actor.character_id,
                                           body.value("chat_id", std::string()),
                                           chat::now_seconds());
-    return run([]() -> json { return json{{"ok", true}}; }, new_token);
+    return run([]() -> json { return json{{"ok", true}}; });
 }
 
 // ── Reactions + bookmarks ────────────────────────────────────────────────────
@@ -278,8 +274,7 @@ CHAT_HANDLER(handleUnbanFromChat,
 
 ApiResponse handleGetModerationLog(GameConfigCache& config_cache, const nlohmann::json& body,
                                    const std::optional<std::string>& username,
-                                   const ClientInfo& client,
-                                   const std::optional<std::string>& new_token) {
+                                   const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     Actor actor = resolve_actor(body, username);
@@ -291,13 +286,12 @@ ApiResponse handleGetModerationLog(GameConfigCache& config_cache, const nlohmann
     }
     return run([&]() -> json {
         return chat::ChatService::instance().get_moderation_log(actor.character_id, body);
-    }, new_token);
+    });
 }
 
 ApiResponse handleAdminGetIdentityHistory(GameConfigCache& config_cache, const nlohmann::json& body,
                                           const std::optional<std::string>& username,
-                                          const ClientInfo& client,
-                                          const std::optional<std::string>& new_token) {
+                                          const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     Actor actor = resolve_actor(body, username);
@@ -310,13 +304,12 @@ ApiResponse handleAdminGetIdentityHistory(GameConfigCache& config_cache, const n
     return run([&]() -> json {
         return chat::ChatService::instance().get_identity_history(
             actor.character_id, body.value("target_character_id", static_cast<int64_t>(0)));
-    }, new_token);
+    });
 }
 
 ApiResponse handleAdminLockIdentity(GameConfigCache& config_cache, const nlohmann::json& body,
                                     const std::optional<std::string>& username,
-                                    const ClientInfo& client,
-                                    const std::optional<std::string>& new_token) {
+                                    const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     Actor actor = resolve_actor(body, username);
@@ -328,15 +321,14 @@ ApiResponse handleAdminLockIdentity(GameConfigCache& config_cache, const nlohman
     }
     return run([&]() -> json {
         return chat::ChatService::instance().admin_lock_identity(actor.character_id, body);
-    }, new_token);
+    });
 }
 
 // Test-only probe for the premium fan-out language selection. Registered only
 // when RAVENEST_TEST_TRANSLATION_TARGETS=1, so production never exposes it.
 ApiResponse handleTestTranslationTargets(
     GameConfigCache& config_cache, const nlohmann::json& body,
-    const std::optional<std::string>& username, const ClientInfo& client,
-    const std::optional<std::string>& new_token) {
+    const std::optional<std::string>& username, const ClientInfo& client) {
     (void)config_cache;
     (void)client;
     Actor actor = resolve_actor(body, username);
@@ -346,7 +338,7 @@ ApiResponse handleTestTranslationTargets(
                                       body.value("chat_id", std::string()),
                                       actor.character_id,
                                       body.value("source_language", std::string()))}};
-    }, new_token);
+    });
 }
 
 }  // namespace
@@ -357,8 +349,9 @@ void register_chat_handlers(std::unordered_map<std::string, ApiHandler>& handler
     };
     auto reg = [&](const std::string& name, auto fn) {
         add(name, [fn](GameConfigCache& c, const nlohmann::json& b,
-                       const std::optional<std::string>& u, const ClientInfo& cl,
-                       const std::optional<std::string>& t) { return fn(c, b, u, cl, t); });
+                       const std::optional<std::string>& u, const ClientInfo& cl) {
+            return fn(c, b, u, cl);
+        });
     };
 
     reg("getChats", handleGetChats);

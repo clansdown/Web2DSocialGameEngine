@@ -15,6 +15,7 @@
  * (see tools/monetization_smoke.sh for the server-harness wrapper)
  */
 import { readFileSync } from 'node:fs';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
@@ -60,9 +61,16 @@ const username = `shop_${Date.now().toString(36)}`;
 const password = 'shop_pass_123';
 
 const acct = await post('createAccount', { username, password, adult: false, word1: w1[0], word2: w2[0] });
-if (!acct.data && !acct.token) fail(`createAccount: ${JSON.stringify(acct)}`);
+if (!acct.session?.access_token) fail(`createAccount: ${JSON.stringify(acct)}`);
+await create_character_for_account({
+  base,
+  token: acct.session?.access_token,
+  word1: w1[0],
+  word2: w2[0],
+  sex: 'male'
+});
 const login = await post('login', { auth: { username, password } });
-const token = login.data?.token ?? login.token;
+const token = login.session?.access_token;
 const character_id = login.data?.characters?.[0]?.id;
 if (!token || !character_id) fail(`login: ${JSON.stringify(login)}`);
 const auth = { username, token };

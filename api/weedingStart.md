@@ -72,8 +72,7 @@ rocks are generated at session start when `rocks` is omitted.
     "map_metadata": {},
     "message": "Weeding session started",
     "message_id": "wd_session_started"
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 

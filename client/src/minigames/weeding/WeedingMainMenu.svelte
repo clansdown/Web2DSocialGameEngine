@@ -10,7 +10,7 @@
   import { loadTexts } from '../../lib/text';
   import type { MiniGameConfig } from '../../lib/api';
   import WeedingCampaign from './WeedingCampaign.svelte';
-  import MiniGameHomeButton from '../MiniGameHomeButton.svelte';
+  import HomeButton from '../../components/HomeButton.svelte';
 
   interface Props {
     onStartLevel: (levelId: number) => void;
@@ -65,7 +65,7 @@
   {#if loading}
     <div class="container py-4">
       <div class="mb-4">
-        <MiniGameHomeButton {onHome} />
+        <HomeButton {onHome} />
       </div>
       <div class="d-flex justify-content-center py-5">
         <div class="spinner-border" role="status">

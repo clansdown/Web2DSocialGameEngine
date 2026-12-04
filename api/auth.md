@@ -12,8 +12,8 @@ Public; authenticates with the `ravenest_refresh` cookie only.
 
 Request body: `{}` (credentials are the cookie).
 
-Success: the same payload as `/api/login`, including a fresh `data.token`.
-Sets a re-issued sliding `ravenest_refresh` cookie.
+Success: the same payload as `/api/login`, including a fresh
+`session.access_token`. Sets a re-issued sliding `ravenest_refresh` cookie.
 
 Failure (401): `{"error":"invalid_refresh_token"}` and clears the cookie,
 including when the cookie is missing. This route never returns `token_missing`.

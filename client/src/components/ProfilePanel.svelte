@@ -30,13 +30,13 @@
   } from '../lib/api';
   import { loadTexts } from '../lib/text';
   import { navigate } from '../lib/router';
-  import { createSupportTicketRequest } from '../support/support_api';
   import {
     file_to_avatar_payload,
     avatar_cooldown_remaining
   } from '../lib/avatars';
   import SafeAvatarGrid from './SafeAvatarGrid.svelte';
   import PlayerAvatar from './PlayerAvatar.svelte';
+  import AdultVerificationRequest from './AdultVerificationRequest.svelte';
 
   interface Props {
     onBack: () => void;
@@ -59,6 +59,7 @@
     'ui_profile_custom_name_adult_only',
     'ui_profile_safe_name',
     'ui_profile_safe_name_note',
+    'ui_profile_adult_status_link',
     'ui_profile_safe_name_current',
     'ui_profile_safe_name_word1',
     'ui_profile_safe_name_word2',
@@ -82,21 +83,10 @@
     'ui_profile_err_source_too_large',
     'ui_profile_err_canvas',
     'ui_profile_err_decode',
-    'ui_profile_adult_status_title',
-    'ui_profile_adult_status_body',
-    'ui_profile_adult_status_note',
-    'ui_profile_adult_status_note_placeholder',
-    'ui_profile_adult_status_note_required',
-    'ui_profile_adult_status_request',
-    'ui_profile_adult_status_help',
-    'ui_profile_adult_status_subject',
-    'ui_profile_adult_status_message',
     'ui_profile_adult_status_hide_for',
     'ui_profile_adult_status_hide',
     'ui_profile_adult_status_months',
     'ui_profile_adult_status_years',
-    'ui_support_locked',
-    'ui_auth_server_unavailable',
     'ui_confirm',
     'ui_loading'
   ];
@@ -121,10 +111,8 @@
   let cooldown_timer: ReturnType<typeof setInterval> | null = null;
 
   const ADULT_PROMPT_KEY_PREFIX = 'adult_status_prompt_hidden_until:';
-  let adult_status_note = $state('');
-  let adult_status_error = $state('');
-  let adult_status_submitting = $state(false);
   let adult_status_hidden = $state(false);
+  let adult_status_expanded = $state(false);
   let adult_status_dismiss_value = $state(6);
   let adult_status_dismiss_unit = $state<'months' | 'years'>('months');
 
@@ -226,6 +214,7 @@
       // Storage may be unavailable in private/restricted contexts.
     }
     adult_status_hidden = true;
+    adult_status_expanded = false;
   }
 
   /**
@@ -395,42 +384,6 @@
       error_msg = profile_error_text(e);
     } finally {
       name_submitting = false;
-    }
-  }
-
-  /**
-   * Creates a prefilled account support ticket requesting 18+ verification.
-   *
-   * Staff review is the current path. The deferred automatic Digital
-   * Credentials flow is documented in docs/adult_verification.md.
-   */
-  async function request_adult_status(): Promise<void> {
-    const note = adult_status_note.trim();
-    if (!note) {
-      adult_status_error = t('ui_profile_adult_status_note_required');
-      return;
-    }
-    adult_status_submitting = true;
-    adult_status_error = '';
-    try {
-      const result = await createSupportTicketRequest(
-        t('ui_profile_adult_status_subject'),
-        `${t('ui_profile_adult_status_message')}\n\n${note}`,
-        'account',
-        $currentCharacter?.id
-      );
-      navigate({ type: 'activity', id: 'support', rest: [result.ticket.id] });
-    } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
-      if (message === 'support_locked') {
-        adult_status_error = t('ui_support_locked');
-      } else if (message === 'refresh_unavailable') {
-        adult_status_error = t('ui_auth_server_unavailable');
-      } else {
-        adult_status_error = message;
-      }
-    } finally {
-      adult_status_submitting = false;
     }
   }
 
@@ -686,7 +639,53 @@
         {/if}
 
         <h5>{t('ui_profile_safe_name')}</h5>
-        <p class="text-muted small">{t('ui_profile_safe_name_note')}</p>
+        <div class="row align-items-baseline g-2">
+          <div class="col">
+            <p class="text-muted small mb-0">{t('ui_profile_safe_name_note')}</p>
+          </div>
+          {#if !adult && !adult_status_hidden}
+            <div class="col-auto text-end">
+              <button
+                type="button"
+                class="btn btn-link btn-sm p-0"
+                aria-expanded={adult_status_expanded}
+                aria-controls="profile-adult-verification"
+                onclick={() => { adult_status_expanded = !adult_status_expanded; }}
+              >
+                {t('ui_profile_adult_status_link')}
+              </button>
+            </div>
+          {/if}
+        </div>
+
+        {#if !adult && !adult_status_hidden && adult_status_expanded}
+          <div id="profile-adult-verification" class="border rounded p-3 my-3">
+            <AdultVerificationRequest
+              character_id={$currentCharacter?.id}
+              on_requested={(ticket_id) => navigate({ type: 'activity', id: 'support', rest: [ticket_id] })}
+            />
+
+            <div class="d-flex align-items-center gap-2 flex-wrap mt-3 small">
+              <span>{t('ui_profile_adult_status_hide_for')}</span>
+              <input
+                class="form-control form-control-sm"
+                style="width: 5rem;"
+                type="number"
+                min="1"
+                max="120"
+                bind:value={adult_status_dismiss_value}
+              />
+              <select class="form-select form-select-sm" style="width: auto;" bind:value={adult_status_dismiss_unit}>
+                <option value="months">{t('ui_profile_adult_status_months')}</option>
+                <option value="years">{t('ui_profile_adult_status_years')}</option>
+              </select>
+              <button class="btn btn-sm btn-link text-secondary p-0" onclick={dismiss_adult_status}>
+                {t('ui_profile_adult_status_hide')}
+              </button>
+            </div>
+          </div>
+        {/if}
+
         {#if name_locked}
           <p class="text-muted small mb-2">{t('ui_profile_name_locked')}</p>
         {/if}
@@ -751,61 +750,6 @@
             {t('ui_confirm')}
           </button>
         </div>
-
-        {#if !adult && !adult_status_hidden}
-          <hr class="my-4" />
-
-          <h5>{t('ui_profile_adult_status_title')}</h5>
-          <p class="text-muted small">{t('ui_profile_adult_status_body')}</p>
-
-          <label class="form-label small" for="adult-status-note">
-            {t('ui_profile_adult_status_note')}
-          </label>
-          <textarea
-            id="adult-status-note"
-            class="form-control form-control-sm"
-            rows="4"
-            bind:value={adult_status_note}
-            placeholder={t('ui_profile_adult_status_note_placeholder')}
-            oninput={() => { adult_status_error = ''; }}
-            disabled={adult_status_submitting}
-            required
-          ></textarea>
-
-          {#if adult_status_error}
-            <div class="alert alert-danger small py-1 mt-2">{adult_status_error}</div>
-          {/if}
-
-          <div class="d-flex align-items-center gap-3 flex-wrap mt-3">
-            <button
-              class="btn btn-outline-primary btn-sm"
-              disabled={adult_status_submitting || !adult_status_note.trim()}
-              onclick={request_adult_status}
-            >
-              {t('ui_profile_adult_status_request')}
-            </button>
-          </div>
-          <p class="text-muted small mt-2 mb-0">{t('ui_profile_adult_status_help')}</p>
-
-          <div class="d-flex align-items-center gap-2 flex-wrap mt-3 small">
-            <span>{t('ui_profile_adult_status_hide_for')}</span>
-            <input
-              class="form-control form-control-sm"
-              style="width: 5rem;"
-              type="number"
-              min="1"
-              max="120"
-              bind:value={adult_status_dismiss_value}
-            />
-            <select class="form-select form-select-sm" style="width: auto;" bind:value={adult_status_dismiss_unit}>
-              <option value="months">{t('ui_profile_adult_status_months')}</option>
-              <option value="years">{t('ui_profile_adult_status_years')}</option>
-            </select>
-            <button class="btn btn-sm btn-link text-secondary p-0" onclick={dismiss_adult_status}>
-              {t('ui_profile_adult_status_hide')}
-            </button>
-          </div>
-        {/if}
       </div>
     </div>
   {/if}

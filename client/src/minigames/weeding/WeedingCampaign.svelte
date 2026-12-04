@@ -4,7 +4,7 @@
   import GameText from '../../components/GameText.svelte';
   import Book from '../../components/Book.svelte';
   import CampaignSwitchControl from '../CampaignSwitchControl.svelte';
-  import MiniGameHomeButton from '../MiniGameHomeButton.svelte';
+  import HomeButton from '../../components/HomeButton.svelte';
   import { asset_url } from '../../lib/public_urls';
 
   interface Props {
@@ -101,7 +101,7 @@
 <div class="container py-5">
   <div class="d-flex align-items-center mb-4">
     <div class="me-3">
-      <MiniGameHomeButton {onHome} />
+      <HomeButton {onHome} />
     </div>
     <div>
       <h2 class="mb-0">{campaignTitle}</h2>

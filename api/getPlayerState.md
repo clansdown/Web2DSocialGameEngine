@@ -70,8 +70,7 @@ Retrieves the current player's game state including phase, active mini-game, lev
         "last_played": 0
       }
     ]
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 

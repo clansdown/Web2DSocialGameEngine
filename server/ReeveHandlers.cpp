@@ -15,8 +15,7 @@ ApiResponse handleGetReeveReport(
     GameConfigCache& config_cache,
     const json& body,
     const std::optional<std::string>& username,
-    const ClientInfo& client,
-    const std::optional<std::string>& new_token) {
+    const ClientInfo& client) {
     (void)client;
 
     ApiResponse response;
@@ -106,6 +105,5 @@ ApiResponse handleGetReeveReport(
         config_view, *fiefdom_opt, economy_report, config, style);
     response.data = Reeve::reeve_report_to_json(report);
 
-    if (new_token) response.data["token"] = *new_token;
     return response;
 }

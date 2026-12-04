@@ -8,12 +8,20 @@ activity.
 ## Current behavior
 
 - `/api/createAccount` has no `adult`, `displayName`, or `digitalCredential`
-  fields. Every new account is created non-adult.
-- A new character's visible name is its allocated safe name. Adults can set a
-  custom display name later from the Profile activity.
-- Non-adult accounts see the **18+ status** section on the Profile activity.
-  It creates a private `account`-category support ticket with a required
-  free-text note and opens the thread immediately. Staff review it there.
+  fields, and creates no character. Every new account is created non-adult.
+- `/api/createCharacter` then creates the first character from safe words and
+  sex. The character's visible name starts as its allocated safe name; adults can
+  set a custom display name later from the Profile activity.
+- Non-adult accounts see the **18+ status** section on the character-creation
+  page and on the Profile activity. It creates a private `account`-category
+  support ticket with a required free-text note. Before a character exists, the
+  ticket uses `character_id: 0`; after character creation it references that
+  character. Character creation shows an inline success message; Profile opens
+  the thread immediately.
+- On Profile, a short **Request 18+** link sits beside the safe-name explanation
+  and expands the request section in place. The dismiss-for-period control lives
+  inside that expanded section; dismissing hides both the link and the section
+  until the stored expiry.
 - `staffSetAdultStatus` is the only current grant path. Grant/revoke updates
   `users.adult`, the adult-verification fields, the session snapshot, and
   revokes all sessions.
@@ -22,8 +30,8 @@ activity.
 
 ## Deferred self-service flow
 
-When this lands, it should be triggered from the Profile activity, not account
-creation:
+When this lands, it should be triggered from the character-creation/profile
+step or the Profile activity, not account creation:
 
 1. The player chooses **Verify 18+**.
 2. The client checks Digital Credentials support and asks the browser for an

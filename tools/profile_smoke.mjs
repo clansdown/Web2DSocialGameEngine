@@ -10,6 +10,7 @@
  * Usage: node tools/profile_smoke.mjs --port 3395
  */
 import { readFileSync } from 'node:fs';
+import { create_character_for_account } from './smoke_character.mjs';
 
 const args = process.argv.slice(2);
 const portIdx = args.indexOf('--port');
@@ -59,9 +60,16 @@ async function create_account(tag, adult) {
   if (adult) body.adult = true;
   const created = await post('createAccount', body);
   expect_ok(created, `createAccount(${tag})`);
+  await create_character_for_account({
+    base,
+    token: created.session?.access_token,
+    word1: w1[0],
+    word2: w2[0],
+    sex: 'male'
+  });
 
   const login = await post('login', { auth: { username, password } });
-  const token = login.data?.token ?? login.token;
+  const token = login.session?.access_token;
   const character = login.data?.characters?.[0];
   if (!token || !character) fail(`login(${tag}): ${JSON.stringify(login)}`);
   return {

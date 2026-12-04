@@ -285,7 +285,7 @@
     }}
   />
 {:else if activity === 'staff'}
-  <StaffScreen onBack={goBackToHub} rest={activityRest} />
+  <StaffScreen onHome={goHome} rest={activityRest} />
 {:else}
   <div class="container py-4">
     <button class="btn btn-outline-secondary mb-4" onclick={goBackToHub}>

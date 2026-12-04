@@ -93,8 +93,7 @@ Returns mini-game configuration data. Can filter by specific mini-game or return
         "default_size": 4
       }
     }
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 
@@ -109,8 +108,7 @@ Returns mini-game configuration data. Can filter by specific mini-game or return
       "display_name": "Tower Defense",
       ...
     }
-  },
-  "token": "new-token-string"
+  }
 }
 ```
 

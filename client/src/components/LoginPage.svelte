@@ -30,11 +30,6 @@
     try {
       const response = await loginRequest(formUsername, formPassword);
 
-      if (!response.token) {
-        throw new Error('No token received from server');
-      }
-
-      auth.setSessionToken(response.token);
       auth.setInMemoryCredentials(formUsername, formPassword);
 
       if (rememberMe) {

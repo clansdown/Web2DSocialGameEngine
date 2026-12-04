@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import AuthPage from './components/AuthPage.svelte';
   import CharacterSelect from './components/CharacterSelect.svelte';
+  import CreateCharacterPage from './components/CreateCharacterPage.svelte';
   import HubScreen from './components/HubScreen.svelte';
   import ErrorDisplay from './components/ErrorDisplay.svelte';
   import LanguageSelect from './components/LanguageSelect.svelte';
@@ -140,7 +141,7 @@
     auth_unavailable = false;
     try {
       const response = await refreshAccessToken();
-      if (response?.token) {
+      if (response) {
         auth.setStoredUsername(response.username);
 
         user.set({
@@ -192,7 +193,7 @@
   async function handleNeedsAuth() {
     try {
       const refreshed = await refreshAccessToken();
-      if (refreshed?.token) return true;
+      if (refreshed) return true;
     } catch (error) {
       if (error instanceof RefreshUnavailableError) {
         console.error('[auth] refresh unavailable', error);
@@ -553,6 +554,8 @@
   </div>
 {:else if !$isAuthenticated}
   <AuthPage />
+{:else if $characters.length === 0}
+  <CreateCharacterPage />
 {:else if !$currentCharacter}
   <CharacterSelect />
 {:else if !$currentCharacter.sex}
