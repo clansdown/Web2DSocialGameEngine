@@ -30,7 +30,21 @@
   } from './ui_theme';
   import { loadMap } from '../../lib/tower_defense_map';
   import type { BoardMapData, BoardMapExclusionZone } from '../../lib/tower_defense_map';
-  import { resolve_path_snap, type path_snap_result } from './path_snap';
+  import {
+    probe_path_side,
+    resolve_path_snap,
+    type path_side_probe,
+    type path_snap_result
+  } from './path_snap';
+  import {
+    piece_center_from_logical,
+    piece_ghost_rect,
+    piece_logical_from_center,
+    piece_origin_x,
+    piece_origin_y,
+    resolve_piece_anchor,
+    type piece_anchor
+  } from './piece_anchor';
   import { asset_url } from '../../lib/public_urls';
   import GameText from '../../components/GameText.svelte';
 
@@ -125,13 +139,17 @@
     flaskId?: string;
     atkTimer?: number;
     attackPeriod: number;
-    /** Offset from visual center to logical position (bottom-center = height/2) */
+    /** Offset from visual center to the logical anchor x */
+    originX: number;
+    /** Offset from visual center to the logical anchor y */
     originY: number;
     /** Projectile spawn offset from visual center (from config) */
     projOrigin: { x: number; y: number };
     _pathSegCache?: { seg: { ax: number; ay: number; bx: number; by: number }; dist: number; t0: number; t1: number }[];
     _path_snap_active?: boolean;
     _path_snap_side?: -1 | 0 | 1;
+    _path_snap_foot_x?: number;
+    _path_snap_foot_y?: number;
     selectableTarget?: { x: number; y: number };
     placementId: string;
   }
@@ -277,6 +295,10 @@
   const PATH_BUFFER_RADIUS = 30;
   /** Extra standoff so a snapped foot is outside the path-corridor boundary. */
   const PATH_SNAP_CLEARANCE_EPSILON = 1;
+  /** Floating-point tolerance so a candidate exactly on a configured clearance is legal. */
+  const PATH_CLEARANCE_BOUNDARY_TOLERANCE = 0.001;
+  /** Centerline distance treated as side-neutral for pointer side selection. */
+  const PATH_SNAP_SIDE_DEAD_ZONE = 0.5;
   /** Release distance multiplier for snap hysteresis. */
   const PATH_SNAP_RELEASE_FACTOR = 1.25;
   /** Top HUD strip: inset from the sidebar edges, then a fixed top margin. */
@@ -1259,6 +1281,86 @@
     return zones;
   }
 
+  /**
+   * Returns a piece's displayed sprite width, defaulting to 48 board units.
+   *
+   * @param piece - Piece config.
+   * @returns Display width in board units.
+   */
+  function piece_width(piece: PieceConfig): number {
+    return piece.width || 48;
+  }
+
+  /**
+   * Returns a piece's displayed sprite height, defaulting to 48 board units.
+   *
+   * @param piece - Piece config.
+   * @returns Display height in board units.
+   */
+  function piece_height(piece: PieceConfig): number {
+    return piece.height || 48;
+  }
+
+  /**
+   * Returns a piece's normalized anchor, defaulting to bottom-centre.
+   *
+   * @param piece - Piece config.
+   * @returns Normalized anchor coordinates.
+   */
+  function piece_anchor_for(piece: PieceConfig): piece_anchor {
+    return resolve_piece_anchor(piece);
+  }
+
+  /**
+   * Returns the horizontal visual-centre-to-logical-anchor offset.
+   *
+   * @param piece - Piece config.
+   * @returns Offset in board units.
+   */
+  function piece_origin_x_for(piece: PieceConfig): number {
+    return piece_origin_x(piece_width(piece), piece_anchor_for(piece));
+  }
+
+  /**
+   * Returns the vertical visual-centre-to-logical-anchor offset.
+   *
+   * @param piece - Piece config.
+   * @returns Offset in board units.
+   */
+  function piece_origin_y_for(piece: PieceConfig): number {
+    return piece_origin_y(piece_height(piece), piece_anchor_for(piece));
+  }
+
+  /**
+   * Returns the logical anchor x for a placed piece.
+   *
+   * @param tower - Runtime piece.
+   * @returns Logical anchor x in board units.
+   */
+  function piece_logical_x(tower: PlayerCombatant): number {
+    return tower.obj.x + tower.originX;
+  }
+
+  /**
+   * Returns the logical anchor y for a placed piece.
+   *
+   * @param tower - Runtime piece.
+   * @returns Logical anchor y in board units.
+   */
+  function piece_logical_y(tower: PlayerCombatant): number {
+    return tower.obj.y + tower.originY;
+  }
+
+  /**
+   * Checks whether a logical placement point is blocked by exclusion zones,
+   * the path corridor, or another placed piece.
+   *
+   * @param x - Logical x in board units.
+   * @param y - Logical y in board units.
+   * @param unitTypeId - Piece config id being placed or dragged.
+   * @param movingObj - Object excluded from its own collision check while dragging.
+   * @returns True when the position is blocked.
+   */
   function isBlocked(x: number, y: number, unitTypeId: string, movingObj?: GameObject): boolean {
     for (const z of exclusionZones) {
       if (z.type === 'circle' && pointInCircle(x, y, z.centerX, z.centerY, z.radius)) return true;
@@ -1266,16 +1368,20 @@
         if (pointInPolygon(x, y, z.vertices as Position2D[])) return true;
       }
     }
-    const placingR = pieceConfigs.get(unitTypeId)?.exclusion_radius || 0;
+    const piece = pieceConfigs.get(unitTypeId);
+    const placingR = piece?.exclusion_radius || 0;
+    const pathClearance = piece?.path_clearance;
     for (const pb of pathBuffers) {
-      const effectiveR = Math.max(pb.r, placingR / 2);
+      const effectiveR = pathClearance != null
+        ? Math.max(0, pathClearance - PATH_CLEARANCE_BOUNDARY_TOLERANCE)
+        : Math.max(pb.r, placingR / 2);
       if (pointInCircle(x, y, pb.cx, pb.cy, effectiveR)) return true;
     }
     for (const t of activeCombatants) {
       if (t.obj === movingObj) continue;
       const tR = t.piece.exclusion_radius || 0;
       const r = Math.max(tR, placingR);
-      if (r > 0 && Math.hypot(t.obj.x - x, t.obj.y + t.originY - y) < r) return true;
+      if (r > 0 && Math.hypot(piece_logical_x(t) - x, piece_logical_y(t) - y) < r) return true;
     }
     return false;
   }
@@ -1322,6 +1428,7 @@
    * @returns Clearance in board units.
    */
   function path_clearance_for_piece(piece: PieceConfig): number {
+    if (piece.path_clearance != null) return piece.path_clearance;
     return Math.max(PATH_BUFFER_RADIUS, (piece.exclusion_radius || 0) / 2)
       + PATH_SNAP_CLEARANCE_EPSILON;
   }
@@ -1346,13 +1453,13 @@
   }
 
   /**
-   * Resolves a snap for a piece, applying engage/release hysteresis.
+   * Resolves a snap for a piece on the pointer-selected side.
    *
    * @param unit_id - Piece config id being placed or dragged.
-   * @param raw_x - Raw foot x in board units.
-   * @param raw_y - Raw foot y in board units.
-   * @param was_snapped - Whether the current drag is already snapped.
-   * @param preferred_side - Last chosen side, used as a tie-break.
+   * @param raw_x - Pointer/raw foot x in board units.
+   * @param raw_y - Pointer/raw foot y in board units.
+   * @param allowed_side - Side selected from the pointer position.
+   * @param max_distance - Engage or release distance in board units.
    * @param moving_obj - Object excluded from its own collision check while dragging.
    * @returns Raw or snapped foot position with metadata.
    */
@@ -1360,8 +1467,8 @@
     unit_id: string,
     raw_x: number,
     raw_y: number,
-    was_snapped: boolean,
-    preferred_side: -1 | 0 | 1,
+    allowed_side: -1 | 1,
+    max_distance: number,
     moving_obj?: GameObject
   ): path_snap_result {
     const piece = pieceConfigs.get(unit_id);
@@ -1370,17 +1477,30 @@
       return { x: raw_x, y: raw_y, snapped: false, side: 0, segment_index: null };
     }
     const clearance = path_clearance_for_piece(piece);
-    const max_distance = was_snapped
-      ? snap_distance * PATH_SNAP_RELEASE_FACTOR
-      : snap_distance;
     return resolve_path_snap(
       raw_x,
       raw_y,
       pathSegments,
       clearance,
       max_distance,
-      preferred_side,
+      allowed_side,
       (x, y) => is_snap_position_valid(x, y, unit_id, moving_obj)
+    );
+  }
+
+  /**
+   * Finds the nearest path side for a pointer position.
+   *
+   * @param raw_x - Pointer x in board units.
+   * @param raw_y - Pointer y in board units.
+   * @returns Nearest side, centerline distance, and segment index.
+   */
+  function probe_snap_side(raw_x: number, raw_y: number): path_side_probe {
+    return probe_path_side(
+      raw_x,
+      raw_y,
+      pathSegments,
+      PATH_SNAP_SIDE_DEAD_ZONE
     );
   }
 
@@ -1388,8 +1508,8 @@
    * Resolves the ghost preview position for a unit.
    *
    * @param unit_id - Piece config id being previewed.
-   * @param raw_x - Raw cursor/foot x in board units.
-   * @param raw_y - Raw cursor/foot y in board units.
+   * @param raw_x - Raw pointer/foot x in board units.
+   * @param raw_y - Raw pointer/foot y in board units.
    * @returns Foot position to render.
    */
   function preview_piece_foot(
@@ -1397,39 +1517,98 @@
     raw_x: number,
     raw_y: number
   ): { x: number; y: number } {
+    const piece = pieceConfigs.get(unit_id);
+    const snap_distance = piece?.path_snap_distance || 0;
+    if (!piece || snap_distance <= 0) {
+      return { x: raw_x, y: raw_y };
+    }
+    const probe = probe_snap_side(raw_x, raw_y);
+    const allowed_side: -1 | 1 = probe.side !== 0
+      ? probe.side
+      : (preview_snap_side || 1);
     const result = resolve_snap_for_piece(
       unit_id,
       raw_x,
       raw_y,
-      false,
-      preview_snap_side
+      allowed_side,
+      snap_distance
     );
-    preview_snap_side = result.side;
+    preview_snap_side = result.snapped ? result.side : allowed_side;
     return { x: result.x, y: result.y };
   }
 
   /**
-   * Applies path snapping to a placed unit while it is being dragged.
+   * Applies pointer-driven path snapping to a placed unit while it is dragged.
    *
    * @param tower - Runtime piece being dragged.
    */
   function apply_snap_to_dragging_unit(tower: PlayerCombatant): void {
-    const raw_x = tower.obj.x;
-    const raw_y = tower.obj.y + tower.originY;
+    const piece = pieceConfigs.get(tower.configId);
+    const snap_distance = piece?.path_snap_distance || 0;
+    if (!piece || snap_distance <= 0) return;
+
+    const pointer = getMousePosition();
+    const probe = probe_snap_side(pointer.x, pointer.y);
+    const current_side = tower._path_snap_side ?? 0;
+    const pointer_side = probe.side !== 0 ? probe.side : current_side;
+    const max_distance = (tower._path_snap_active ?? false)
+      ? snap_distance * PATH_SNAP_RELEASE_FACTOR
+      : snap_distance;
+
+    if (probe.distance > max_distance) {
+      tower.obj.x = pointer.x - tower.originX;
+      tower.obj.y = pointer.y - tower.originY;
+      tower._path_snap_active = false;
+      tower._path_snap_side = 0;
+      tower._path_snap_foot_x = undefined;
+      tower._path_snap_foot_y = undefined;
+      return;
+    }
+
+    const allowed_side: -1 | 1 = pointer_side !== 0
+      ? pointer_side
+      : (current_side || 1);
     const result = resolve_snap_for_piece(
       tower.configId,
-      raw_x,
-      raw_y,
-      tower._path_snap_active ?? false,
-      tower._path_snap_side ?? 0,
+      pointer.x,
+      pointer.y,
+      allowed_side,
+      max_distance,
       tower.obj
     );
+
     if (result.snapped) {
-      tower.obj.x = result.x;
+      tower.obj.x = result.x - tower.originX;
       tower.obj.y = result.y - tower.originY;
+      tower._path_snap_active = true;
+      tower._path_snap_side = result.side;
+      tower._path_snap_foot_x = result.x;
+      tower._path_snap_foot_y = result.y;
+      return;
     }
-    tower._path_snap_active = result.snapped;
-    tower._path_snap_side = result.side;
+
+    if (
+      tower._path_snap_active &&
+      tower._path_snap_foot_x != null &&
+      tower._path_snap_foot_y != null &&
+      is_snap_position_valid(
+        tower._path_snap_foot_x,
+        tower._path_snap_foot_y,
+        tower.configId,
+        tower.obj
+      )
+    ) {
+      tower.obj.x = tower._path_snap_foot_x - tower.originX;
+      tower.obj.y = tower._path_snap_foot_y - tower.originY;
+      return;
+    }
+
+    tower.obj.x = pointer.x - tower.originX;
+    tower.obj.y = pointer.y - tower.originY;
+    tower._path_snap_active = false;
+    tower._path_snap_side = 0;
+    tower._path_snap_foot_x = undefined;
+    tower._path_snap_foot_y = undefined;
   }
 
   /**
@@ -1447,33 +1626,30 @@
       (obj.var as DragObjVar)._dragOrigY = obj.y;
       tower._path_snap_active = false;
       tower._path_snap_side = 0;
+      tower._path_snap_foot_x = undefined;
+      tower._path_snap_foot_y = undefined;
     });
     obj.onDrag(0, () => {
       apply_snap_to_dragging_unit(tower);
     });
     obj.onDragEnd(0, () => {
-      const raw = getMousePosition();
-      const result = resolve_snap_for_piece(
+      const pointer = getMousePosition();
+      obj.x = pointer.x - tower.originX;
+      obj.y = pointer.y - tower.originY;
+      apply_snap_to_dragging_unit(tower);
+      if (!is_snap_position_valid(
+        piece_logical_x(tower),
+        piece_logical_y(tower),
         tower.configId,
-        raw.x,
-        raw.y + tower.originY,
-        tower._path_snap_active ?? false,
-        tower._path_snap_side ?? 0,
         obj
-      );
-      if (result.snapped) {
-        obj.x = result.x;
-        obj.y = result.y - tower.originY;
-      } else {
-        obj.x = raw.x;
-        obj.y = raw.y;
-      }
-      if (!is_snap_position_valid(obj.x, obj.y + tower.originY, tower.configId, obj)) {
+      )) {
         obj.x = (obj.var as DragObjVar)._dragOrigX;
         obj.y = (obj.var as DragObjVar)._dragOrigY;
       }
       tower._path_snap_active = false;
       tower._path_snap_side = 0;
+      tower._path_snap_foot_x = undefined;
+      tower._path_snap_foot_y = undefined;
       cachePathSegTargets(tower, tower.piece.range || 0.2);
     });
   }
@@ -1525,7 +1701,7 @@
 
   function cachePathSegTargets(t: PlayerCombatant, range: number) {
     const cache: { seg: { ax: number; ay: number; bx: number; by: number }; dist: number; t0: number; t1: number }[] = [];
-    const cx = t.obj.x, cy = t.obj.y + t.originY;
+    const cx = piece_logical_x(t), cy = piece_logical_y(t);
     for (const seg of pathSegments) {
       const tr = segmentCircleRange(seg.ax, seg.ay, seg.bx, seg.by, cx, cy, range);
       if (!tr) continue;
@@ -1540,7 +1716,7 @@
     const cache = t._pathSegCache;
     if (!cache || cache.length === 0) {
       // Fallback: nearest point on any path
-      const info = findNearestPathSegInfo(t.obj.x, t.obj.y + t.originY);
+      const info = findNearestPathSegInfo(piece_logical_x(t), piece_logical_y(t));
       return info ? info.point : null;
     }
     let totalWeight = 0;
@@ -1694,7 +1870,8 @@
     if (!piece) return;
     const targeting = p.targeting || piece.default_targeting || 'first';
     const flaskId = p.flaskId || (piece.projectile_ids?.includes('naptha_flask') ? 'naptha_flask' : piece.projectile_ids?.[0]);
-    const originY = (piece.height || 48) / 2;
+    const originX = piece_origin_x_for(piece);
+    const originY = piece_origin_y_for(piece);
     const projOrigin: { x: number; y: number } = (piece as any).projectile_origin || { x: 0, y: 0 };
     const pid = p.placementId || `p_${++nextPlacementId}`;
     const towerEntry: PlayerCombatant = {
@@ -1704,6 +1881,7 @@
       piece,
       targeting,
       flaskId,
+      originX,
       originY,
       projOrigin,
       attackPeriod: 1.0 / (piece.attack_rate || 1.0),
@@ -1713,7 +1891,7 @@
     if (targeting === 'nearest_path') {
       cachePathSegTargets(towerEntry, piece.range || 0.2);
     } else if (targeting === 'selectable') {
-      const info = findNearestPathSegInfo(obj.x, obj.y + originY);
+      const info = findNearestPathSegInfo(piece_logical_x(towerEntry), piece_logical_y(towerEntry));
       if (info) towerEntry.selectableTarget = { x: info.point.x, y: info.point.y };
     }
     if (soldierIds.has(p.configId)) {
@@ -2160,7 +2338,7 @@
         const twr = activeCombatants.find(t => t.obj === selectedTower!.obj);
         if (twr && twr.targeting === 'selectable') {
           const range = twr.piece.range || 0.2;  // range in board units
-          if (Math.hypot(x - twr.obj.x, y - (twr.obj.y + twr.originY)) <= range) {
+          if (Math.hypot(x - piece_logical_x(twr), y - piece_logical_y(twr)) <= range) {
             twr.selectableTarget = { x, y };
             setSelectedTower(null);
             return;
@@ -2180,18 +2358,25 @@
       const unitId = placementMode ?? dragUnitId;
       if (unitId) {
         const cls = towerGameClassMap.get(unitId);
+        const cfg = pieceConfigs.get(unitId);
         const raw_pos = getMousePosition();
         const pos = preview_piece_foot(unitId, raw_pos.x, raw_pos.y);
-        // Ghost sprite
+        // Ghost sprite — the configured anchor point sits at the logical pointer.
         if (cls?.image?.complete && cls.image.naturalWidth > 0) {
+          const anchor = cfg ? piece_anchor_for(cfg) : resolve_piece_anchor({});
+          const rect = piece_ghost_rect(
+            pos.x,
+            pos.y,
+            cls.defaultWidth,
+            cls.defaultHeight,
+            anchor
+          );
           ctx.save();
           ctx.globalAlpha = 0.5;
-          ctx.drawImage(cls.image, pos.x - cls.defaultWidth / 2, pos.y - cls.defaultHeight,
-            cls.defaultWidth, cls.defaultHeight);
+          ctx.drawImage(cls.image, rect.left, rect.top, rect.width, rect.height);
           ctx.restore();
         }
         // Validity check for range circle
-        const cfg = pieceConfigs.get(unitId);
         const cost = cfg?.cost?.[0]?.gold || 0;
         const canPlace = !isBlocked(pos.x, pos.y, unitId) && currentGold >= cost;
         // Range circle — blue when valid, red when invalid
@@ -2222,18 +2407,11 @@
       // Range circle for dragged placed units
       for (const t of activeCombatants) {
         if (t.obj.isDragging && t.obj.draggable) {
-      const range = t.piece.range || 0.2;  // range in board units
-      const ly = t.obj.y + t.originY;
-          const canPlace = !isBlocked(t.obj.x, ly, t.configId, t.obj);
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(t.obj.x, ly, range, 0, Math.PI * 2);
-          ctx.fillStyle = canPlace ? 'rgba(0, 100, 255, 0.08)' : 'rgba(255, 0, 0, 0.08)';
-          ctx.strokeStyle = canPlace ? 'rgba(0, 100, 255, 0.5)' : 'rgba(255, 0, 0, 0.5)';
-          ctx.fill();
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-          ctx.restore();
+          const range = t.piece.range || 0.2;  // range in board units
+          const lx = piece_logical_x(t);
+          const ly = piece_logical_y(t);
+          const canPlace = !isBlocked(lx, ly, t.configId, t.obj);
+          draw_range_circle(ctx, lx, ly, range, canPlace);
         }
       }
     });
@@ -2363,21 +2541,33 @@
       console.log('tryPlace: out of bounds at', raw_x, raw_y);
       return;
     }
-    const snapped = resolve_snap_for_piece(
-      unitId,
-      raw_x,
-      raw_y,
-      false,
-      preferred_side
-    );
+    const snap_distance = cfg.path_snap_distance || 0;
+    let snapped: path_snap_result;
+    if (snap_distance > 0) {
+      const probe = probe_snap_side(raw_x, raw_y);
+      const allowed_side: -1 | 1 = probe.side !== 0
+        ? probe.side
+        : (preferred_side || 1);
+      snapped = resolve_snap_for_piece(
+        unitId,
+        raw_x,
+        raw_y,
+        allowed_side,
+        snap_distance
+      );
+    } else {
+      snapped = { x: raw_x, y: raw_y, snapped: false, side: 0, segment_index: null };
+    }
     const x = snapped.x;
     const y = snapped.y;
     console.log('tryPlace:', unitId, 'raw', raw_x, raw_y, 'at', x, y);
     const cost = cfg?.cost?.[0]?.gold || 0;
     if (currentGold < cost) { debug('Not enough gold!'); console.log('tryPlace: not enough gold, have', currentGold, 'need', cost); return; }
     if (!is_snap_position_valid(x, y, unitId)) { debug('Cannot place here!'); console.log('tryPlace: blocked at', x, y); return; }
-    const originY = (cfg.height || 48) / 2;
-    const obj = new GameObject(cls, x, y - originY);
+    const originX = piece_origin_x_for(cfg);
+    const originY = piece_origin_y_for(cfg);
+    const center = piece_center_from_logical(x, y, piece_width(cfg), piece_height(cfg), piece_anchor_for(cfg));
+    const obj = new GameObject(cls, center.x, center.y);
     obj.direction_x = 0;
     obj.direction_y = 0;
     mark_player_piece(obj);
@@ -2390,7 +2580,7 @@
       : (projIds?.[0]) || undefined;
     const projOrigin: { x: number; y: number } = (cfg as any).projectile_origin || { x: 0, y: 0 };
     const pid = `p_${++nextPlacementId}`;
-    const towerEntry: PlayerCombatant = { obj, configId: unitId, level: 0, piece: cfg, targeting, flaskId, originY, projOrigin, attackPeriod: 1.0 / (cfg.attack_rate || 1.0), placementId: pid };
+    const towerEntry: PlayerCombatant = { obj, configId: unitId, level: 0, piece: cfg, targeting, flaskId, originX, originY, projOrigin, attackPeriod: 1.0 / (cfg.attack_rate || 1.0), placementId: pid };
     activeCombatants.push(towerEntry);
     if (targeting === 'nearest_path') {
       cachePathSegTargets(towerEntry, cfg.range || 0.2);
@@ -2437,9 +2627,10 @@
     gameObjects.add(newObj);
     newCls.gameObjects.add(newObj);
 
-    const newOriginY = (pieceCfg.height || 48) / 2;
+    const newOriginX = piece_origin_x_for(pieceCfg);
+    const newOriginY = piece_origin_y_for(pieceCfg);
     const newProjOrigin: { x: number; y: number } = (pieceCfg as any).projectile_origin || { x: 0, y: 0 };
-    const newTowerEntry: PlayerCombatant = { obj: newObj, configId: piece.becomes, level: tower.level + 1, piece: pieceCfg, targeting: tower.targeting, flaskId: tower.flaskId, originY: newOriginY, projOrigin: newProjOrigin, attackPeriod: 1.0 / (pieceCfg.attack_rate || 1.0), placementId: tower.placementId };
+    const newTowerEntry: PlayerCombatant = { obj: newObj, configId: piece.becomes, level: tower.level + 1, piece: pieceCfg, targeting: tower.targeting, flaskId: tower.flaskId, originX: newOriginX, originY: newOriginY, projOrigin: newProjOrigin, attackPeriod: 1.0 / (pieceCfg.attack_rate || 1.0), placementId: tower.placementId };
     activeCombatants[newIdx] = newTowerEntry;
     if (soldierIds.has(piece.becomes)) {
       attach_unit_drag_handlers(newTowerEntry);
@@ -2729,11 +2920,12 @@
         if (st) { fireX = st.x; fireY = st.y; }
       } else {
         let target: Enemy | null = null;
-        const tLy = t.obj.y + t.originY;
+        const tLx = piece_logical_x(t);
+        const tLy = piece_logical_y(t);
         if (targeting === 'closest') {
           let best = range;
           for (const e of enemies) {
-            const d = Math.hypot(e.x - t.obj.x, e.y - tLy);
+            const d = Math.hypot(e.x - tLx, e.y - tLy);
             if (d > range) continue;
             if (d < best) { best = d; target = e; }
           }
@@ -2741,7 +2933,7 @@
           let bestDepth = Infinity;
           let bestWpIdx = -1;
           for (const e of enemies) {
-            const d = Math.hypot(e.x - t.obj.x, e.y - tLy);
+            const d = Math.hypot(e.x - tLx, e.y - tLy);
             if (d > range) continue;
             const ev = e.var as EnemyVar;
             const depth = pathDepthCache.get(ev.pathId) ?? Infinity;
@@ -2755,7 +2947,7 @@
         } else {
           let bestVal = targeting === 'strongest' ? -1 : Infinity;
           for (const e of enemies) {
-            const d = Math.hypot(e.x - t.obj.x, e.y - tLy);
+            const d = Math.hypot(e.x - tLx, e.y - tLy);
             if (d > range) continue;
             const ev = e.var as EnemyVar;
             const val = targeting === 'strongest' ? (ev.maxHp || 0) : (ev.hp || 0);

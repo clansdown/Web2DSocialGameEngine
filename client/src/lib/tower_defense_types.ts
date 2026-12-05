@@ -103,6 +103,17 @@ export interface PieceConfig {
   exclusion_radius?: number;
   /** Optional near-path placement snap distance in board units. 0/absent = off. */
   path_snap_distance?: number;
+  /**
+   * Optional normalized sprite anchor. `(0, 0)` is the top-left and
+   * `(1, 1)` is the bottom-right. Defaults to bottom-centre.
+   */
+  anchor?: { x: number; y: number };
+  /**
+   * Optional final distance from the path centreline in board units, used for
+   * both placement collision and near-path snapping. Defaults to the value
+   * derived from the path buffer and `exclusion_radius`.
+   */
+  path_clearance?: number;
   width?: number;
   height?: number;
   image_url?: string;

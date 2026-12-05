@@ -5466,6 +5466,66 @@ class ConfigValidator:
                             f"{root_key}['{entry_id}'].path_snap_distance must be a non-negative finite number",
                             Severity.ERROR,
                         )
+                if "anchor" in entry:
+                    anchor: object = entry["anchor"]
+                    if not isinstance(anchor, dict):
+                        self._add_issue(
+                            file_path,
+                            1,
+                            None,
+                            f"{root_key}['{entry_id}'].anchor must be an object with numeric x and y",
+                            Severity.ERROR,
+                        )
+                    else:
+                        for axis in ("x", "y"):
+                            if axis not in anchor:
+                                self._add_issue(
+                                    file_path,
+                                    1,
+                                    None,
+                                    f"{root_key}['{entry_id}'].anchor.{axis} is required",
+                                    Severity.ERROR,
+                                )
+                                continue
+                            axis_value: object = anchor[axis]
+                            if (
+                                isinstance(axis_value, bool)
+                                or not isinstance(axis_value, (int, float))
+                                or (isinstance(axis_value, float) and not math.isfinite(axis_value))
+                                or axis_value < 0
+                                or axis_value > 1
+                            ):
+                                self._add_issue(
+                                    file_path,
+                                    1,
+                                    None,
+                                    f"{root_key}['{entry_id}'].anchor.{axis} must be a finite number between 0 and 1",
+                                    Severity.ERROR,
+                                )
+                        for unknown_key in anchor:
+                            if unknown_key not in ("x", "y"):
+                                self._add_issue(
+                                    file_path,
+                                    1,
+                                    None,
+                                    f"{root_key}['{entry_id}'].anchor has unknown key '{unknown_key}'",
+                                    Severity.WARN,
+                                )
+                if "path_clearance" in entry:
+                    clearance: object = entry["path_clearance"]
+                    if (
+                        isinstance(clearance, bool)
+                        or not isinstance(clearance, (int, float))
+                        or (isinstance(clearance, float) and not math.isfinite(clearance))
+                        or clearance < 0
+                    ):
+                        self._add_issue(
+                            file_path,
+                            1,
+                            None,
+                            f"{root_key}['{entry_id}'].path_clearance must be a non-negative finite number",
+                            Severity.ERROR,
+                        )
 
         unlocks_file: Path = td_dir / "unit_unlocks.json"
         if not unlocks_file.exists():

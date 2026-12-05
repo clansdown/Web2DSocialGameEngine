@@ -1,10 +1,10 @@
 /**
  * Pure geometry helpers for Tower Defense near-path placement snapping.
  *
- * Snapping operates on the unit's logical foot point. A candidate is the
+ * Snapping operates on the pointer's logical foot point. A candidate is the
  * closest point on a path segment pushed sideways by the required clearance.
- * Callers decide whether a candidate is legal (board bounds, exclusion zones,
- * other pieces) and own the engage/release hysteresis state.
+ * The caller chooses the allowed side from the pointer position; this module
+ * never generates candidates on the opposite side.
  */
 
 export interface path_segment {
@@ -12,6 +12,12 @@ export interface path_segment {
   ay: number;
   bx: number;
   by: number;
+}
+
+export interface path_side_probe {
+  side: -1 | 0 | 1;
+  distance: number;
+  segment_index: number | null;
 }
 
 export interface path_snap_candidate {
@@ -96,21 +102,56 @@ export function classify_path_side(
 }
 
 /**
- * Builds minimal-clearance candidates on both sides of nearby path segments.
+ * Finds the nearest path segment and the pointer's side relative to it.
  *
- * @param raw_x - Raw foot x in board units.
- * @param raw_y - Raw foot y in board units.
+ * @param px - Pointer x in board units.
+ * @param py - Pointer y in board units.
+ * @param segments - Path segments in board units.
+ * @param side_dead_zone - Centerline distance treated as side-neutral.
+ * @returns Nearest side, centerline distance, and segment index.
+ */
+export function probe_path_side(
+  px: number,
+  py: number,
+  segments: path_segment[],
+  side_dead_zone: number
+): path_side_probe {
+  let best: path_side_probe | null = null;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (!segment_normal(segment)) continue;
+    const closest = closest_point_on_segment(px, py, segment);
+    const distance = Math.hypot(closest.x - px, closest.y - py);
+    if (best && distance >= best.distance) continue;
+    best = {
+      side: distance <= side_dead_zone
+        ? 0
+        : classify_path_side(segment, px, py),
+      distance,
+      segment_index: index
+    };
+  }
+  return best ?? { side: 0, distance: Infinity, segment_index: null };
+}
+
+/**
+ * Builds minimal-clearance candidates on the allowed side of nearby segments.
+ *
+ * @param raw_x - Pointer/raw foot x in board units.
+ * @param raw_y - Pointer/raw foot y in board units.
  * @param segments - Path segments in board units.
  * @param clearance - Required distance from the path centerline.
  * @param max_distance - Maximum centerline distance that may engage snapping.
- * @returns Candidate points ordered by the side of the raw point.
+ * @param allowed_side - Side selected from the pointer position.
+ * @returns Candidate points on the allowed side.
  */
 export function build_path_snap_candidates(
   raw_x: number,
   raw_y: number,
   segments: path_segment[],
   clearance: number,
-  max_distance: number
+  max_distance: number,
+  allowed_side: -1 | 1
 ): path_snap_candidate[] {
   const candidates: path_snap_candidate[] = [];
   for (let index = 0; index < segments.length; index += 1) {
@@ -121,37 +162,31 @@ export function build_path_snap_candidates(
     const centerline_distance = Math.hypot(closest.x - raw_x, closest.y - raw_y);
     if (centerline_distance > max_distance) continue;
 
-    const raw_side = classify_path_side(segment, raw_x, raw_y);
-    const side_order: (-1 | 1)[] = raw_side === 0
-      ? [1, -1]
-      : raw_side === 1
-        ? [1, -1]
-        : [-1, 1];
+    const segment_side = classify_path_side(segment, raw_x, raw_y);
+    if (segment_side !== 0 && segment_side !== allowed_side) continue;
 
-    for (const side of side_order) {
-      const x = closest.x + normal.x * clearance * side;
-      const y = closest.y + normal.y * clearance * side;
-      candidates.push({
-        x,
-        y,
-        distance_to_raw: Math.hypot(x - raw_x, y - raw_y),
-        segment_index: index,
-        side
-      });
-    }
+    const x = closest.x + normal.x * clearance * allowed_side;
+    const y = closest.y + normal.y * clearance * allowed_side;
+    candidates.push({
+      x,
+      y,
+      distance_to_raw: Math.hypot(x - raw_x, y - raw_y),
+      segment_index: index,
+      side: allowed_side
+    });
   }
   return candidates;
 }
 
 /**
- * Selects the closest valid snap candidate, or returns the raw point.
+ * Selects the closest valid snap candidate on the allowed side.
  *
- * @param raw_x - Raw foot x in board units.
- * @param raw_y - Raw foot y in board units.
+ * @param raw_x - Pointer/raw foot x in board units.
+ * @param raw_y - Pointer/raw foot y in board units.
  * @param segments - Path segments in board units.
  * @param clearance - Required distance from the path centerline.
  * @param max_distance - Maximum centerline distance that may engage snapping.
- * @param preferred_side - Last chosen side, used as a tie-break.
+ * @param allowed_side - Side selected from the pointer position.
  * @param is_valid - Caller-provided legality check for candidate points.
  * @returns The chosen foot position and snap metadata.
  */
@@ -161,7 +196,7 @@ export function resolve_path_snap(
   segments: path_segment[],
   clearance: number,
   max_distance: number,
-  preferred_side: -1 | 0 | 1,
+  allowed_side: -1 | 1,
   is_valid: (x: number, y: number) => boolean
 ): path_snap_result {
   if (!(max_distance > 0) || segments.length === 0) {
@@ -173,7 +208,8 @@ export function resolve_path_snap(
     raw_y,
     segments,
     clearance,
-    max_distance
+    max_distance,
+    allowed_side
   );
 
   let best: path_snap_candidate | null = null;
@@ -183,23 +219,16 @@ export function resolve_path_snap(
       best = candidate;
       continue;
     }
-
     const distance_delta = candidate.distance_to_raw - best.distance_to_raw;
     if (distance_delta < -0.001) {
       best = candidate;
       continue;
     }
-    if (Math.abs(distance_delta) <= 0.001) {
-      const candidate_preferred = candidate.side === preferred_side;
-      const best_preferred = best.side === preferred_side;
-      if (candidate_preferred && !best_preferred) {
-        best = candidate;
-        continue;
-      }
-      if (!candidate_preferred && best_preferred) continue;
-      if (candidate.segment_index < best.segment_index) {
-        best = candidate;
-      }
+    if (
+      Math.abs(distance_delta) <= 0.001 &&
+      candidate.segment_index < best.segment_index
+    ) {
+      best = candidate;
     }
   }
 
