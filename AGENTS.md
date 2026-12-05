@@ -1091,6 +1091,8 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/fiefdom_officials.json` - Fiefdom official templates with stats and roles
 - `game/config/tower_defense/mobs.json` - Mob definitions (sprite local frame: `forward_vector` + `sprite_up_vector`)
 - `game/config/tower_defense/projectiles.json` - Projectile definitions (sprite local frame: `forward_vector` + `sprite_up_vector`)
+- `game/config/tower_defense/units.json` / `towers.json` - Tower Defense piece catalogs. Optional `path_snap_distance` is a non-negative board-unit engage distance; `0`/absent disables near-path snapping. The snap offset is derived from the path buffer and `exclusion_radius`.
+- `game/config/tower_defense/unit_unlocks.json` - Tower Defense starting units/towers and `levels_completed` milestone rewards; IDs cross-check against `units.json`/`towers.json`. See `server/docs/tower_defense_units.md`.
 - `game/config/tower_defense/ui_theme.json` - Tower Defense-scoped HUD text ink + cost-badge theme: semantic `ink` roles (`primary`/`money`/`danger`) with outline/shadow paint and a `surfaces` map; dimensions are canvas units, and the theme never participates in browser-resize relayout. See `server/docs/tower_defense_ui_theme.md`.
 - `game/config/manor_ui.json` - Manor UI config (`build_order` governs the build-palette button order only — it never overrides the client's display/level/affordability filters)
 - `game/config/ui_textures.json` - Textured text-panel padding + optional per-file `texture_slice_px` border-image insets for `StoryText`/`GameText`, plus the required `book` geometry block (opened/trigger images, page rectangles, single-page crop, width threshold) used by the shared bestiary; there are no runtime geometry fallbacks
@@ -1221,6 +1223,7 @@ Build the full game progression and content system with a working tower defense 
 ### Progress
 
 #### Done
+- **Wolf Marche starter swap + near-path snapping**: `unit_unlocks.json` now starts with the swordsman and grants the shortbow archer at level-1 completion; `ui_unit_shortbow_archer` text added. Optional `path_snap_distance` (board units, `0`/absent off) enables near-path placement snapping; swordsman/alchemist are set to `60`. `client/src/minigames/tower_defense/path_snap.ts` resolves the closest legal offset on nearby path segments with engage/release hysteresis and both-side fallback. `TowerDefense.svelte` applies it to the palette ghost/release, click-to-place, native click-drag, and placed-unit drags; saved placements are not re-snapped. `tools/check_configs.py` validates `unit_unlocks.json` and `path_snap_distance`; docs: `server/docs/tower_defense_units.md`. No server/unlock-calculator change.
 - **Staff account navigation**: the staff account detail view now has an **All accounts** breadcrumb, and the route is the source of truth for list/detail: browser Back, the Accounts tab, and the breadcrumb clear `selected_account`; `#/activity/staff/accounts` always shows the list. Async account loads are sequenced so a stale response cannot reopen a detail view. `stafflist` is now recognized by route sync, so reloading it no longer falls back to Accounts. Docs: `docs/staff_console.md`.
 - **Account-first signup + character creation**: `/api/createAccount` now creates only the account and returns `characters: []`; authenticated `/api/createCharacter` creates the first character (safe-name words + sex) and initial player state. `CreateCharacterPage` is shown for authenticated accounts with no characters; it hosts the name, sex, and shared 18+ verification request before the portrait/path steps. `ProfilePanel` reuses `AdultVerificationRequest`; the explanation now explicitly covers user-supplied names and profile pictures. Existing smoke helpers create a character after account creation, and `tools/account_first_signup_smoke.sh` covers the flow.
 - **API session contract cutover**: access tokens are no longer written into endpoint `data`. Login, account creation, and auth refresh return `session.access_token`; ordinary authenticated responses carry no session. The REST handler signature and `ApiHandler` map no longer carry `new_token`, and all `data["token"]` writes/helpers were removed. Client auth reads `session.access_token`; refresh stores the in-memory token and `authenticatedPost` consumes future rotations. Contract: `server/docs/api_contract.md`; smoke: `tools/api_contract_smoke.sh`.
@@ -1528,10 +1531,13 @@ Build the full game progression and content system with a working tower defense 
 - `tools/diagnose_ghcr_push.sh` - GHCR token/package/repository diagnostic (reads `.publish_engine`)
 - `game/config/tower_defense/projectiles.json` - Projectile config (width, height, speed, image_file, forward_vector, sprite_up_vector)
 - `game/config/tower_defense/mobs.json` - Mob config with forward_vector + sprite_up_vector per mob
-- `game/config/tower_defense/units.json` - Soldier/unit config with width/height
+- `game/config/tower_defense/units.json` - Soldier/unit config with width/height and optional `path_snap_distance`
 - `game/config/tower_defense/towers.json` - Tower config
+- `game/config/tower_defense/unit_unlocks.json` - Starting units/towers + milestone rewards
 - `game/config/tower_defense/ui_theme.json` - Tower Defense HUD text ink + cost-badge theme
+- `client/src/minigames/tower_defense/path_snap.ts` - Pure near-path candidate geometry + snap selection
 - `client/src/minigames/tower_defense/ui_theme.ts` - Theme normalization, surface→ink resolution, SimpleGame paint helpers, manual cost-badge text painter
+- `server/docs/tower_defense_units.md` - Unit/tower catalogs, unlock milestones, and path snapping
 - `server/docs/tower_defense_ui_theme.md` - HUD theme schema/design (canvas units, copper costs, no resize reapplication)
 - `game/config/tower_defense/maps/map_1.json` - Only map file (level 1)
 - `game/config/mini_games.json` - Level grids, map references, default campaign rewards, Tower Defense starting gold, and the picker cost suffix

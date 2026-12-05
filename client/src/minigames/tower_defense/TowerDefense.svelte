@@ -30,6 +30,7 @@
   } from './ui_theme';
   import { loadMap } from '../../lib/tower_defense_map';
   import type { BoardMapData, BoardMapExclusionZone } from '../../lib/tower_defense_map';
+  import { resolve_path_snap, type path_snap_result } from './path_snap';
   import { asset_url } from '../../lib/public_urls';
   import GameText from '../../components/GameText.svelte';
 
@@ -129,6 +130,8 @@
     /** Projectile spawn offset from visual center (from config) */
     projOrigin: { x: number; y: number };
     _pathSegCache?: { seg: { ax: number; ay: number; bx: number; by: number }; dist: number; t0: number; t1: number }[];
+    _path_snap_active?: boolean;
+    _path_snap_side?: -1 | 0 | 1;
     selectableTarget?: { x: number; y: number };
     placementId: string;
   }
@@ -155,6 +158,7 @@
 
   // Drag-to-place state
   let dragUnitId: string | null = null;
+  let preview_snap_side: -1 | 0 | 1 = 0;
   let soldierIds = new Set<string>();
   let btnOrigin = new Map<string, { x: number; y: number }>();
   let unitButtons = new Map<string, Button>();
@@ -269,6 +273,12 @@
   const BH = 780;
   /** Sidebar overlay width in board units. Sidebar overlays the right edge of the board at x ∈ [BW - SIDEBAR_W, BW]. */
   const SIDEBAR_W = 420;
+  /** Sampled path-corridor collision radius in board units. */
+  const PATH_BUFFER_RADIUS = 30;
+  /** Extra standoff so a snapped foot is outside the path-corridor boundary. */
+  const PATH_SNAP_CLEARANCE_EPSILON = 1;
+  /** Release distance multiplier for snap hysteresis. */
+  const PATH_SNAP_RELEASE_FACTOR = 1.25;
   /** Top HUD strip: inset from the sidebar edges, then a fixed top margin. */
   const HUD_SIDE_MARGIN = 20;
   const HUD_TOP_MARGIN = 16;
@@ -1306,6 +1316,169 @@
   }
 
   /**
+   * Returns the minimum legal distance from a path centerline for a piece.
+   *
+   * @param piece - Piece config for the unit being placed.
+   * @returns Clearance in board units.
+   */
+  function path_clearance_for_piece(piece: PieceConfig): number {
+    return Math.max(PATH_BUFFER_RADIUS, (piece.exclusion_radius || 0) / 2)
+      + PATH_SNAP_CLEARANCE_EPSILON;
+  }
+
+  /**
+   * Validates a candidate foot position against board bounds and placement rules.
+   *
+   * @param x - Candidate foot x in board units.
+   * @param y - Candidate foot y in board units.
+   * @param unit_id - Piece config id being placed or dragged.
+   * @param moving_obj - Object excluded from its own collision check while dragging.
+   * @returns True when the position is inside the board and not blocked.
+   */
+  function is_snap_position_valid(
+    x: number,
+    y: number,
+    unit_id: string,
+    moving_obj?: GameObject
+  ): boolean {
+    if (x < 0 || y < 0 || x >= BW || y >= BH) return false;
+    return !isBlocked(x, y, unit_id, moving_obj);
+  }
+
+  /**
+   * Resolves a snap for a piece, applying engage/release hysteresis.
+   *
+   * @param unit_id - Piece config id being placed or dragged.
+   * @param raw_x - Raw foot x in board units.
+   * @param raw_y - Raw foot y in board units.
+   * @param was_snapped - Whether the current drag is already snapped.
+   * @param preferred_side - Last chosen side, used as a tie-break.
+   * @param moving_obj - Object excluded from its own collision check while dragging.
+   * @returns Raw or snapped foot position with metadata.
+   */
+  function resolve_snap_for_piece(
+    unit_id: string,
+    raw_x: number,
+    raw_y: number,
+    was_snapped: boolean,
+    preferred_side: -1 | 0 | 1,
+    moving_obj?: GameObject
+  ): path_snap_result {
+    const piece = pieceConfigs.get(unit_id);
+    const snap_distance = piece?.path_snap_distance || 0;
+    if (!piece || snap_distance <= 0) {
+      return { x: raw_x, y: raw_y, snapped: false, side: 0, segment_index: null };
+    }
+    const clearance = path_clearance_for_piece(piece);
+    const max_distance = was_snapped
+      ? snap_distance * PATH_SNAP_RELEASE_FACTOR
+      : snap_distance;
+    return resolve_path_snap(
+      raw_x,
+      raw_y,
+      pathSegments,
+      clearance,
+      max_distance,
+      preferred_side,
+      (x, y) => is_snap_position_valid(x, y, unit_id, moving_obj)
+    );
+  }
+
+  /**
+   * Resolves the ghost preview position for a unit.
+   *
+   * @param unit_id - Piece config id being previewed.
+   * @param raw_x - Raw cursor/foot x in board units.
+   * @param raw_y - Raw cursor/foot y in board units.
+   * @returns Foot position to render.
+   */
+  function preview_piece_foot(
+    unit_id: string,
+    raw_x: number,
+    raw_y: number
+  ): { x: number; y: number } {
+    const result = resolve_snap_for_piece(
+      unit_id,
+      raw_x,
+      raw_y,
+      false,
+      preview_snap_side
+    );
+    preview_snap_side = result.side;
+    return { x: result.x, y: result.y };
+  }
+
+  /**
+   * Applies path snapping to a placed unit while it is being dragged.
+   *
+   * @param tower - Runtime piece being dragged.
+   */
+  function apply_snap_to_dragging_unit(tower: PlayerCombatant): void {
+    const raw_x = tower.obj.x;
+    const raw_y = tower.obj.y + tower.originY;
+    const result = resolve_snap_for_piece(
+      tower.configId,
+      raw_x,
+      raw_y,
+      tower._path_snap_active ?? false,
+      tower._path_snap_side ?? 0,
+      tower.obj
+    );
+    if (result.snapped) {
+      tower.obj.x = result.x;
+      tower.obj.y = result.y - tower.originY;
+    }
+    tower._path_snap_active = result.snapped;
+    tower._path_snap_side = result.side;
+  }
+
+  /**
+   * Attaches the shared drag/snap lifecycle to a placed soldier.
+   *
+   * @param tower - Runtime piece that should become draggable.
+   */
+  function attach_unit_drag_handlers(tower: PlayerCombatant): void {
+    const obj = tower.obj;
+    obj.draggable = true;
+    obj.dragFollowsCursor = true;
+    obj.canDrag = () => !roundStarted;
+    obj.onDragStart(0, () => {
+      (obj.var as DragObjVar)._dragOrigX = obj.x;
+      (obj.var as DragObjVar)._dragOrigY = obj.y;
+      tower._path_snap_active = false;
+      tower._path_snap_side = 0;
+    });
+    obj.onDrag(0, () => {
+      apply_snap_to_dragging_unit(tower);
+    });
+    obj.onDragEnd(0, () => {
+      const raw = getMousePosition();
+      const result = resolve_snap_for_piece(
+        tower.configId,
+        raw.x,
+        raw.y + tower.originY,
+        tower._path_snap_active ?? false,
+        tower._path_snap_side ?? 0,
+        obj
+      );
+      if (result.snapped) {
+        obj.x = result.x;
+        obj.y = result.y - tower.originY;
+      } else {
+        obj.x = raw.x;
+        obj.y = raw.y;
+      }
+      if (!is_snap_position_valid(obj.x, obj.y + tower.originY, tower.configId, obj)) {
+        obj.x = (obj.var as DragObjVar)._dragOrigX;
+        obj.y = (obj.var as DragObjVar)._dragOrigY;
+      }
+      tower._path_snap_active = false;
+      tower._path_snap_side = 0;
+      cachePathSegTargets(tower, tower.piece.range || 0.2);
+    });
+  }
+
+  /**
    * Returns the [t0, t1] parameter range of a segment that falls within
    * a circle of given radius centered at (cx, cy). t ∈ [0,1] along the
    * segment. Returns null if no portion is inside the circle.
@@ -1524,7 +1697,7 @@
     const originY = (piece.height || 48) / 2;
     const projOrigin: { x: number; y: number } = (piece as any).projectile_origin || { x: 0, y: 0 };
     const pid = p.placementId || `p_${++nextPlacementId}`;
-    activeCombatants.push({
+    const towerEntry: PlayerCombatant = {
       obj,
       configId: p.configId,
       level: p.level,
@@ -1535,24 +1708,48 @@
       projOrigin,
       attackPeriod: 1.0 / (piece.attack_rate || 1.0),
       placementId: pid
-    });
-    if (soldierIds.has(p.configId)) {
-      const towerEntry = activeCombatants[activeCombatants.length - 1];
-      obj.draggable = true;
-      obj.dragFollowsCursor = true;
-      obj.canDrag = () => !roundStarted;
-      obj.onDragStart(0, () => {
-        (obj.var as DragObjVar)._dragOrigX = obj.x;
-        (obj.var as DragObjVar)._dragOrigY = obj.y;
-      });
-      obj.onDragEnd(0, () => {
-        if (isBlocked(obj.x, obj.y + towerEntry.originY, p.configId, obj)) {
-          obj.x = (obj.var as DragObjVar)._dragOrigX;
-          obj.y = (obj.var as DragObjVar)._dragOrigY;
-        }
-        cachePathSegTargets(towerEntry, towerEntry.piece.range || 0.2);
-      });
+    };
+    activeCombatants.push(towerEntry);
+    if (targeting === 'nearest_path') {
+      cachePathSegTargets(towerEntry, piece.range || 0.2);
+    } else if (targeting === 'selectable') {
+      const info = findNearestPathSegInfo(obj.x, obj.y + originY);
+      if (info) towerEntry.selectableTarget = { x: info.point.x, y: info.point.y };
     }
+    if (soldierIds.has(p.configId)) {
+      attach_unit_drag_handlers(towerEntry);
+    }
+  }
+
+  /**
+   * Draws the placement/range validity circle for a piece.
+   *
+   * @param ctx - Canvas context from the afterDraw callback.
+   * @param x - Circle center x in board units.
+   * @param y - Circle center y in board units.
+   * @param radius - Circle radius in board units.
+   * @param can_place - Whether the piece can be placed at the current position.
+   */
+  function draw_range_circle(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    radius: number,
+    can_place: boolean
+  ): void {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fillStyle = can_place
+      ? 'rgba(0, 100, 255, 0.16)'
+      : 'rgba(255, 0, 0, 0.16)';
+    ctx.strokeStyle = can_place
+      ? 'rgba(0, 100, 255, 1.0)'
+      : 'rgba(255, 0, 0, 1.0)';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
   }
 
   // ============================================================
@@ -1583,9 +1780,8 @@
     // Path buffers — buffer radius as fraction of board width
     pathBuffers = [];
     if (mapMetadata.paths.length > 0) {
-      const bufferR = 30;  // path collision buffer in board units
       for (const p of mapMetadata.paths) {
-        pathBuffers.push(...generatePathBuffers(p, bufferR));
+        pathBuffers.push(...generatePathBuffers(p, PATH_BUFFER_RADIUS));
       }
     }
     pathMap = new Map();
@@ -1790,12 +1986,14 @@
         setSelectedTower(null);
         console.log('sidebar click:', id);
         set_sidebar_visible(false);
+        preview_snap_side = 0;
         setTimeout(() => { placementMode = id; }, 1);
       });
       btn.onDragStart(0, () => {
         console.log('dragStart:', id, 'at', btn.x, btn.y);
         set_sidebar_visible(false);
         dragUnitId = id;
+        preview_snap_side = 0;
         btnOrigin.set(id, { x: btn.x, y: btn.y });
         btn.color = '#3A3A5A';
       });
@@ -1806,12 +2004,13 @@
         const pos = getMousePosition();
         setSelectedTower(null);
         console.log('dragEnd:', id, 'released at', pos.x, pos.y, 'on board?', pos.x < BW);
-        if (pos.x < BW && pos.y >= 0 && pos.y < BH && !isBlocked(pos.x, pos.y, id)) {
+        if (pos.x < BW && pos.y >= 0 && pos.y < BH) {
           const cfg = allPieces[id];
           const pcost = cfg?.cost?.[0]?.gold || 0;
-          if (currentGold >= pcost) tryPlace(pos.x, pos.y, id);
+          if (currentGold >= pcost) tryPlace(pos.x, pos.y, id, preview_snap_side);
         }
         dragUnitId = null;
+        preview_snap_side = 0;
         if (!placementMode && !roundStarted) set_sidebar_visible(true);
       });
     }
@@ -1950,8 +2149,9 @@
       if (x >= BW) { console.log('click in sidebar'); return; }
       if (placementMode) {
         console.log('board click with placementMode:', placementMode, 'at', x, y);
-        tryPlace(x, y, placementMode);
+        tryPlace(x, y, placementMode, preview_snap_side);
         placementMode = null;
+        preview_snap_side = 0;
         set_sidebar_visible(!roundStarted);
         return;
       }
@@ -1980,7 +2180,8 @@
       const unitId = placementMode ?? dragUnitId;
       if (unitId) {
         const cls = towerGameClassMap.get(unitId);
-        const pos = getMousePosition();
+        const raw_pos = getMousePosition();
+        const pos = preview_piece_foot(unitId, raw_pos.x, raw_pos.y);
         // Ghost sprite
         if (cls?.image?.complete && cls.image.naturalWidth > 0) {
           ctx.save();
@@ -1996,20 +2197,7 @@
         // Range circle — blue when valid, red when invalid
         if (cfg) {
           const range = cfg.range || 0.2;  // range in board units
-          ctx.save();
-          ctx.beginPath();
-          ctx.arc(pos.x, pos.y, range, 0, Math.PI * 2);
-          if (canPlace) {
-            ctx.fillStyle = 'rgba(0, 100, 255, 0.16)';
-            ctx.strokeStyle = 'rgba(0, 100, 255, 1.0)';
-          } else {
-            ctx.fillStyle = 'rgba(255, 0, 0, 0.16)';
-            ctx.strokeStyle = 'rgba(255, 0, 0, 1.0)';
-          }
-          ctx.fill();
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-          ctx.restore();
+          draw_range_circle(ctx, pos.x, pos.y, range, canPlace);
         }
       }
       // Selectable target crosshair for units in selectable mode
@@ -2160,15 +2348,34 @@
   // Placement
   // ============================================================
 
-  function tryPlace(x: number, y: number, unitId: string) {
-    console.log('tryPlace:', unitId, 'at', x, y);
+  function tryPlace(
+    raw_x: number,
+    raw_y: number,
+    unitId: string,
+    preferred_side: -1 | 0 | 1 = 0
+  ) {
     const cls = towerGameClassMap.get(unitId);
     if (!cls) { console.log('tryPlace: no class for', unitId); return; }
     const cfg = pieceConfigs.get(unitId);
     if (!cfg) { console.log('tryPlace: no config for', unitId); return; }
+    if (raw_x < 0 || raw_y < 0 || raw_x >= BW || raw_y >= BH) {
+      debug('Cannot place here!');
+      console.log('tryPlace: out of bounds at', raw_x, raw_y);
+      return;
+    }
+    const snapped = resolve_snap_for_piece(
+      unitId,
+      raw_x,
+      raw_y,
+      false,
+      preferred_side
+    );
+    const x = snapped.x;
+    const y = snapped.y;
+    console.log('tryPlace:', unitId, 'raw', raw_x, raw_y, 'at', x, y);
     const cost = cfg?.cost?.[0]?.gold || 0;
     if (currentGold < cost) { debug('Not enough gold!'); console.log('tryPlace: not enough gold, have', currentGold, 'need', cost); return; }
-    if (isBlocked(x, y, unitId)) { debug('Cannot place here!'); console.log('tryPlace: blocked at', x, y); return; }
+    if (!is_snap_position_valid(x, y, unitId)) { debug('Cannot place here!'); console.log('tryPlace: blocked at', x, y); return; }
     const originY = (cfg.height || 48) / 2;
     const obj = new GameObject(cls, x, y - originY);
     obj.direction_x = 0;
@@ -2192,20 +2399,7 @@
       if (info) towerEntry.selectableTarget = { x: info.point.x, y: info.point.y };
     }
     if (soldierIds.has(unitId)) {
-      obj.draggable = true;
-      obj.dragFollowsCursor = true;
-      obj.canDrag = () => !roundStarted;
-      obj.onDragStart(0, () => {
-        (obj.var as DragObjVar)._dragOrigX = obj.x;
-        (obj.var as DragObjVar)._dragOrigY = obj.y;
-      });
-      obj.onDragEnd(0, () => {
-        if (isBlocked(obj.x, obj.y + towerEntry.originY, unitId, obj)) {
-          obj.x = (obj.var as DragObjVar)._dragOrigX;
-          obj.y = (obj.var as DragObjVar)._dragOrigY;
-        }
-        cachePathSegTargets(towerEntry, towerEntry.piece.range || 0.2);
-      });
+      attach_unit_drag_handlers(towerEntry);
     }
     currentGold -= cost;
     set_copper_display();
@@ -2227,6 +2421,10 @@
 
     const newCls = towerGameClassMap.get(piece.becomes);
     if (!newCls) { debug('Upgrade not available'); return; }
+    const newIdx = activeCombatants.indexOf(tower);
+    if (newIdx < 0) { setSelectedTower(null); return; }
+    const pieceCfg = pieceConfigs.get(piece.becomes);
+    if (!pieceCfg) { debug('Upgrade target config missing'); return; }
 
     const x = tower.obj.x;
     const y = tower.obj.y;
@@ -2239,28 +2437,13 @@
     gameObjects.add(newObj);
     newCls.gameObjects.add(newObj);
 
-    if (soldierIds.has(piece.becomes)) {
-      newObj.draggable = true;
-      newObj.dragFollowsCursor = true;
-      newObj.canDrag = () => !roundStarted;
-      newObj.onDragStart(0, () => {
-        (newObj.var as DragObjVar)._dragOrigX = newObj.x;
-        (newObj.var as DragObjVar)._dragOrigY = newObj.y;
-      });
-      newObj.onDragEnd(0, () => {
-        if (isBlocked(newObj.x, newObj.y, piece.becomes, newObj)) {
-          newObj.x = (newObj.var as DragObjVar)._dragOrigX;
-          newObj.y = (newObj.var as DragObjVar)._dragOrigY;
-        }
-      });
-    }
-
-    const newIdx = activeCombatants.indexOf(tower);
-    const pieceCfg = pieceConfigs.get(piece.becomes);
-    if (!pieceCfg) { debug('Upgrade target config missing'); return; }
     const newOriginY = (pieceCfg.height || 48) / 2;
     const newProjOrigin: { x: number; y: number } = (pieceCfg as any).projectile_origin || { x: 0, y: 0 };
-    activeCombatants[newIdx] = { obj: newObj, configId: piece.becomes, level: tower.level + 1, piece: pieceCfg, targeting: tower.targeting, flaskId: tower.flaskId, originY: newOriginY, projOrigin: newProjOrigin, attackPeriod: 1.0 / (pieceCfg.attack_rate || 1.0), placementId: tower.placementId };
+    const newTowerEntry: PlayerCombatant = { obj: newObj, configId: piece.becomes, level: tower.level + 1, piece: pieceCfg, targeting: tower.targeting, flaskId: tower.flaskId, originY: newOriginY, projOrigin: newProjOrigin, attackPeriod: 1.0 / (pieceCfg.attack_rate || 1.0), placementId: tower.placementId };
+    activeCombatants[newIdx] = newTowerEntry;
+    if (soldierIds.has(piece.becomes)) {
+      attach_unit_drag_handlers(newTowerEntry);
+    }
     currentGold -= goldCost;
     set_copper_display();
     refreshButtonStates();
@@ -2294,6 +2477,7 @@
     if (roundStarted) return;
     roundStarted = true;
     gameState = 'battle';
+    preview_snap_side = 0;
     set_sidebar_visible(false);
     set_round_button_display(text('ui_pause'), '#555555');
   }
@@ -2724,6 +2908,7 @@
         }
         allSpawned = false;
         roundStarted = false;
+        preview_snap_side = 0;
         set_sidebar_visible(true);
         // Update lives and gold from server response
         if (ar.lives != null) currentLives = ar.lives;
@@ -2744,6 +2929,7 @@
         placementMode = null;
         boardDragActive = false;
         dragUnitId = null;
+        preview_snap_side = 0;
         setSelectedTower(null);
         onComplete({
           completed: ar.completed || false,
@@ -2775,6 +2961,7 @@
     placementMode = null;
     boardDragActive = false;
     dragUnitId = null;
+    preview_snap_side = 0;
     selectedTower = null;
     set_sidebar_visible(true);
     const score = currentGold + currentLives * 10;
@@ -2823,6 +3010,7 @@
       placementMode = null;
       boardDragActive = false;
       dragUnitId = null;
+      preview_snap_side = 0;
       selectedTower = null;
       onComplete({ completed: false, score: 0, new_best_score: 0, times_played: 0, all_levels_done: false, base_unlocked: false, game_phase: 'initial_mission', next_level_id: null, rewards: {}, land_patent_earned: false, baron_right_earned: false }, true);
       return;
@@ -2894,14 +3082,14 @@
           point &&
           point.x < BW &&
           point.y >= 0 &&
-          point.y < BH &&
-          !isBlocked(point.x, point.y, placementMode)
+          point.y < BH
         ) {
           const cfg = pieceConfigs.get(placementMode);
           const pcost = cfg?.cost?.[0]?.gold || 0;
-          if (currentGold >= pcost) tryPlace(point.x, point.y, placementMode);
+          if (currentGold >= pcost) tryPlace(point.x, point.y, placementMode, preview_snap_side);
         }
         placementMode = null;
+        preview_snap_side = 0;
       }
     };
     canvasEl.addEventListener('mousedown', onMouseDown);

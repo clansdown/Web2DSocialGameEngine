@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -5417,6 +5418,184 @@ class ConfigValidator:
                     entry.get("sprite_up_vector"),
                 )
 
+    def validate_tower_defense_pieces(self, game_config_dir: Path) -> None:
+        """Validate TD piece catalogs, path-snap distances, and unlock milestones."""
+        td_dir: Path = game_config_dir / "tower_defense"
+        catalogs: dict[str, set[str]] = {"units": set(), "towers": set()}
+
+        for root_key in ("units", "towers"):
+            file_path: Path = td_dir / f"{root_key}.json"
+            if not file_path.exists():
+                self._add_issue(file_path, 1, None, "Config file not found", Severity.ERROR)
+                continue
+            try:
+                content: str = file_path.read_text(encoding="utf-8")
+            except Exception as e:
+                self._add_issue(file_path, 1, None, f"Failed to read file: {e}", Severity.ERROR)
+                continue
+            data: object = self._validate_json(content, file_path)
+            if data is None:
+                continue
+            if not isinstance(data, dict):
+                self._add_issue(file_path, 1, None, "Expected an object", Severity.ERROR)
+                continue
+            entries: object = data.get(root_key)
+            if not isinstance(entries, dict):
+                self._add_issue(file_path, 1, None, f"Missing object '{root_key}'", Severity.ERROR)
+                continue
+            for entry_id, entry in entries.items():
+                if not isinstance(entry_id, str):
+                    self._add_issue(file_path, 1, None, f"{root_key} key must be a string", Severity.ERROR)
+                    continue
+                catalogs[root_key].add(entry_id)
+                if not isinstance(entry, dict):
+                    self._add_issue(file_path, 1, None, f"{root_key}['{entry_id}'] must be an object", Severity.ERROR)
+                    continue
+                if "path_snap_distance" in entry:
+                    distance: object = entry["path_snap_distance"]
+                    if (
+                        isinstance(distance, bool)
+                        or not isinstance(distance, (int, float))
+                        or (isinstance(distance, float) and not math.isfinite(distance))
+                        or distance < 0
+                    ):
+                        self._add_issue(
+                            file_path,
+                            1,
+                            None,
+                            f"{root_key}['{entry_id}'].path_snap_distance must be a non-negative finite number",
+                            Severity.ERROR,
+                        )
+
+        unlocks_file: Path = td_dir / "unit_unlocks.json"
+        if not unlocks_file.exists():
+            self._add_issue(unlocks_file, 1, None, "Config file not found", Severity.ERROR)
+            return
+        try:
+            content = unlocks_file.read_text(encoding="utf-8")
+        except Exception as e:
+            self._add_issue(unlocks_file, 1, None, f"Failed to read file: {e}", Severity.ERROR)
+            return
+        data = self._validate_json(content, unlocks_file)
+        if data is None:
+            return
+        if not isinstance(data, dict):
+            self._add_issue(unlocks_file, 1, None, "Expected an object", Severity.ERROR)
+            return
+
+        starting: object = data.get("starting")
+        if not isinstance(starting, dict):
+            self._add_issue(unlocks_file, 1, None, "Missing object 'starting'", Severity.ERROR)
+        else:
+            for root_key in ("units", "towers"):
+                if root_key not in starting:
+                    continue
+                item_ids: object = starting[root_key]
+                if not isinstance(item_ids, list):
+                    self._add_issue(unlocks_file, 1, None, f"starting.{root_key} must be an array", Severity.ERROR)
+                    continue
+                seen_starting: set[str] = set()
+                for item_id in item_ids:
+                    if not isinstance(item_id, str) or not item_id:
+                        self._add_issue(
+                            unlocks_file, 1, None,
+                            f"starting.{root_key} entries must be non-empty strings",
+                            Severity.ERROR,
+                        )
+                        continue
+                    if item_id in seen_starting:
+                        self._add_issue(
+                            unlocks_file, 1, None,
+                            f"starting.{root_key} contains duplicate '{item_id}'",
+                            Severity.WARN,
+                        )
+                        continue
+                    seen_starting.add(item_id)
+                    if item_id not in catalogs[root_key]:
+                        self._add_issue(
+                            unlocks_file, 1, None,
+                            f"starting.{root_key} references unknown id '{item_id}'",
+                            Severity.ERROR,
+                        )
+
+        milestones: object = data.get("milestones")
+        if not isinstance(milestones, list):
+            self._add_issue(unlocks_file, 1, None, "Missing array 'milestones'", Severity.ERROR)
+            return
+        seen_milestone_ids: set[str] = set()
+        for index, milestone in enumerate(milestones):
+            label: str = f"milestones[{index}]"
+            if not isinstance(milestone, dict):
+                self._add_issue(unlocks_file, 1, None, f"{label} must be an object", Severity.ERROR)
+                continue
+            milestone_id: object = milestone.get("id")
+            if not isinstance(milestone_id, str) or not milestone_id:
+                self._add_issue(unlocks_file, 1, None, f"{label}.id must be a non-empty string", Severity.ERROR)
+            elif milestone_id in seen_milestone_ids:
+                self._add_issue(
+                    unlocks_file, 1, None,
+                    f"{label}.id '{milestone_id}' is duplicated",
+                    Severity.ERROR,
+                )
+            else:
+                seen_milestone_ids.add(milestone_id)
+
+            condition: object = milestone.get("condition")
+            if not isinstance(condition, dict):
+                self._add_issue(unlocks_file, 1, None, f"{label}.condition must be an object", Severity.ERROR)
+            else:
+                if condition.get("type") != "levels_completed":
+                    self._add_issue(
+                        unlocks_file, 1, None,
+                        f"{label}.condition.type must be 'levels_completed'",
+                        Severity.ERROR,
+                    )
+                count: object = condition.get("count")
+                if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+                    self._add_issue(
+                        unlocks_file, 1, None,
+                        f"{label}.condition.count must be a positive integer",
+                        Severity.ERROR,
+                    )
+
+            reward: object = milestone.get("reward")
+            if not isinstance(reward, dict):
+                self._add_issue(unlocks_file, 1, None, f"{label}.reward must be an object", Severity.ERROR)
+                continue
+            reward_has_any: bool = False
+            for root_key in ("units", "towers"):
+                if root_key not in reward:
+                    continue
+                reward_ids: object = reward[root_key]
+                if not isinstance(reward_ids, list):
+                    self._add_issue(
+                        unlocks_file, 1, None,
+                        f"{label}.reward.{root_key} must be an array",
+                        Severity.ERROR,
+                    )
+                    continue
+                for item_id in reward_ids:
+                    if not isinstance(item_id, str) or not item_id:
+                        self._add_issue(
+                            unlocks_file, 1, None,
+                            f"{label}.reward.{root_key} entries must be non-empty strings",
+                            Severity.ERROR,
+                        )
+                        continue
+                    reward_has_any = True
+                    if item_id not in catalogs[root_key]:
+                        self._add_issue(
+                            unlocks_file, 1, None,
+                            f"{label}.reward.{root_key} references unknown id '{item_id}'",
+                            Severity.ERROR,
+                        )
+            if not reward_has_any:
+                self._add_issue(
+                    unlocks_file, 1, None,
+                    f"{label}.reward must contain at least one unit or tower",
+                    Severity.WARN,
+                )
+
     def validate_weeding_tools(self, file: Path) -> None:
         """Validate weeding/tools.json — forward_vector required in sprite config."""
         try:
@@ -7812,6 +7991,7 @@ class ConfigValidator:
                 self.validate_spawn_schedules(game_config_dir)
                 self.validate_wave_templates(game_config_dir)
                 self.validate_tower_defense_sprites(game_config_dir)
+                self.validate_tower_defense_pieces(game_config_dir)
 
         # Re-sort issues after image validation
         errors = [issue for issue in self.issues if issue.severity == Severity.ERROR]

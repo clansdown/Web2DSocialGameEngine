@@ -159,6 +159,7 @@ are credited to the fiefdom only on first completion; replays return
 ## Notes
 
 - This endpoint replaces the need for separate `startMiniGame`/`endMiniGame` calls for tower defense
+- The kickoff payload includes only unlocked units/towers. `unit_unlocks.json` controls the starting set and milestone rewards; see `server/docs/tower_defense_units.md`.
 - The spawn schedule is generated server-side based on difficulty from mini_games.json
 - The client creates the lives readout only when the level begins with more than one life. Adding lives to a level that started with none is unsupported.
 - On game completion, the server automatically handles phase transitions and unlock milestones

@@ -101,6 +101,8 @@ export interface PieceConfig {
   attack_rate?: number;
   range?: number;
   exclusion_radius?: number;
+  /** Optional near-path placement snap distance in board units. 0/absent = off. */
+  path_snap_distance?: number;
   width?: number;
   height?: number;
   image_url?: string;
