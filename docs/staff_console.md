@@ -7,6 +7,7 @@ are authoritative; the UI only hides tools.
 ## Routes
 
 - `#/activity/staff`
+- `#/activity/staff/accounts`
 - `#/activity/staff/accounts/<account_id>`
 - `#/activity/staff/baronies/<barony_id>`
 - `#/activity/staff/support/<ticket_id>`
@@ -21,7 +22,9 @@ are authoritative; the UI only hides tools.
   adult/social/support state; lock/revert name or portrait; remove a custom
   portrait; view identity history; ban/unban exact avatar SHA-256 hashes; grant
   or revoke a per-character monthly pass (arbitrary 31-day months or permanent)
-  and inspect its append-only grant/revoke/restore history.
+  and inspect its append-only grant/revoke/restore history. Account detail has an
+  **All accounts** breadcrumb that returns to the list deterministically;
+  browser Back and the Accounts tab also clear the detail view.
 - **Baronies** — search, edit safe name/tags and optional custom adult text,
   toggle `accepts_minors` (rejected while a minor is a member).
 - **Support** — queue, ticket detail, player-visible replies, internal notes,

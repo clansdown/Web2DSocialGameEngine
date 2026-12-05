@@ -59,8 +59,19 @@
   }
   let { onHome, rest = [] }: Props = $props();
 
+  const STAFF_SECTIONS: string[] = [
+    'accounts',
+    'baronies',
+    'support',
+    'audit',
+    'unstick',
+    'chats',
+    'invitations',
+    'stafflist'
+  ];
+
   const TEXT_IDS: string[] = [
-    'ui_staff_title', 'ui_staff_accounts', 'ui_staff_baronies',
+    'ui_staff_title', 'ui_staff_accounts', 'ui_staff_all_accounts', 'ui_staff_baronies',
     'ui_staff_support', 'ui_staff_audit', 'ui_staff_unstick', 'ui_staff_chats',
     'ui_staff_search', 'ui_staff_search_placeholder', 'ui_staff_account', 'ui_staff_username',
     'ui_staff_adult', 'ui_staff_social_restricted', 'ui_staff_support_locked', 'ui_staff_save',
@@ -102,6 +113,8 @@
 
   let accounts = $state<staff_account_dto[]>([]);
   let selected_account = $state<staff_account_dto | null>(null);
+  let account_request_seq = 0;
+  let pending_account_id = 0;
   let identity_history = $state<Record<number, { id: number; kind: string; value: string; changed_at: number }[]>>({});
   let hash_bans = $state<{ sha256: string; reason: string; created_at: number; revoked_at: number }[]>([]);
   let hash_value = $state('');
@@ -150,20 +163,67 @@
     return context?.capabilities.includes(capability) ?? false;
   }
 
-  function section_from_route(): void {
-    if (rest.length > 0) {
-      const first = rest[0];
-      if (['accounts', 'baronies', 'support', 'audit', 'unstick', 'chats', 'invitations'].includes(first)) {
-        section = first;
+  function account_id_from_route(): number {
+    if (rest[0] !== 'accounts' || !rest[1]) return 0;
+    const id = Number(rest[1]);
+    return Number.isSafeInteger(id) && id > 0 ? id : 0;
+  }
+
+  function clear_selected_account(): void {
+    account_request_seq += 1;
+    pending_account_id = 0;
+    selected_account = null;
+    identity_history = {};
+  }
+
+  function back_to_accounts(): void {
+    clear_selected_account();
+    navigate({ type: 'activity', id: 'staff', rest: ['accounts'] });
+  }
+
+  function run_account_search(): void {
+    if (account_id_from_route() > 0) {
+      clear_selected_account();
+      navigate({ type: 'activity', id: 'staff', rest: ['accounts'] });
+    }
+    void search_accounts();
+  }
+
+  function sync_route_state(): void {
+    const first = rest[0] ?? '';
+    if (STAFF_SECTIONS.includes(first)) section = first;
+
+    const route_account_id = account_id_from_route();
+    if (first === 'accounts') {
+      if (route_account_id > 0) {
+        if (selected_account?.account_id !== route_account_id) {
+          if (selected_account) clear_selected_account();
+          if (pending_account_id !== route_account_id) {
+            void open_account(route_account_id);
+          }
+        }
+      } else if (selected_account) {
+        clear_selected_account();
       }
-      if (first === 'accounts' && rest[1]) void open_account(Number(rest[1]));
-      if (first === 'baronies' && rest[1]) void open_barony(Number(rest[1]));
-      if (first === 'support' && rest[1]) void open_ticket(rest[1]);
-      if (first === 'audit' && rest[1]) void open_action(rest[1]);
+    } else if (selected_account) {
+      clear_selected_account();
+    }
+
+    if (first === 'baronies' && rest[1] && selected_barony?.id !== Number(rest[1])) {
+      void open_barony(Number(rest[1]));
+    }
+    if (first === 'support' && rest[1] && selected_ticket?.id !== rest[1]) {
+      void open_ticket(rest[1]);
+    }
+    if (first === 'audit' && rest[1] && selected_action?.id !== rest[1]) {
+      void open_action(rest[1]);
     }
   }
 
   function go_section(next: string): void {
+    if (next === 'accounts' && (selected_account || pending_account_id > 0)) {
+      clear_selected_account();
+    }
     navigate({ type: 'activity', id: 'staff', rest: [next] });
   }
 
@@ -180,7 +240,7 @@
     try {
       const result = await staffSearchAccountsRequest(query);
       accounts = result.accounts;
-      selected_account = null;
+      clear_selected_account();
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
@@ -188,12 +248,24 @@
 
   async function open_account(account_id: number): Promise<void> {
     if (!account_id) return;
+    const request_seq = ++account_request_seq;
+    pending_account_id = account_id;
     try {
-      selected_account = await staffGetAccountRequest(account_id);
+      const account = await staffGetAccountRequest(account_id);
+      if (request_seq !== account_request_seq || account_id_from_route() !== account_id) return;
+      selected_account = account;
       identity_history = {};
-      hash_bans = (await staffListAvatarHashBansRequest(true)).bans;
+      const bans = await staffListAvatarHashBansRequest(true);
+      if (request_seq !== account_request_seq || account_id_from_route() !== account_id) return;
+      hash_bans = bans.bans;
     } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
+      if (request_seq === account_request_seq) {
+        error = e instanceof Error ? e.message : String(e);
+      }
+    } finally {
+      if (request_seq === account_request_seq) {
+        pending_account_id = 0;
+      }
     }
   }
 
@@ -496,25 +568,11 @@
     await load_context();
     if (has('account.view')) await search_accounts();
     loading = false;
-    section_from_route();
   });
 
   $effect(() => {
-    const route_key = rest.join('/');
-    if (route_key.length === 0) return;
-    const first = rest[0];
-    if (['accounts', 'baronies', 'support', 'audit', 'unstick', 'chats', 'invitations'].includes(first)) {
-      section = first;
-    }
-    if (first === 'accounts' && rest[1] && selected_account?.account_id !== Number(rest[1])) {
-      void open_account(Number(rest[1]));
-    }
-    if (first === 'support' && rest[1] && selected_ticket?.id !== rest[1]) {
-      void open_ticket(rest[1]);
-    }
-    if (first === 'audit' && rest[1] && selected_action?.id !== rest[1]) {
-      void open_action(rest[1]);
-    }
+    if (loading) return;
+    sync_route_state();
   });
 
   $effect(() => {
@@ -561,12 +619,22 @@
 
     {#if section === 'accounts'}
       <div class="input-group mb-3">
-        <input class="form-control" placeholder={t('ui_staff_search_placeholder')} bind:value={query} onkeydown={(e) => { if (e.key === 'Enter') search_accounts(); }} />
-        <button class="btn btn-outline-secondary" onclick={search_accounts}>{t('ui_staff_search')}</button>
+        <input class="form-control" placeholder={t('ui_staff_search_placeholder')} bind:value={query} onkeydown={(e) => { if (e.key === 'Enter') run_account_search(); }} />
+        <button class="btn btn-outline-secondary" onclick={run_account_search}>{t('ui_staff_search')}</button>
       </div>
       {#if selected_account}
         <div class="card mb-3">
           <div class="card-body">
+            <nav aria-label={t('ui_staff_accounts')}>
+              <ol class="breadcrumb mb-2">
+                <li class="breadcrumb-item">
+                  <button class="btn btn-link btn-sm p-0 text-decoration-none" onclick={back_to_accounts}>
+                    {t('ui_staff_all_accounts')}
+                  </button>
+                </li>
+                <li class="breadcrumb-item active" aria-current="page">{selected_account.username}</li>
+              </ol>
+            </nav>
             <h3 class="h5">{selected_account.username} <small class="text-secondary">#{selected_account.account_id}</small></h3>
             <div class="d-flex flex-wrap gap-3 my-2">
               <label class="form-check"><input class="form-check-input" type="checkbox" checked={selected_account.adult} onchange={(e) => set_adult(e.currentTarget.checked)} /><span class="form-check-label">{t('ui_staff_adult')}</span></label>
