@@ -47,8 +47,12 @@ struct GameSessionRow {
     int difficulty;
     int lives;
     int gold;
+    int round_gold_limit = 1000;
     std::string state;
     std::string placements;
+    std::string last_td_request_id;
+    std::string last_td_response;
+    std::string map_json;
 
     nlohmann::json toJson() const;
 };
@@ -122,15 +126,28 @@ void enter_freehold_qualified(sqlite::database& db, int character_id, int64_t ti
 void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestamp);
 
 // Game session management
-GameSessionRow create_game_session(sqlite::database& db, int character_id, const std::string& mini_game, int level_id, int difficulty, int total_rounds, int starting_gold, int64_t timestamp);
+GameSessionRow create_game_session(sqlite::database& db, int character_id, const std::string& mini_game, int level_id, int difficulty, int total_rounds, int starting_gold, int round_gold_limit, int64_t timestamp);
 
 std::optional<GameSessionRow> get_game_session(sqlite::database& db, int session_id);
+
+std::optional<GameSessionRow> get_game_session_any(sqlite::database& db, int session_id);
 
 std::optional<GameSessionRow> get_active_session(sqlite::database& db, int character_id, const std::string& mini_game);
 
     bool update_game_session(sqlite::database& db, int session_id, int lives, int gold, const std::string& state, int64_t timestamp, const std::string& placements = "");
 
+    // Completion update that also records the idempotency id/response and,
+    // when supplied, the next wave's spawn schedule.
+    bool complete_game_session(sqlite::database& db, int session_id, int lives, int gold,
+                               const std::string& state, int64_t timestamp,
+                               const std::string& placements,
+                               const std::string& request_id,
+                               const std::string& response_json,
+                               const std::string& spawn_schedule_json);
+
     void store_spawn_schedule(sqlite::database& db, int session_id, const nlohmann::json& schedule);
+
+    void store_session_map(sqlite::database& db, int session_id, const nlohmann::json& map_metadata);
 
     nlohmann::json load_spawn_schedule(sqlite::database& db, int session_id);
 

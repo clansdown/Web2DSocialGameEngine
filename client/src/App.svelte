@@ -13,6 +13,7 @@
   import BaronyCreate from './components/BaronyCreate.svelte';
   import StoryText from './components/StoryText.svelte';
   import LetterOverlay from './components/LetterOverlay.svelte';
+  import ReconnectOverlay from './components/ReconnectOverlay.svelte';
   // MiniGameSelect is used internally by HubScreen
   import MiniGameContainer from './minigames/MiniGameContainer.svelte';
   import * as auth from './lib/auth';
@@ -510,6 +511,7 @@
 </script>
 
 <ErrorDisplay />
+<ReconnectOverlay />
 
 {#if showIntroOverlay && $currentCharacter?.archetype}
   <StoryText overlay on_dismiss={handleIntroDismiss} text={introMarkdown} />

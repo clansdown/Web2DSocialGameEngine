@@ -9,6 +9,7 @@ const CONFIG_LANGUAGE = 'language';
 
 let sessionToken: string | null = null;
 let inMemoryUsername: string | null = null;
+let sessionGeneration = 0;
 
 /**
  * Gets the current access token from memory. The token is never persisted.
@@ -20,12 +21,38 @@ export function getSessionToken(): string | null {
 }
 
 /**
+ * Returns a monotonically increasing generation for the access token.
+ *
+ * Requests capture this before sending. A late 401 can then detect that
+ * another request already refreshed the token and retry immediately instead
+ * of starting a second refresh.
+ *
+ * @returns Current token generation
+ */
+export function getSessionGeneration(): number {
+  return sessionGeneration;
+}
+
+/**
+ * Returns the token and its generation atomically from the caller's point of
+ * view.
+ *
+ * @returns Current token snapshot
+ */
+export function getSessionSnapshot(): { token: string | null; generation: number } {
+  return { token: sessionToken, generation: sessionGeneration };
+}
+
+/**
  * Sets the access token in memory. Called after login/refresh.
  *
  * @param token - New access token or null to clear
  */
 export function setSessionToken(token: string | null): void {
-  sessionToken = token;
+  if (token !== sessionToken) {
+    sessionToken = token;
+    sessionGeneration += 1;
+  }
   isAuthenticated.set(token !== null);
 }
 
@@ -170,7 +197,10 @@ export async function logout(): Promise<void> {
   } catch {
     // Local logout still proceeds if the server is unreachable.
   }
-  sessionToken = null;
+  if (sessionToken !== null) {
+    sessionToken = null;
+    sessionGeneration += 1;
+  }
   inMemoryUsername = null;
   isAuthenticated.set(false);
   await clearStoredCredentials();

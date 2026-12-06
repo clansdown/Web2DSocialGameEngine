@@ -19,6 +19,21 @@ void apply(sqlite::database& db, const char* schema, const char* label) {
     }
 }
 
+void apply_game_migrations(sqlite::database& db) {
+    if (!db.initialized()) {
+        throw std::runtime_error("database is not initialized: game");
+    }
+    std::string error;
+    if (!db::apply_migration(db.conninfo(), 2, "game-round-gold-limit",
+                             db::k_game_migration_2, error)) {
+        throw std::runtime_error("schema migration failed for game: " + error);
+    }
+    if (!db::apply_migration(db.conninfo(), 3, "game-td-completion-map",
+                             db::k_game_migration_3, error)) {
+        throw std::runtime_error("schema migration failed for game: " + error);
+    }
+}
+
 void apply_chat_migrations(sqlite::database& db) {
     if (!db.initialized()) {
         throw std::runtime_error("database is not initialized: chat");
@@ -44,6 +59,7 @@ void ensure_indexes(sqlite::database& db, const char* schema, const char* label)
 
 void initializeGameDB(sqlite::database& db) {
     apply(db, db::k_game_schema, "game");
+    apply_game_migrations(db);
 }
 
 void initializeChatDB(sqlite::database& db) {
@@ -68,6 +84,7 @@ void initializeAllDatabases(sqlite::database& game_db, sqlite::database& chat_db
 
 void ensureGameDBIndexes(sqlite::database& db) {
     ensure_indexes(db, db::k_game_schema, "game");
+    apply_game_migrations(db);
 }
 
 void ensureChatDBIndexes(sqlite::database& db) {

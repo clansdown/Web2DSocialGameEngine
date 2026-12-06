@@ -402,9 +402,13 @@ CREATE TABLE IF NOT EXISTS game_sessions (
     difficulty INTEGER NOT NULL DEFAULT 1,
     lives INTEGER NOT NULL DEFAULT 20,
     gold INTEGER NOT NULL DEFAULT 100,
+    round_gold_limit INTEGER NOT NULL DEFAULT 1000,
     state TEXT NOT NULL DEFAULT 'active',
     current_spawn_schedule TEXT DEFAULT NULL,
-    placements TEXT NOT NULL DEFAULT '[]'
+    placements TEXT NOT NULL DEFAULT '[]',
+    last_td_request_id TEXT NOT NULL DEFAULT '',
+    last_td_response TEXT NOT NULL DEFAULT '',
+    map_json TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS game_sessions_character_idx ON game_sessions (character_id);
 
@@ -439,6 +443,18 @@ CREATE TABLE IF NOT EXISTS reward_pools (
     half_pool INTEGER NOT NULL DEFAULT 5,
     last_consumed_at BIGINT NOT NULL DEFAULT 0
 );
+)RAVENEST_SQL";
+
+inline constexpr const char* k_game_migration_2 = R"RAVENEST_SQL(
+ALTER TABLE game_sessions
+    ADD COLUMN IF NOT EXISTS round_gold_limit INTEGER NOT NULL DEFAULT 1000;
+)RAVENEST_SQL";
+
+inline constexpr const char* k_game_migration_3 = R"RAVENEST_SQL(
+ALTER TABLE game_sessions
+    ADD COLUMN IF NOT EXISTS last_td_request_id TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS last_td_response TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS map_json TEXT NOT NULL DEFAULT '';
 )RAVENEST_SQL";
 
 inline constexpr const char* k_chat_schema = R"RAVENEST_SQL(

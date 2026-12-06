@@ -82,6 +82,7 @@ The `server/tables/` directory contains detailed schema documentation for each S
 - `server/tables/character_counters.md` - generic per-character counters
 - `server/tables/character_mission_completions.md` - completed one-shot PvE offerings
 - `server/tables/combat_mission_attempts.md` - finished combat attempts + warband state
+- `server/tables/game_sessions.md` - TD wave state (`round_gold_limit`, placements snapshot)
 - `server/tables/character_identity_history.md` - prior names/avatars
 - chat tables under `server/tables/` - `ravenest_chat`
 - `server/tables/staff.md`, `support.md`, `notifications.md`, `banned_avatar_hashes.md` - `ravenest_staff`
@@ -271,11 +272,22 @@ CREATE TABLE game_sessions (
     difficulty INTEGER NOT NULL DEFAULT 1,
     lives INTEGER NOT NULL DEFAULT 20,
     gold INTEGER NOT NULL DEFAULT 100,
-    state TEXT NOT NULL DEFAULT 'active'
+    round_gold_limit INTEGER NOT NULL DEFAULT 1000,
+    state TEXT NOT NULL DEFAULT 'active',
+    current_spawn_schedule TEXT DEFAULT NULL,
+    placements TEXT NOT NULL DEFAULT '[]',
+    last_td_request_id TEXT NOT NULL DEFAULT '',
+    last_td_response TEXT NOT NULL DEFAULT '',
+    map_json TEXT NOT NULL DEFAULT ''
 );
 ```
 
-Used for ongoing tower defense game sessions. Created on tdRound kickoff, updated on completion.
+Used for ongoing tower defense game sessions. Created on tdRound kickoff,
+updated on completion. `round_gold_limit` is the per-wave gross bounty cap,
+resolved at kickoff and fixed for the session; `placements` is the wave-start
+snapshot used by the placement-cost diff. `last_td_request_id`/
+`last_td_response` make completion reports replay-safe, and `map_json` pins the
+exact map used at kickoff. See `server/tables/game_sessions.md`.
 
 ```sql
 CREATE TABLE fiefdom_river (
@@ -731,6 +743,23 @@ schedule edit applied via SIGHUP, a malformed schedule keeping the old state,
 and an in-place combat map edit reloading. Exits 0 on pass, 2 on failure;
 isolated per-port scratch DB.
 
+**TD wave-gold projection test** (`tools/td_wave_gold_test.mjs`): bundles
+`client/src/minigames/tower_defense/wave_gold.ts` with the client's esbuild and
+asserts the per-wave cap, spend-after-cap behavior, `upgrade_cost[old_level]`,
+and the 80% refund. Run from `client/` with
+`npm run test:td-wave-gold` (or `node tools/td_wave_gold_test.mjs` from the
+repository root).
+
+**Auth retry classification test** (`tools/auth_retry_test.mjs`): bundles
+`client/src/lib/auth_retry.ts` and asserts empty/non-JSON 401s, auth flags, and
+token errors are refreshable while ordinary domain errors are not. Wired into
+`npm run check`.
+
+**TD completion idempotency smoke** (`tools/td_idempotency_smoke.sh [PORT]`):
+starts a scratch server, reports one TD wave twice with the same `request_id`,
+and asserts the replay returns the stored response and the resumed session is
+still on the next wave (not advanced twice). Exits 0 on pass, 2 on failure.
+
 **Config reload stress test** (`tools/config_reload_stress.sh [PORT] [SECONDS]`):
 runs 8 concurrent config readers while sending SIGHUP at 10 Hz against a
 ThreadSanitizer build; fails on any TSan report or request error. Exits 0 on
@@ -1074,7 +1103,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `portrait_frames.json` `frames` entries must carry `image` (a served `/images/...` path), positive integer `image_width`/`image_height`, and a `portrait` rect (`x,y >= 0`, `width,height > 0`, contained within the image); a missing frame image is a WARN until the art is authored
 - `ui_textures.json` component padding values must be non-negative integers; `texture_slice_px` is an optional object keyed by exact image filename whose `vertical`/`horizontal` values are positive integers (CSS `border-image` slices); the optional `book` block must supply positive image dimensions, page rectangles contained in the opened image, a `single_page.crop` contained in the image, and `single_page.page` as `left`/`right`
 - `progression.json` must carry a `mesne_lord.requirements` object (`manor_level` a non-negative integer, `milestones` an array of non-empty strings); `milestones` (optional) is an array of counter-based conditions (`{id, counter, min}`; a `slain.<class>` counter is cross-checked against `enemy_combatants.json`, unknown class = WARN); `barony.join_cooldown_days` (optional) a non-negative integer; `intro_campaign_switch` (optional) is `{mode: "switch"|"abandon", repeatable: bool}`
-- `mini_games.json` `tower_defense.starting_gold` and per-level `starting_gold` (campaign and baron levels) must be non-negative integers when present; resolution is level override → `tower_defense.starting_gold` → `100`. `tower_defense.cost_suffix` must be a non-empty string and is the display suffix for picker costs (currently `c`)
+- `mini_games.json` `tower_defense.starting_gold` and per-level `starting_gold` (campaign and baron levels) must be non-negative integers when present; resolution is level override → `tower_defense.starting_gold` → `100`. `tower_defense.round_gold_limit` and per-level overrides (campaign and baron levels) must be non-negative integers when present; resolution is level override → `tower_defense.round_gold_limit` → `1000`. `tower_defense.cost_suffix` must be a non-empty string and is the display suffix for picker costs (currently `c`)
 - `registration.json` `mode` must be `off`/`global_code`/`invite_only`; `global_code` a string (non-empty in `global_code` mode); `players_can_generate` a bool; both player limits non-negative ints (either `0` disables generation); `create_account_rate_limit` an object with bool `enabled`, positive `window_seconds`/`max_attempts_per_network`/`max_entries`/`prune_interval_seconds`, and `ipv6_prefix_bits` in 1..128. `max_entries` has **no upper bound**.
 - `reeve.json` `default_style` must exist in `styles`; each style carries numeric `category_weights` (safety/continuity/constraint/growth/polish), numeric `action_weights` (build/upgrade/convert/build_road_link/set_reserve/set_import/set_output_rate), positive `road_first_weight`, `corridor_spacing >= 1`, and `max_road_link` within `hard_limits.max_road_link`; `producer_chains` values are non-empty arrays of real building ids; `tracked_resources` are valid fiefdom resources; `breadth_target` is a positive integer; thresholds are numeric.
 
@@ -1083,7 +1112,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/player_combatants.json` - Player unit definitions (level arrays follow the `m(L) = 1 + 0.1·(L−1)` curve: `√m` on `damage` and `max_hp`, flat defense/range/interval/speed)
 - `game/config/enemy_combatants.json` - Enemy unit definitions (includes the boss-tier `ettin`, source of the `ettin_slain` milestone); the same level curve, plus optional `requires: [{unit_class, count}]` prerequisites that warband assembly rolls up recursively
 - `game/config/progression.json` - Progression gates: `mesne_lord.requirements` (`manor_level` + `milestones`), counter-based `milestones` (`{id, counter, min}`; `slain.<class>` cross-checked against `enemy_combatants.json`), `barony.join_cooldown_days`, and `intro_campaign_switch` (`mode` switch/abandon, `repeatable`)
-- `game/config/mini_games.json` - Campaign level grids/maps/rewards plus Tower Defense starting gold and picker suffix: `tower_defense.starting_gold` (optional non-negative integer, normal-play default), `tower_defense.cost_suffix` (required non-empty display string), and optional per-level `levels[].starting_gold` / `baron_levels[].starting_gold`; resolution is level override → mini-game default → `100`
+- `game/config/mini_games.json` - Campaign level grids/maps/rewards plus Tower Defense starting gold, per-wave bounty cap, and picker suffix: `tower_defense.starting_gold` (optional non-negative integer, normal-play default), `tower_defense.round_gold_limit` (optional non-negative integer, default `1000`), optional per-level `levels[].starting_gold` / `baron_levels[].starting_gold`, optional per-level `round_gold_limit`, and `tower_defense.cost_suffix` (required non-empty display string); gold resolution is level override → mini-game default → `100`, bounty resolution is level override → mini-game default → `1000`
 - `game/config/registration.json` - Registration gate: `mode` (`off`/`global_code`/`invite_only`), shared `global_code`, player-generation flag + UTC daily/lifetime limits, and the bounded in-memory `create_account_rate_limit` block (IPv6 prefix, max entries, prune interval). Server-only: never included in `getGameInfo`/`getAllConfigs`.
 - `game/config/reeve.json` - Server-only Reeve advisor config: `default_style`, `hard_limits` (`max_road_link`, `max_site_scan_radius`), `tracked_resources`, `breadth_target`, `thresholds`, `producer_chains` (resource → building stage chain), and `styles` (category/action weights, `road_first_weight`, `corridor_spacing`, `max_road_link`, style text ids). Producer chains are cross-checked against `fiefdom_building_types.json`. Never included in `getGameInfo`/`getAllConfigs`.
 - `game/config/fiefdom_building_types.json` - Building type definitions
@@ -1223,6 +1252,38 @@ Build the full game progression and content system with a working tower defense 
 ### Progress
 
 #### Done
+- **TD per-wave gold cap + client/server alignment**: `mini_games.json`
+  `tower_defense.round_gold_limit` (per-level overrides, default `1000`) is
+  resolved at kickoff and persisted in `game_sessions.round_gold_limit`
+  (game migration `0002`). The server sends `round_gold_limit` and the
+  wave-start `placements` snapshot on kickoff/resume/advance/game-over. The
+  client projects the HUD from `max(0, wave_start_gold +
+  min(earned_this_wave, limit) - placement_cost + refund)`; selling refunds
+  80% everywhere, upgrades use `upgrade_cost[old_level]`, and death-spawn
+  kills count in real time. On a won wave the server derives the bounty from
+  the schedule, `leaked_enemies`, and the `spawn_on_death` tree, capped at the
+  session limit. Resume restarts the wave, restores OPFS placements, and
+  charges in-wave placements by the exact diff; gold/lives/kills are not
+  persisted. Forfeit always ends the server session, so the next attempt
+  starts at wave 1. Placement IDs reserve `max(restored)+100` and advance by `100`
+  each wave. Basic server placement validation now scales normalized map data
+  to board units and checks config lookup, bounds, exclusion zones, path
+  corridor, and overlap. Help text mentions the per-wave bounty cap. Docs:
+  `server/docs/tower_defense_gold.md`, `server/tables/game_sessions.md`,
+  `api/tdRound.md`.
+- **Transparent auth refresh + TD completion recovery**: `authenticatedPost`
+  now treats any HTTP 401/auth body as refreshable, uses token generations so a
+  late 401 retries with an already-refreshed token instead of refreshing twice,
+  and waits through transient refresh failures behind a global reconnect
+  overlay. Only `invalid_refresh_token` reaches the app as `SessionExpired`.
+  `tdRound` completions carry a stable `request_id`; `game_sessions` stores
+  `last_td_request_id`/`last_td_response` (game migration `0003`) so a replay
+  returns the stored response and cannot advance twice. The kickoff map is
+  pinned in `map_json` for resume and completion validation. TD advance/end
+  requests are retried idempotently, split from the post-success UI apply, and
+  never route to tasks/hydes on auth/transport failure. Per-wave flags are reset
+  in `setupGame`, and resume now resolves projectile image URLs. Docs:
+  `docs/auth.md`, `api/tdRound.md`, `server/tables/game_sessions.md`.
 - **Wolf Marche starter swap + near-path snapping**: `unit_unlocks.json` now starts with the swordsman and grants the shortbow archer at level-1 completion; `ui_unit_shortbow_archer` text added. Optional `path_snap_distance` (board units, `0`/absent off) enables near-path placement snapping; swordsman/alchemist are set to `50`. `client/src/minigames/tower_defense/path_snap.ts` resolves the closest legal offset on the pointer's side only, with engage/release hysteresis and no opposite-side fallback. A blocked pointer-side position holds the last valid same-side snap for placed-unit drags; new placements do not snap when the pointer side is blocked. `TowerDefense.svelte` applies it to the palette ghost/release, click-to-place, native click-drag, and placed-unit drags; saved placements are not re-snapped. Optional normalized `anchor` (`{x, y}`, default bottom-centre `{0.5, 1.0}`) makes the logical placement/snap point configurable; the swordsman uses `{0.5, 0.97}` so the snap point sits between its feet. Optional `path_clearance` overrides the path-centreline distance used by both collision and snapping; the swordsman uses `34` (derived would be `36`), the alchemist stays derived. `client/src/minigames/tower_defense/piece_anchor.ts` holds the pure anchor math; `tools/check_configs.py` validates `unit_unlocks.json`, `path_snap_distance`, `anchor`, and `path_clearance`; docs: `server/docs/tower_defense_units.md`. No server/unlock-calculator change.
 - **Staff account navigation**: the staff account detail view now has an **All accounts** breadcrumb, and the route is the source of truth for list/detail: browser Back, the Accounts tab, and the breadcrumb clear `selected_account`; `#/activity/staff/accounts` always shows the list. Async account loads are sequenced so a stale response cannot reopen a detail view. `stafflist` is now recognized by route sync, so reloading it no longer falls back to Accounts. Docs: `docs/staff_console.md`.
 - **Account-first signup + character creation**: `/api/createAccount` now creates only the account and returns `characters: []`; authenticated `/api/createCharacter` creates the first character (safe-name words + sex) and initial player state. `CreateCharacterPage` is shown for authenticated accounts with no characters; it hosts the name, sex, and shared 18+ verification request before the portrait/path steps. `ProfilePanel` reuses `AdultVerificationRequest`; the explanation now explicitly covers user-supplied names and profile pictures. Existing smoke helpers create a character after account creation, and `tools/account_first_signup_smoke.sh` covers the flow.
@@ -1301,7 +1362,7 @@ Build the full game progression and content system with a working tower defense 
 - **Soldier sizes**: Bumped +50% (archers 48×48, others 54×54)
 - **NaN destination fix**: Removed `rename_field(wp, "x", "x")` self-rename that destroyed waypoint x coordinates
 - **Pause button**: Added sidebar pause button using SimpleGame's exported `togglePause()`/`isPaused()`/`onPause`/`onResume` API
-- **Forfeit fix**: `forfeitGame()` skips server completion call if round never started
+- **Forfeit handling**: `forfeitGame()` now always ends the server session so a forfeit cannot resume the old wave; the next attempt starts at wave 1
 - All `console.debug` → `console.log` for visible debug output
 - **Barony honor naming**: Capturing the aspiring barony's honor name up front. `player_game_state.honor_name` (new column + migration) is captured by `/api/startBaronTrack` (required, ≤ 64 chars, **hard** case-insensitive uniqueness against `baronies.name` — not a warning), prefilled (editable) into `/api/createBarony`, substituted for `{honor_name}` server-side in `getCharacterTexts`, and shown on `barony_patent_earned.txt` via a `DialogOverlay` on `baron_right_earned` before the create form. Name dialog lives in `LandPatentPanel` (text-system strings); `createBarony` duplicate check now `LOWER(name)=LOWER(?)`.
 - **Penny market + peasant economics**: Peasant Cottage produces **74 grain/day** and costs **36 grain/day** upkeep (net +38/day, auto-sold above reserve). Grain is a **penny-market** resource: `import_prices.grain = {"shillings": 1}`, so imports deduct from `fiefdoms.silver_pence` and excess auto-sells to it at 6 pence/unit (50%). Engine now loads/uses `silver_pence` in the economy tick (imports+exports+persist), reports `net_silver` and `{amount, pence}` export entries. Currency switched to standard medieval: **12 pence/shillng, 20 shillings/pound, 240 pence/gold** (`economy.json`, `Money.hpp`, mini-game reward formatting). Client shows the silver balance + pence-aware export/reserve labels.

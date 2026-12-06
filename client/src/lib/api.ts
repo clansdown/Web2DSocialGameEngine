@@ -2,6 +2,8 @@ import { api_url, resolve_server_url } from './public_urls';
 import * as auth from './auth';
 import { get } from 'svelte/store';
 import { language } from './stores';
+import { connection_state } from './connection_state';
+import { is_auth_rejection } from './auth_retry';
 import type { td_ui_theme } from './tower_defense_types';
 
 export interface api_session {
@@ -16,6 +18,8 @@ export interface ApiResponse<T = unknown> {
   auth_failed?: boolean;
   error?: string;
   error_code?: string;
+  /** Client-only transport metadata; never serialized by the server. */
+  http_status?: number;
 }
 
 export interface Character {
@@ -71,9 +75,56 @@ export class RefreshUnavailableError extends Error {
   }
 }
 
+/** The refresh token is definitively invalid; the app must show login. */
+export class SessionExpiredError extends Error {
+  constructor() {
+    super('session_expired');
+    this.name = 'SessionExpiredError';
+  }
+}
+
+/** A transient request failure that the UI should retry/reconnect. */
+export class RequestReconnectError extends Error {
+  constructor(message = 'request_reconnect') {
+    super(message);
+    this.name = 'RequestReconnectError';
+  }
+}
+
+/** A mutating request may or may not have reached the server. */
+export class RequestAmbiguousError extends Error {
+  constructor(message = 'request_ambiguous') {
+    super(message);
+    this.name = 'RequestAmbiguousError';
+  }
+}
+
+/** A normal domain error returned by an authenticated endpoint. */
+export class ApiDomainError extends Error {
+  error_code?: string;
+
+  constructor(message: string, error_code?: string) {
+    super(message);
+    this.name = 'ApiDomainError';
+    this.error_code = error_code;
+  }
+}
+
+export interface request_retry_options {
+  /** Retry transport failures only when the operation is replay-safe. */
+  retry_policy?: 'none' | 'idempotent';
+  /** Stable id for idempotent mutations (e.g. tdRound completion). */
+  request_id?: string;
+}
+
 const REFRESH_RETRY_DELAYS_MS: number[] = [500, 1500, 3000];
 const REFRESH_RETRY_AFTER_CAP_MS = 5000;
+const AUTH_MAX_CYCLES = 3;
+const REQUEST_RETRY_DELAYS_MS: number[] = [500, 1500, 3000];
+const RECONNECT_BACKOFF_MS: number[] = [1000, 2000, 5000, 10000, 30000];
 let refresh_in_flight: Promise<AuthResponse | null> | null = null;
+
+export { is_auth_rejection };
 
 /**
  * Waits for the requested number of milliseconds.
@@ -193,11 +244,17 @@ export async function apiPost<T = unknown>(
 
   try {
     const parsed = await response.json() as ApiResponse<T>;
+    parsed.http_status = response.status;
     return rebase_response_urls(parsed);
   } catch {
     // Server returned a non-JSON response (e.g. 500 with empty body).
     // Return a structured error instead of throwing an unhandled SyntaxError.
-    return { status: 'ok', data: {} as T, error: `Server returned ${response.status} with invalid response` };
+    return {
+      status: 'ok',
+      data: {} as T,
+      error: `Server returned ${response.status} with invalid response`,
+      http_status: response.status
+    };
   }
 }
 
@@ -333,54 +390,148 @@ export async function refreshAccessToken(): Promise<AuthResponse | null> {
 }
 
 /**
- * Makes an authenticated API call with automatic access-token refresh.
- * A rejected access token is refreshed once via the HttpOnly cookie and the
- * request is retried. Transparent to callers.
+ * Refreshes the access token, waiting through transient failures instead of
+ * exposing them to feature code.
+ *
+ * @returns Refreshed identity, or null when the refresh token is invalid
+ */
+async function refresh_or_wait(): Promise<AuthResponse | null> {
+  let attempt = 0;
+  for (;;) {
+    connection_state.set('refreshing');
+    try {
+      const refreshed = await refreshAccessToken();
+      connection_state.set('online');
+      return refreshed;
+    } catch (error) {
+      if (!(error instanceof RefreshUnavailableError)) {
+        connection_state.set('online');
+        throw error;
+      }
+      connection_state.set('reconnecting');
+      const delay = RECONNECT_BACKOFF_MS[
+        Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)
+      ];
+      attempt += 1;
+      console.debug(`[auth] reconnect retry in ${delay}ms`);
+      await sleep(delay);
+    }
+  }
+}
+
+/**
+ * Ensures an access token is available, refreshing and waiting as needed.
+ *
+ * @returns A usable access token
+ */
+async function acquire_access_token(): Promise<string> {
+  const existing = auth.getSessionToken();
+  if (existing) return existing;
+
+  const refreshed = await refresh_or_wait();
+  const token = auth.getSessionToken();
+  if (refreshed === null || !token) {
+    throw new SessionExpiredError();
+  }
+  return token;
+}
+
+/**
+ * Makes an authenticated API call with transparent access-token refresh.
+ *
+ * A 401 is always retried after refresh. A late 401 from a request that raced
+ * another refresh retries with the already-current token instead of refreshing
+ * again. Transient refresh failures keep the request pending behind the global
+ * reconnect overlay.
  *
  * @param endpoint - API endpoint (e.g. 'tdRound', 'getPlayerState')
  * @param body - Request body as JSON-compatible object
+ * @param options - Retry/idempotency options
  * @returns Promise<T> - The API response data
  */
 export async function authenticatedPost<T>(
   endpoint: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  options: request_retry_options = {}
 ): Promise<T> {
   if (endpoint === 'login') {
     throw new Error('Use apiPost directly for login');
   }
 
-  let token = auth.getSessionToken();
-  if (!token) {
-    await refreshAccessToken();
-    token = auth.getSessionToken();
-    if (!token) throw new Error('Not authenticated');
-  }
+  let auth_cycles = 0;
+  let transport_failures = 0;
 
-  const doFetch = async (accessToken: string) =>
-    await apiPost<T>(endpoint, body, { token: accessToken });
+  for (;;) {
+    const token = await acquire_access_token();
+    const generation_before = auth.getSessionGeneration();
+    let response: ApiResponse<T>;
 
-  let response = await doFetch(token);
-  if (response.session?.access_token) {
-    auth.setSessionToken(response.session.access_token);
-  }
+    try {
+      response = await apiPost<T>(endpoint, body, { token });
+    } catch (error) {
+      if (
+        options.retry_policy === 'idempotent' &&
+        transport_failures < REQUEST_RETRY_DELAYS_MS.length
+      ) {
+        const delay = REQUEST_RETRY_DELAYS_MS[transport_failures];
+        transport_failures += 1;
+        connection_state.set('reconnecting');
+        console.warn(`[request] ${endpoint} transport retry in ${delay}ms`, error);
+        await sleep(delay);
+        continue;
+      }
+      connection_state.set('online');
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new RequestAmbiguousError(`${endpoint}: ${detail}`);
+    }
 
-  const tokenRejected = response.needs_auth || response.auth_failed ||
-    response.error === 'token_expired' || response.error === 'token_invalid' ||
-    response.error === 'token_missing';
+    connection_state.set('online');
 
-  if (tokenRejected) {
-    await refreshAccessToken();
-    const refreshed_token = auth.getSessionToken();
-    if (!refreshed_token) throw new Error('Session expired');
-    response = await doFetch(refreshed_token);
+    if (
+      options.retry_policy === 'idempotent' &&
+      response.http_status !== undefined &&
+      (response.http_status === 429 || response.http_status >= 500) &&
+      transport_failures < REQUEST_RETRY_DELAYS_MS.length
+    ) {
+      const delay = REQUEST_RETRY_DELAYS_MS[transport_failures];
+      transport_failures += 1;
+      connection_state.set('reconnecting');
+      console.warn(
+        `[request] ${endpoint} server retry in ${delay}ms (HTTP ${response.http_status})`
+      );
+      await sleep(delay);
+      continue;
+    }
+
     if (response.session?.access_token) {
       auth.setSessionToken(response.session.access_token);
     }
-    if (response.needs_auth || response.auth_failed) throw new Error('Session expired');
-  }
 
-  if (response.error) throw new Error(response.error);
-  return response.data as T;
+    if (!is_auth_rejection(response)) {
+      if (response.error) {
+        throw new ApiDomainError(response.error, response.error_code);
+      }
+      transport_failures = 0;
+      return response.data as T;
+    }
+
+    auth_cycles += 1;
+    if (auth_cycles > AUTH_MAX_CYCLES) {
+      connection_state.set('online');
+      throw new RequestReconnectError('authentication retry loop exhausted');
+    }
+
+    if (auth.getSessionGeneration() !== generation_before) {
+      // Another request refreshed while this one was in flight. Retry with
+      // the current token without starting a second refresh.
+      continue;
+    }
+
+    const refreshed = await refresh_or_wait();
+    if (refreshed === null) {
+      throw new SessionExpiredError();
+    }
+  }
 }
 
 /**
@@ -834,6 +985,8 @@ export interface TDRoundKickoffResponse {
   total_rounds: number;
   lives: number;
   gold: number;
+  round_gold_limit: number;
+  placements?: unknown[];
   cost_suffix?: string;
   spawn_schedule: SpawnScheduleEntry[];
   map_metadata?: unknown;
@@ -850,6 +1003,8 @@ export interface TDRoundCompleteResponse {
   won: boolean;
   lives: number;
   gold: number;
+  round_gold_limit: number;
+  placements?: unknown[];
   score: number;
   rewards: Record<string, number>;
   completion_bonus?: Record<string, number>;

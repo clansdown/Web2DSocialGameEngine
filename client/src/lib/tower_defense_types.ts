@@ -147,6 +147,17 @@ export interface KickoffUnits {
   units: Record<string, PieceConfig>;
 }
 
+/** A placement snapshot as stored by the server in game_sessions.placements. */
+export interface TdServerPlacement {
+  id: string;
+  config_id: string;
+  x: number;
+  y: number;
+  level?: number;
+  targeting?: string;
+  flask_id?: string;
+}
+
 export interface MapMetadata {
   image_filename?: string;
   paths?: {
@@ -224,6 +235,8 @@ export interface KickoffResponse {
   total_rounds: number;
   lives: number;
   gold: number;
+  round_gold_limit: number;
+  placements?: TdServerPlacement[];
   cost_suffix?: string;
   spawn_schedule: {
     enemy_id: string;
@@ -254,6 +267,8 @@ export interface AdvanceResponse {
   }[];
   lives: number;
   gold: number;
+  round_gold_limit: number;
+  placements?: TdServerPlacement[];
   won?: boolean;
   completed?: boolean;
   score?: number;

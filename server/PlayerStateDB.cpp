@@ -28,8 +28,12 @@ nlohmann::json GameSessionRow::toJson() const {
     j["difficulty"] = difficulty;
     j["lives"] = lives;
     j["gold"] = gold;
+    j["round_gold_limit"] = round_gold_limit;
     j["state"] = state;
     j["placements"] = placements;
+    j["last_td_request_id"] = last_td_request_id;
+    j["last_td_response"] = last_td_response;
+    j["map_json"] = map_json;
     return j;
 }
 
@@ -362,7 +366,7 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
        << timestamp << timestamp << character_id;
 }
 
-    GameSessionRow create_game_session(sqlite::database& db, int character_id, const std::string& mini_game, int level_id, int difficulty, int total_rounds, int starting_gold, int64_t timestamp) {
+    GameSessionRow create_game_session(sqlite::database& db, int character_id, const std::string& mini_game, int level_id, int difficulty, int total_rounds, int starting_gold, int round_gold_limit, int64_t timestamp) {
         GameSessionRow row;
         row.character_id = character_id;
         row.mini_game = mini_game;
@@ -372,6 +376,7 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
 
         row.lives = 1;
         row.gold = starting_gold;
+        row.round_gold_limit = round_gold_limit;
         row.current_round = 0;
         row.started_at = timestamp;
         row.last_activity = timestamp;
@@ -379,29 +384,32 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
 
         db << "INSERT INTO game_sessions "
               "(character_id, mini_game, level_id, started_at, last_activity, "
-              "total_rounds, current_round, difficulty, lives, gold, state, placements) "
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '[]');"
+              "total_rounds, current_round, difficulty, lives, gold, round_gold_limit, state, placements) "
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', '[]');"
            << character_id << mini_game << level_id
            << timestamp << timestamp
            << row.total_rounds << row.current_round
-           << difficulty << row.lives << row.gold;
+           << difficulty << row.lives << row.gold << row.round_gold_limit;
 
         row.id = db.last_insert_rowid();
         return row;
     }
 
-    std::optional<GameSessionRow> get_game_session(sqlite::database& db, int session_id) {
+    std::optional<GameSessionRow> get_game_session_any(sqlite::database& db, int session_id) {
         GameSessionRow row;
         bool found = false;
 
         db << "SELECT id, character_id, mini_game, level_id, started_at, last_activity, "
-              "total_rounds, current_round, difficulty, lives, gold, state, placements "
-              "FROM game_sessions WHERE id = ? AND state = 'active';"
+              "total_rounds, current_round, difficulty, lives, gold, round_gold_limit, state, placements, "
+              "last_td_request_id, last_td_response, map_json "
+              "FROM game_sessions WHERE id = ?;"
            << session_id
            >> [&](int id, int cid, std::string mini_game, int level_id,
                   int64_t started_at, int64_t last_activity,
                   int total_rounds, int current_round, int difficulty,
-                  int lives, int gold, std::string state, std::string placements) {
+                  int lives, int gold, int round_gold_limit, std::string state,
+                  std::string placements, std::string last_td_request_id,
+                  std::string last_td_response, std::string map_json) {
                 row.id = id;
                 row.character_id = cid;
                 row.mini_game = mini_game;
@@ -413,12 +421,22 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
                 row.difficulty = difficulty;
                 row.lives = lives;
                 row.gold = gold;
+                row.round_gold_limit = round_gold_limit;
                 row.state = state;
                 row.placements = placements;
+                row.last_td_request_id = last_td_request_id;
+                row.last_td_response = last_td_response;
+                row.map_json = map_json;
                 found = true;
             };
 
         if (!found) return std::nullopt;
+        return row;
+    }
+
+    std::optional<GameSessionRow> get_game_session(sqlite::database& db, int session_id) {
+        auto row = get_game_session_any(db, session_id);
+        if (!row || row->state != "active") return std::nullopt;
         return row;
     }
 
@@ -427,7 +445,8 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
         bool found = false;
 
         db << "SELECT id, character_id, mini_game, level_id, started_at, last_activity, "
-              "total_rounds, current_round, difficulty, lives, gold, state, placements "
+              "total_rounds, current_round, difficulty, lives, gold, round_gold_limit, state, placements, "
+              "last_td_request_id, last_td_response, map_json "
               "FROM game_sessions "
               "WHERE character_id = ? AND mini_game = ? AND state = 'active' "
               "ORDER BY id DESC LIMIT 1;"
@@ -435,7 +454,9 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
            >> [&](int id, int cid, std::string mg, int level_id,
                   int64_t started_at, int64_t last_activity,
                   int total_rounds, int current_round, int difficulty,
-                  int lives, int gold, std::string st, std::string placements) {
+                  int lives, int gold, int round_gold_limit, std::string st,
+                  std::string placements, std::string last_td_request_id,
+                  std::string last_td_response, std::string map_json) {
                 row.id = id;
                 row.character_id = cid;
                 row.mini_game = mg;
@@ -447,8 +468,12 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
                 row.difficulty = difficulty;
                 row.lives = lives;
                 row.gold = gold;
+                row.round_gold_limit = round_gold_limit;
                 row.state = st;
                 row.placements = placements;
+                row.last_td_request_id = last_td_request_id;
+                row.last_td_response = last_td_response;
+                row.map_json = map_json;
                 found = true;
             };
 
@@ -474,6 +499,48 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
         } catch (const std::exception& e) {
             std::cerr << "[PlayerStateDB] Failed to update game session " << session_id << ": " << e.what() << std::endl;
             return false;
+        }
+    }
+
+    bool complete_game_session(sqlite::database& db, int session_id, int lives, int gold,
+                               const std::string& state, int64_t timestamp,
+                               const std::string& placements,
+                               const std::string& request_id,
+                               const std::string& response_json,
+                               const std::string& spawn_schedule_json) {
+        try {
+            if (spawn_schedule_json.empty()) {
+                db << "UPDATE game_sessions SET lives = ?, gold = ?, state = ?, "
+                      "last_activity = ?, current_round = current_round + 1, "
+                      "placements = ?, last_td_request_id = ?, "
+                      "last_td_response = ? "
+                      "WHERE id = ?;"
+                   << lives << gold << state << timestamp << placements
+                   << request_id << response_json << session_id;
+            } else {
+                db << "UPDATE game_sessions SET lives = ?, gold = ?, state = ?, "
+                      "last_activity = ?, current_round = current_round + 1, "
+                      "placements = ?, last_td_request_id = ?, "
+                      "last_td_response = ?, current_spawn_schedule = ? "
+                      "WHERE id = ?;"
+                   << lives << gold << state << timestamp << placements
+                   << request_id << response_json << spawn_schedule_json << session_id;
+            }
+            return true;
+        } catch (const std::exception& e) {
+            std::cerr << "[PlayerStateDB] Failed to complete game session "
+                      << session_id << ": " << e.what() << std::endl;
+            return false;
+        }
+    }
+
+    void store_session_map(sqlite::database& db, int session_id, const nlohmann::json& map_metadata) {
+        try {
+            db << "UPDATE game_sessions SET map_json = ? WHERE id = ?;"
+               << map_metadata.dump() << session_id;
+        } catch (const std::exception& e) {
+            std::cerr << "[PlayerStateDB] Failed to store map snapshot for session "
+                      << session_id << ": " << e.what() << std::endl;
         }
     }
 

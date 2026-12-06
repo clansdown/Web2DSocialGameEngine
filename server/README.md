@@ -732,6 +732,11 @@ shillings/pound). The server is authoritative for rewards:
   settings.
 - Reward formula for Tower Defense: `base_pence = size_reward_pence + difficulty_coeff_pence × (difficulty − 1)`.
   Weeding uses its generated tile count: `max(1, tile_count / tiles_per_reward_pence)` plus the difficulty coefficient.
+- Tower Defense in-wave copper is separate from the ongoing silver payout. The
+  server caps gross kill bounty per wave at the session's
+  `game_sessions.round_gold_limit` and sends the wave-start `placements`
+  snapshot so the client can project the HUD exactly. See
+  `server/docs/tower_defense_gold.md`.
 - The client queries `/api/estimateOngoingRewards` (read-only) to preview the
   expected payout, which is adjusted for the character's reward pool.
 - **Diminishing returns** are enforced entirely server-side and shared across

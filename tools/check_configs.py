@@ -4847,7 +4847,7 @@ class ConfigValidator:
                     self._add_issue(file, 1, None, f"{tier_name} level {level_id}: 'difficulty' should be in the level config file, not inline", Severity.ERROR)
 
     def validate_mini_games_starting_gold(self, file: Path) -> None:
-        """Validate tower_defense starting_gold defaults, cost suffix, and per-level overrides."""
+        """Validate tower_defense gold defaults, cost suffix, and per-level overrides."""
         try:
             content: str = file.read_text(encoding="utf-8")
         except Exception as e:
@@ -4875,6 +4875,19 @@ class ConfigValidator:
                     Severity.ERROR,
                 )
 
+        if "round_gold_limit" in tower_defense:
+            default_round_gold_limit: object = tower_defense["round_gold_limit"]
+            if (
+                isinstance(default_round_gold_limit, bool)
+                or not isinstance(default_round_gold_limit, int)
+                or default_round_gold_limit < 0
+            ):
+                self._add_issue(
+                    file, 1, None,
+                    "'tower_defense.round_gold_limit' must be a non-negative integer",
+                    Severity.ERROR,
+                )
+
         cost_suffix: object = tower_defense.get("cost_suffix")
         if not isinstance(cost_suffix, str) or not cost_suffix.strip():
             self._add_issue(
@@ -4888,21 +4901,36 @@ class ConfigValidator:
             if not isinstance(levels_array, list):
                 continue
             for level_entry in levels_array:
-                if not isinstance(level_entry, dict) or "starting_gold" not in level_entry:
+                if not isinstance(level_entry, dict):
                     continue
-                starting_gold: object = level_entry["starting_gold"]
-                if (
-                    isinstance(starting_gold, bool)
-                    or not isinstance(starting_gold, int)
-                    or starting_gold < 0
-                ):
-                    level_id: object = level_entry.get("id")
-                    self._add_issue(
-                        file, 1, None,
-                        f"tower_defense {tier_name} level {level_id}: "
-                        "'starting_gold' must be a non-negative integer",
-                        Severity.ERROR,
-                    )
+                if "starting_gold" in level_entry:
+                    starting_gold: object = level_entry["starting_gold"]
+                    if (
+                        isinstance(starting_gold, bool)
+                        or not isinstance(starting_gold, int)
+                        or starting_gold < 0
+                    ):
+                        level_id: object = level_entry.get("id")
+                        self._add_issue(
+                            file, 1, None,
+                            f"tower_defense {tier_name} level {level_id}: "
+                            "'starting_gold' must be a non-negative integer",
+                            Severity.ERROR,
+                        )
+                if "round_gold_limit" in level_entry:
+                    round_gold_limit: object = level_entry["round_gold_limit"]
+                    if (
+                        isinstance(round_gold_limit, bool)
+                        or not isinstance(round_gold_limit, int)
+                        or round_gold_limit < 0
+                    ):
+                        level_id = level_entry.get("id")
+                        self._add_issue(
+                            file, 1, None,
+                            f"tower_defense {tier_name} level {level_id}: "
+                            "'round_gold_limit' must be a non-negative integer",
+                            Severity.ERROR,
+                        )
 
     def validate_weeding_level_config(self, file: Path) -> None:
         """Validate a weeding level config file (wildlands_marche.json / great_wildlands_marche.json)."""

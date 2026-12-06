@@ -14,6 +14,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_map>
 #include <unordered_set>
 #include <string_view>
 #include <vector>
@@ -2635,6 +2636,58 @@ static int resolve_td_starting_gold(const nlohmann::json& tower_defense_config, 
 }
 
 /**
+ * Resolve the Tower Defense per-wave gold limit for a level.
+ *
+ * A level-specific `round_gold_limit` (campaign or baron level) wins;
+ * otherwise the `tower_defense.round_gold_limit` default applies. The
+ * hard-coded 1000 is only a safety fallback for configs that omit both.
+ * `level_id == 0` is ongoing mode and uses the mini-game default.
+ */
+static int resolve_td_round_gold_limit(const nlohmann::json& tower_defense_config,
+                                       int level_id) {
+    constexpr int fallback_round_gold_limit = 1000;
+    if (!tower_defense_config.is_object()) {
+        return fallback_round_gold_limit;
+    }
+
+    if (level_id > 0) {
+        for (const char* tier_name : {"levels", "baron_levels"}) {
+            if (!tower_defense_config.contains(tier_name) ||
+                !tower_defense_config[tier_name].is_array()) {
+                continue;
+            }
+            for (const auto& level : tower_defense_config[tier_name]) {
+                if (!level.is_object() || !level.contains("id") ||
+                    !level["id"].is_number_integer() ||
+                    level["id"].get<int>() != level_id) {
+                    continue;
+                }
+                if (level.contains("round_gold_limit") &&
+                    level["round_gold_limit"].is_number_integer()) {
+                    const int level_round_gold_limit =
+                        level["round_gold_limit"].get<int>();
+                    if (level_round_gold_limit >= 0) {
+                        return level_round_gold_limit;
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    if (tower_defense_config.contains("round_gold_limit") &&
+        tower_defense_config["round_gold_limit"].is_number_integer()) {
+        const int default_round_gold_limit =
+            tower_defense_config["round_gold_limit"].get<int>();
+        if (default_round_gold_limit >= 0) {
+            return default_round_gold_limit;
+        }
+    }
+
+    return fallback_round_gold_limit;
+}
+
+/**
  * Load the quest-specific config for a campaign level. Tower-defense quests
  * keep their extra data in the spawn schedule; weeding quests keep it in the
  * level config file. Returns nullopt for ongoing mode and unknown games.
@@ -2930,6 +2983,118 @@ static json load_spawn_schedule_for_round(
     return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_points);
 }
 
+/**
+ * Computes the Tower Defense gold earned on a completed wave.
+ *
+ * The schedule seeds the number of spawned enemies per class. The client's
+ * escaped map subtracts enemies that reached the exit. Killed enemies with a
+ * `spawn_on_death` list add their children to the spawned counts, iterating
+ * until no count changes. This makes the result exact for a won wave (where
+ * no enemy escaped) and includes death-spawn rewards without per-kill state.
+ *
+ * Counts are clamped to keep a malformed config from overflowing. The final
+ * reward sum is capped at the session's per-wave limit.
+ */
+static int compute_td_gold_earned(const nlohmann::json& schedule,
+                                  const nlohmann::json& leaked,
+                                  const nlohmann::json& mobs,
+                                  int round_gold_limit) {
+    if (round_gold_limit <= 0) return 0;
+
+    constexpr int kMaxTdEnemies = 1000000;
+    constexpr int kMaxTdSpawnPasses = 16;
+
+    std::unordered_map<std::string, int> spawned;
+    if (schedule.is_array()) {
+        for (const auto& entry : schedule) {
+            if (!entry.is_object()) continue;
+            if (!entry.contains("enemy_id") || !entry["enemy_id"].is_string()) {
+                continue;
+            }
+            const std::string enemy_id = entry["enemy_id"].get<std::string>();
+            if (enemy_id.empty()) continue;
+            int count = 0;
+            if (entry.contains("count") && entry["count"].is_number_integer()) {
+                count = std::max(0, entry["count"].get<int>());
+            }
+            if (count <= 0) continue;
+            int& total = spawned[enemy_id];
+            total = std::min(kMaxTdEnemies, total + count);
+        }
+    }
+
+    std::unordered_map<std::string, int> killed_previous;
+    for (int pass = 0; pass < kMaxTdSpawnPasses; ++pass) {
+        bool changed = false;
+        std::vector<std::string> ids;
+        ids.reserve(spawned.size());
+        for (const auto& [enemy_id, count] : spawned) {
+            (void)count;
+            ids.push_back(enemy_id);
+        }
+
+        for (const auto& enemy_id : ids) {
+            const auto spawned_it = spawned.find(enemy_id);
+            if (spawned_it == spawned.end()) continue;
+            const int spawned_count = spawned_it->second;
+
+            int leaked_count = 0;
+            if (leaked.is_object() && leaked.contains(enemy_id) &&
+                leaked[enemy_id].is_number_integer()) {
+                leaked_count = std::max(0, leaked[enemy_id].get<int>());
+            }
+            const int killed =
+                std::clamp(spawned_count - leaked_count, 0, kMaxTdEnemies);
+            const int previous = killed_previous[enemy_id];
+            if (killed <= previous) continue;
+
+            const int delta = killed - previous;
+            killed_previous[enemy_id] = killed;
+            changed = true;
+
+            if (!mobs.is_object() || !mobs.contains(enemy_id) ||
+                !mobs[enemy_id].is_object()) {
+                continue;
+            }
+            const auto& mob = mobs[enemy_id];
+            if (!mob.contains("spawn_on_death") ||
+                !mob["spawn_on_death"].is_array()) {
+                continue;
+            }
+            for (const auto& child : mob["spawn_on_death"]) {
+                if (!child.is_string()) continue;
+                const std::string child_id = child.get<std::string>();
+                if (child_id.empty()) continue;
+                int& child_total = spawned[child_id];
+                const long long next_total =
+                    static_cast<long long>(child_total) + delta;
+                child_total = static_cast<int>(
+                    std::min<long long>(kMaxTdEnemies, next_total));
+            }
+        }
+
+        if (!changed) break;
+    }
+
+    long long total_reward = 0;
+    for (const auto& [enemy_id, killed] : killed_previous) {
+        if (killed <= 0) continue;
+        if (!mobs.is_object() || !mobs.contains(enemy_id) ||
+            !mobs[enemy_id].is_object()) {
+            continue;
+        }
+        const auto& mob = mobs[enemy_id];
+        int reward = 0;
+        if (mob.contains("reward_gold") && mob["reward_gold"].is_number_integer()) {
+            reward = std::max(0, mob["reward_gold"].get<int>());
+        }
+        total_reward += static_cast<long long>(killed) * reward;
+        if (total_reward >= round_gold_limit) return round_gold_limit;
+    }
+
+    return static_cast<int>(std::min<long long>(total_reward, round_gold_limit));
+}
+
 ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                            const std::optional<std::string>& username,
                            const ClientInfo& client)
@@ -2959,9 +3124,16 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
     if (body.contains("session_id") && body["session_id"].is_number_integer()) {
         int session_id = body["session_id"].get<int>();
 
+        // Serialize Tower Defense completion reports inside this process so a
+        // transport/auth retry cannot race the original report through the
+        // idempotency check. Multi-process deployments would need a DB-level
+        // lock/advisory lock instead.
+        static std::mutex td_completion_mutex;
+        std::lock_guard<std::mutex> completion_lock(td_completion_mutex);
+
         try {
             auto& db = Database::getInstance().gameDB();
-            auto session = player_state_db::get_game_session(db, session_id);
+            auto session = player_state_db::get_game_session_any(db, session_id);
 
             if (!session) {
                 response.error = "Session not found or already completed";
@@ -2973,6 +3145,31 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                 return response;
             }
 
+            const std::string request_id = body.value("request_id", std::string());
+
+            if (!request_id.empty() &&
+                session->last_td_request_id == request_id &&
+                !session->last_td_response.empty()) {
+                try {
+                    response.data = nlohmann::json::parse(session->last_td_response);
+                    if (response.data.is_object()) {
+                        std::cerr << "[tdRound] Replayed completion request "
+                                  << request_id << " for session " << session_id
+                                  << std::endl;
+                        return response;
+                    }
+                    response.data = nlohmann::json::object();
+                } catch (const std::exception& e) {
+                    std::cerr << "[tdRound] Stored completion response was invalid: "
+                              << e.what() << std::endl;
+                }
+            }
+
+            if (session->state != "active") {
+                response.error = "Session not found or already completed";
+                return response;
+            }
+
             std::cerr << "[tdRound] Completion: "
                       << "session=" << session_id
                       << " db_lives=" << session->lives
@@ -2981,35 +3178,27 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                       << " db_total=" << session->total_rounds
                       << " db_difficulty=" << session->difficulty
                       << " db_state=" << session->state
+                      << " request_id=" << request_id
                       << std::endl;
 
             int lives_lost = body.value("lives_lost", 0);
 
-            // Calculate gold earned from spawn schedule and leaked enemies
+            // Calculate gold earned from spawn schedule, escaped enemies, and
+            // death-spawn children. The session's limit is fixed at kickoff so
+            // a config reload cannot change an active session.
             nlohmann::json leaked = body.value("leaked_enemies", nlohmann::json::object());
             nlohmann::json schedule = player_state_db::load_spawn_schedule(db, session_id);
             int gold_earned = 0;
-            if (!schedule.empty()) {
-                std::unordered_map<std::string, int> schedule_totals;
-                for (auto& entry : schedule) {
-                    std::string eid = entry["enemy_id"].get<std::string>();
-                    schedule_totals[eid] += entry["count"].get<int>();
-                }
-                const auto mobs_cfg = config_cache.getTowerDefenseMobs();
-                const auto& mobs = (*mobs_cfg)["mobs"];
-                for (auto& [eid, total] : schedule_totals) {
-                    int leaked_count = leaked.contains(eid) ? leaked[eid].get<int>() : 0;
-                    int killed = std::max(0, total - leaked_count);
-                    if (killed > 0 && mobs.contains(eid) && mobs[eid].contains("reward_gold")) {
-                        gold_earned += killed * mobs[eid]["reward_gold"].get<int>();
-                    }
-                }
+            const auto mobs_cfg = config_cache.getTowerDefenseMobs();
+            if (!mobs_cfg.is_null() && mobs_cfg->is_object() &&
+                mobs_cfg->contains("mobs")) {
+                gold_earned = compute_td_gold_earned(
+                    schedule, leaked, (*mobs_cfg)["mobs"], session->round_gold_limit);
             }
-
-            if (gold_earned > 1000) gold_earned = 1000;
 
             std::cerr << "[tdRound] Completion body: lives_lost=" << lives_lost
                       << " gold_earned=" << gold_earned
+                      << " round_gold_limit=" << session->round_gold_limit
                       << std::endl;
 
             // Read client placements and calculate gold with placement costs/refunds
@@ -3017,7 +3206,16 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
             json old_placements_json = json::parse(session->placements);
 
             json map_meta_for_gold;
-            {
+            if (!session->map_json.empty()) {
+                try {
+                    json stored_map = json::parse(session->map_json);
+                    if (stored_map.is_object()) map_meta_for_gold = std::move(stored_map);
+                } catch (const std::exception& e) {
+                    std::cerr << "[tdRound] Stored map snapshot was invalid: "
+                              << e.what() << std::endl;
+                }
+            }
+            if (map_meta_for_gold.empty()) {
                 const auto& mini_games_config = config_cache.getMiniGames();
                 if (mini_games_config.contains(session->mini_game)) {
                     map_meta_for_gold = load_map_for_level(mini_games_config[session->mini_game], session->level_id);
@@ -3059,19 +3257,14 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
 
             if (won && old_round + 1 < total) {
                 // More rounds remain — advance to next round (don't end game)
-                player_state_db::update_game_session(db, session_id, new_lives, new_gold, "active", now, client_placements.dump());
-
                 int advance_completed = query_td_completed_count(db, character_id);
-                json advance_spawn_points = json::array();
+                json advance_spawn_points = extract_spawn_points(map_meta_for_gold);
                 std::string next_display_name_key;
                 json next_schedule;
                 {
                     const auto& mini_games_config = config_cache.getMiniGames();
                     if (mini_games_config.contains(session->mini_game)) {
                         const auto& mg = mini_games_config[session->mini_game];
-                        json map_meta = load_map_for_level(mg, session->level_id);
-                        advance_spawn_points = extract_spawn_points(map_meta);
-
                         std::string sched_file = resolve_schedule_file(mg, session->level_id);
                         if (!sched_file.empty()) {
                             json sched = load_spawn_schedule_for_round(config_cache, sched_file, session->level_id, old_round + 1, session->difficulty, total, next_display_name_key, advance_completed, advance_spawn_points);
@@ -3083,7 +3276,6 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                         next_schedule = generate_td_spawn_schedule(config_cache, session->difficulty, new_round, advance_completed, advance_spawn_points, schedule, total);
                     }
                 }
-                player_state_db::store_spawn_schedule(db, session_id, next_schedule);
 
                 response.data["session_id"] = session_id;
                 response.data["next_round"] = true;
@@ -3093,12 +3285,21 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                 response.data["total_rounds"] = total;
                 response.data["lives"] = new_lives;
                 response.data["gold"] = new_gold;
+                response.data["round_gold_limit"] = session->round_gold_limit;
+                response.data["placements"] = client_placements;
                 response.data["spawn_schedule"] = next_schedule;
                 response.data["display_name_key"] = next_display_name_key;
+
+                if (!player_state_db::complete_game_session(
+                        db, session_id, new_lives, new_gold, "active", now,
+                        client_placements.dump(), request_id,
+                        response.data.dump(), next_schedule.dump())) {
+                    response.error = "Failed to record round completion";
+                    return response;
+                }
             } else {
                 // Game over: won last round or lost — end session normally
                 std::string new_state = won ? "won" : "lost";
-                player_state_db::update_game_session(db, session_id, new_lives, new_gold, new_state, now, client_placements.dump());
 
                 std::cerr << "[tdRound] Game over: state=" << new_state
                           << " score=" << (new_gold + new_lives * 10)
@@ -3152,6 +3353,8 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                 response.data["won"] = won;
                 response.data["lives"] = new_lives;
                 response.data["gold"] = new_gold;
+                response.data["round_gold_limit"] = session->round_gold_limit;
+                response.data["placements"] = client_placements;
                 response.data["score"] = score;
                 response.data["rewards"] = level_rewards;
                 response.data["completed"] = end_result.completed;
@@ -3186,6 +3389,14 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     }
                     state = player_state_db::get_player_game_state(db, character_id);
                     response.data["game_phase"] = state.game_phase;
+                }
+
+                if (!player_state_db::complete_game_session(
+                        db, session_id, new_lives, new_gold, new_state, now,
+                        client_placements.dump(), request_id,
+                        response.data.dump(), "")) {
+                    response.error = "Failed to record round completion";
+                    return response;
                 }
             }
 
@@ -3240,6 +3451,7 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
 
                     // First check for a stored schedule from the previous session
                     resume_spawn_schedule = player_state_db::load_spawn_schedule(db, existing->id);
+                    const bool resume_schedule_was_missing = resume_spawn_schedule.empty();
 
                     if (resume_spawn_schedule.empty()) {
                         const auto& mini_games_config = config_cache.getMiniGames();
@@ -3265,6 +3477,11 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                             const auto& mg = mini_games_config[mini_game];
                             map_metadata = load_map_for_level(mg, level_id);
                         }
+                    }
+
+                    if (resume_schedule_was_missing && !resume_spawn_schedule.empty()) {
+                        player_state_db::store_spawn_schedule(
+                            db, existing->id, resume_spawn_schedule);
                     }
 
                     std::cerr << "[tdRound] Resume: character=" << character_id
@@ -3299,6 +3516,18 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     }
                     std::cerr << std::endl;
 
+                    if (!existing->map_json.empty()) {
+                        try {
+                            json stored_map = json::parse(existing->map_json);
+                            if (stored_map.is_object()) {
+                                map_metadata = std::move(stored_map);
+                            }
+                        } catch (const std::exception& e) {
+                            std::cerr << "[tdRound] Stored map snapshot was invalid: "
+                                      << e.what() << std::endl;
+                        }
+                    }
+
                     response.data["session_id"] = existing->id;
                     response.data["character_id"] = character_id;
                     response.data["mini_game"] = mini_game;
@@ -3310,6 +3539,21 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     response.data["total_rounds"] = existing->total_rounds;
                     response.data["lives"] = existing->lives;
                     response.data["gold"] = existing->gold;
+                    response.data["round_gold_limit"] = existing->round_gold_limit;
+                    {
+                        nlohmann::json resume_placements = nlohmann::json::array();
+                        if (!existing->placements.empty()) {
+                            try {
+                                resume_placements = nlohmann::json::parse(existing->placements);
+                                if (!resume_placements.is_array()) {
+                                    resume_placements = nlohmann::json::array();
+                                }
+                            } catch (const std::exception&) {
+                                resume_placements = nlohmann::json::array();
+                            }
+                        }
+                        response.data["placements"] = std::move(resume_placements);
+                    }
                     response.data["map_metadata"] = map_metadata;
                     response.data["resumed"] = true;
                     response.data["display_name_key"] = resume_display_name_key;
@@ -3356,6 +3600,7 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     resolve_td_image_urls(response.data["mobs"]["mobs"], "mobs");
                     resolve_td_image_urls(response.data["towers"]["towers"], "towers");
                     resolve_td_image_urls(response.data["units"]["units"], "units");
+                    resolve_td_image_urls(response.data["projectiles"]["projectiles"], "projectiles");
 
                     return response;
                     }
@@ -3523,10 +3768,16 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
             (mini_game == "tower_defense" && mini_games_config.contains("tower_defense"))
                 ? resolve_td_starting_gold(mini_games_config["tower_defense"], level_id)
                 : 100;
+        const int round_gold_limit =
+            (mini_game == "tower_defense" && mini_games_config.contains("tower_defense"))
+                ? resolve_td_round_gold_limit(
+                      mini_games_config["tower_defense"], level_id)
+                : 1000;
         auto session = player_state_db::create_game_session(
             db, character_id, mini_game, level_id, difficulty, total_rounds,
-            starting_gold, now);
+            starting_gold, round_gold_limit, now);
         player_state_db::store_spawn_schedule(db, session.id, spawn_schedule);
+        player_state_db::store_session_map(db, session.id, map_metadata);
 
         // (map_metadata already loaded above for spawn schedule generation)
 
@@ -3567,6 +3818,8 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
         response.data["total_rounds"] = total_rounds;
         response.data["lives"] = session.lives;
         response.data["gold"] = session.gold;
+        response.data["round_gold_limit"] = session.round_gold_limit;
+        response.data["placements"] = nlohmann::json::array();
         response.data["spawn_schedule"] = spawn_schedule;
         response.data["display_name_key"] = campaign_display_name_key;
         response.data["map_metadata"] = map_metadata;

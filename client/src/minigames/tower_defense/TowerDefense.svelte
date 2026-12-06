@@ -14,11 +14,18 @@
     type mini_game_viewport_context
   } from '../../lib/mini_game_viewport';
   import type { TDRoundKickoffResponse, TDRoundCompleteResponse, SpawnScheduleEntry, EndMiniGameResponse, NewUnlocks } from '../../lib/api';
+  import {
+    ApiDomainError,
+    RequestAmbiguousError,
+    RequestReconnectError,
+    SessionExpiredError
+  } from '../../lib/api';
   import { setConfig, getConfig, deleteConfig } from '../../lib/storage';
   import type {
     EnemyVar, ProjectileVar, PoolObjVar, DragObjVar,
     MobConfig, ProjectileConfig, PieceConfig, AreaEffectConfig,
-    KickoffResponse, AdvanceResponse, td_ink_style, td_ui_theme
+    KickoffResponse, AdvanceResponse, TdServerPlacement,
+    td_ink_style, td_ui_theme
   } from '../../lib/tower_defense_types';
   import {
     TD_UI_THEME_FALLBACK,
@@ -46,6 +53,14 @@
     type piece_anchor
   } from './piece_anchor';
   import { asset_url } from '../../lib/public_urls';
+  import {
+    add_round_earned_gold,
+    clamp_round_gold_limit,
+    compute_displayed_gold,
+    compute_placement_delta,
+    type placement_snapshot,
+    type wave_gold_state
+  } from './wave_gold';
   import GameText from '../../components/GameText.svelte';
 
   import {
@@ -98,7 +113,7 @@
     session_id: number;
     character_id: number;
     level_id: number;
-    gold?: number;
+    round_number?: number;
     placements: SavedPlacement[];
   }
   let canvasEl: HTMLCanvasElement;
@@ -163,8 +178,11 @@
   let gameState: 'idle' | 'battle' | 'won' | 'lost' = 'idle';
   let currentGold = 100;
   let roundStartGold = 0;
+  let roundGoldLimit = 1000;
+  let roundEarnedGold = 0;
+  let roundStartPlacements: placement_snapshot[] = [];
   let currentLives = 1;
-  let initialLives = 1;
+  let livesLostThisWave = 0;
   let currentRound = 1;
   let totalRounds = 1;
   let roundInTransition = false;
@@ -277,7 +295,9 @@
 
   // OPFS persistence for unit placements
   let pendingRestore: SavedPlacement[] | null = null;
-  let pendingGold: number | null = null;
+  /** Stable id for the current advance/end report; reused across retries. */
+  let pending_td_request_id: string | null = null;
+  let pending_td_action: 'advance' | 'end' | null = null;
   let dirty = false;
   let saveInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -1651,6 +1671,9 @@
       tower._path_snap_foot_x = undefined;
       tower._path_snap_foot_y = undefined;
       cachePathSegTargets(tower, tower.piece.range || 0.2);
+      recompute_wave_gold();
+      dirty = true;
+      savePlacements();
     });
   }
 
@@ -1840,7 +1863,7 @@
         session_id: (tdData as unknown as KickoffResponse).session_id,
         character_id: characterId,
         level_id: levelId,
-        gold: currentGold,
+        round_number: currentRound,
         placements: activeCombatants.map(t => ({
           configId: t.configId,
           x: t.obj.x,
@@ -1877,7 +1900,7 @@
     const towerEntry: PlayerCombatant = {
       obj,
       configId: p.configId,
-      level: p.level,
+      level: p.level ?? 0,
       piece,
       targeting,
       flaskId,
@@ -1897,6 +1920,166 @@
     if (soldierIds.has(p.configId)) {
       attach_unit_drag_handlers(towerEntry);
     }
+  }
+
+  /**
+   * Returns the numeric part of a `p_<n>` placement id, or 0.
+   *
+   * @param placement_id - Placement id.
+   * @returns Numeric id for block advancing.
+   */
+  function placement_id_number(placement_id: string | undefined): number {
+    if (!placement_id) return 0;
+    const match = /^p_(\d+)$/.exec(placement_id);
+    if (!match) return 0;
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? value : 0;
+  }
+
+  /**
+   * Reserves a fresh placement-id block after restoring placements.
+   *
+   * The next generated id is at least the largest restored id + 100, so a
+   * restored placement can never collide with a later placement.
+   *
+   * @param placements - Restored placements (saved or server snapshot).
+   */
+  function reserve_placement_id_block_after_restore(
+    placements: SavedPlacement[]
+  ): void {
+    let max_id = nextPlacementId;
+    for (const placement of placements) {
+      max_id = Math.max(max_id, placement_id_number(placement.placementId));
+    }
+    nextPlacementId = max_id + 100;
+  }
+
+  /** Advances the placement-id block at the end of a wave. */
+  function advance_placement_id_block(): void {
+    nextPlacementId += 100;
+  }
+
+  /**
+   * Converts a server placement snapshot to the local saved shape.
+   *
+   * @param placement - Server wave-start placement.
+   * @returns Saved placement with defaults for targeting/flask.
+   */
+  function server_placement_to_saved(
+    placement: TdServerPlacement
+  ): SavedPlacement {
+    return {
+      configId: placement.config_id,
+      x: placement.x,
+      y: placement.y,
+      level: placement.level ?? 0,
+      targeting: placement.targeting ?? '',
+      flaskId: placement.flask_id,
+      placementId: placement.id
+    };
+  }
+
+  /**
+   * Builds the placement facet used by the gold diff from live pieces.
+   *
+   * @returns Current placement identities.
+   */
+  function snapshot_current_placements(): placement_snapshot[] {
+    return activeCombatants.map(t => ({
+      id: t.placementId,
+      config_id: t.configId,
+      level: t.level
+    }));
+  }
+
+  /**
+   * Builds the placement facet used by the gold diff from a server snapshot.
+   *
+   * @param placements - Server placements.
+   * @returns Placement identities for cost comparison.
+   */
+  function snapshot_server_placements(
+    placements: TdServerPlacement[]
+  ): placement_snapshot[] {
+    return placements.map(placement => ({
+      id: placement.id,
+      config_id: placement.config_id,
+      level: placement.level ?? 0
+    }));
+  }
+
+  /**
+   * Recomputes the HUD copper from the authoritative wave start plus the
+   * exact placement diff. This is the only writer of `currentGold` during
+   * normal play.
+   */
+  function recompute_wave_gold(): void {
+    const state: wave_gold_state = {
+      round_start_gold: roundStartGold,
+      round_gold_limit: roundGoldLimit,
+      round_earned_gold: roundEarnedGold
+    };
+    const delta = compute_placement_delta(
+      roundStartPlacements,
+      snapshot_current_placements(),
+      pieceConfigs
+    );
+    currentGold = compute_displayed_gold(state, delta);
+    set_copper_display();
+    refreshButtonStates();
+  }
+
+  /**
+   * Adds one kill reward to the current wave total, clamped at the session
+   * limit, and refreshes the HUD.
+   *
+   * @param mob_id - Killed mob config id.
+   */
+  function award_kill_gold(mob_id: string): void {
+    const reward = mobConfigs.get(mob_id)?.reward_gold ?? 0;
+    const next = add_round_earned_gold(
+      {
+        round_start_gold: roundStartGold,
+        round_gold_limit: roundGoldLimit,
+        round_earned_gold: roundEarnedGold
+      },
+      reward
+    );
+    roundEarnedGold = next.round_earned_gold;
+    recompute_wave_gold();
+  }
+
+  /** Clears the saved placement cache for a finished/fresh attempt. */
+  function clear_saved_td_state(): void {
+    dirty = false;
+    deleteConfig('td_placements').catch(e =>
+      console.log('[TD] Failed to clear saved state:', e)
+    );
+  }
+
+  /**
+   * Returns the stable id for the current wave report, generating one if this
+   * is a new logical request.
+   *
+   * @returns Idempotency id for tdRound
+   */
+  function next_td_request_id(action: 'advance' | 'end'): string {
+    if (!pending_td_request_id || pending_td_action !== action) {
+      pending_td_action = action;
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        pending_td_request_id = `td-${action}-${crypto.randomUUID()}`;
+      } else {
+        pending_td_request_id =
+          `td-${action}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      }
+    }
+    return pending_td_request_id;
+  }
+
+  /** Clears the stable wave-report id after a definitive application. */
+  function clear_td_request_id(): void {
+    pending_td_request_id = null;
+    pending_td_action = null;
   }
 
   /**
@@ -1947,11 +2130,24 @@
 
     currentGold = data.gold;
     roundStartGold = data.gold;
+    roundGoldLimit = clamp_round_gold_limit(data.round_gold_limit);
+    roundEarnedGold = 0;
     td_cost_suffix = data.cost_suffix ?? '';
-    initialLives = data.lives;
     currentLives = data.lives;
+    livesLostThisWave = 0;
+    leakedEnemies = {};
+    allSpawned = false;
+    roundStarted = false;
+    roundInTransition = false;
+    gameState = 'idle';
     currentRound = data.round_number || 1;
     totalRounds = data.total_rounds || 1;
+    nextPlacementId = 0;
+    roundStartPlacements = snapshot_server_placements(data.placements ?? []);
+    if (!pendingRestore && data.resumed && roundStartPlacements.length > 0) {
+      // OPFS is missing but the session still has its wave-start placements.
+      pendingRestore = (data.placements ?? []).map(server_placement_to_saved);
+    }
     mapMetadata = loadMap(data.map_metadata, BW, BH);
     exclusionZones = mapMetadata.exclusionZones;
 
@@ -2282,6 +2478,7 @@
     sidebar_separator_text.hud = true;
 
     // Spawn queue
+    spawnQueue = [];
     const schedule = data.spawn_schedule || [];
     for (const e of schedule) {
       spawnQueue.push({
@@ -2416,13 +2613,17 @@
       }
     });
 
-    // Restore units from OPFS if resuming
+    // Restore units from OPFS if resuming. The wave itself restarts from the
+    // server's wave-start gold/lives; placements are charged by the exact diff.
     if (pendingRestore) {
-      for (const p of pendingRestore) restorePlacement(p);
+      const restored = pendingRestore;
+      for (const p of restored) restorePlacement(p);
+      reserve_placement_id_block_after_restore(restored);
       pendingRestore = null;
-      refreshButtonStates();
+    } else if (data.resumed) {
+      reserve_placement_id_block_after_restore([]);
     }
-    pendingGold = null;
+    recompute_wave_gold();
 
     // Periodic save interval
     saveInterval = setInterval(() => savePlacements(), 10000);
@@ -2461,7 +2662,7 @@
         text: targeting_label(m),
         color: twr.targeting === m ? '#2A5A3A' : '#3A5A8B',
         disabled: false,
-        action: () => { twr.targeting = m; setSelectedTower(null); }
+        action: () => { twr.targeting = m; dirty = true; savePlacements(); setSelectedTower(null); }
       }));
     } else if (showingFlaskPicker && twr.piece.projectile_ids) {
       const flaskIds: string[] = twr.piece.projectile_ids;
@@ -2591,9 +2792,7 @@
     if (soldierIds.has(unitId)) {
       attach_unit_drag_handlers(towerEntry);
     }
-    currentGold -= cost;
-    set_copper_display();
-    refreshButtonStates();
+    recompute_wave_gold();
     dirty = true;
     savePlacements();
   }
@@ -2635,9 +2834,7 @@
     if (soldierIds.has(piece.becomes)) {
       attach_unit_drag_handlers(newTowerEntry);
     }
-    currentGold -= goldCost;
-    set_copper_display();
-    refreshButtonStates();
+    recompute_wave_gold();
     setSelectedTower(null);
     dirty = true;
     savePlacements();
@@ -2648,13 +2845,10 @@
     const towerIdx = activeCombatants.findIndex(t => t.obj === selectedTower!.obj);
     if (towerIdx < 0) { setSelectedTower(null); return; }
     const tower = activeCombatants[towerIdx];
-    const cost = tower.piece.cost?.[0]?.gold || 0;
-    const refund = Math.floor(cost * 0.8);
-    currentGold += refund;
-    set_copper_display();
-    refreshButtonStates();
     tower.obj.destroy();
     activeCombatants.splice(towerIdx, 1);
+    // The projection refunds 80% of the wave-start cost for this id.
+    recompute_wave_gold();
     setSelectedTower(null);
     dirty = true;
     savePlacements();
@@ -2864,7 +3058,8 @@
   }
 
   function enemyEscaped(e: Enemy) {
-    currentLives--;
+    currentLives = Math.max(0, currentLives - 1);
+    livesLostThisWave++;
     const ev = e.var as EnemyVar;
     const eid = ev.enemyId;
     if (eid) leakedEnemies[eid] = (leakedEnemies[eid] || 0) + 1;
@@ -3043,9 +3238,7 @@
     if (ev.hp <= 0) {
       const mobId = ev.enemyId;
       const mc = mobConfigs.get(mobId);
-      currentGold = Math.min(currentGold + (mc?.reward_gold || 1), roundStartGold + 1000);
-      set_copper_display();
-      refreshButtonStates();
+      award_kill_gold(mobId);
       console.log(`[TD] hitEnemy: ${mobId} killed, reward=${mc?.reward_gold || 1}`);
       spawn_death_children(e, ev, mc);
       enemies.delete(e);
@@ -3064,86 +3257,211 @@
     }
   }
 
+  /**
+   * Waits before retrying an ambiguous completion request.
+   *
+   * @param milliseconds - Delay in milliseconds
+   * @returns Promise resolved after the delay
+   */
+  function wait_ms(milliseconds: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, milliseconds));
+  }
+
+  /**
+   * Installs an authoritative wave start from the server.
+   *
+   * @param schedule - Spawn schedule for the new wave
+   * @param round_number - Current wave number
+   * @param total_rounds - Total waves in the level
+   * @param lives - Lives remaining
+   * @param gold - Wave-start copper
+   * @param gold_limit - Per-wave bounty limit
+   * @param start_placements - Server's wave-start placement snapshot
+   */
+  function install_next_wave(
+    schedule: AdvanceResponse['spawn_schedule'],
+    round_number: number,
+    total_rounds: number,
+    lives: number | null | undefined,
+    gold: number | null | undefined,
+    gold_limit: number | null | undefined,
+    start_placements: placement_snapshot[]
+  ): void {
+    currentRound = round_number;
+    totalRounds = total_rounds;
+
+    for (const e of Array.from(enemies)) {
+      enemies.delete(e);
+      e.destroy();
+    }
+    for (const p of Array.from(projectiles)) {
+      projectiles.delete(p);
+      p.destroy();
+    }
+
+    spawnQueue = [];
+    for (const e of schedule || []) {
+      spawnQueue.push({
+        enemyId: e.enemy_id,
+        remaining: e.count,
+        intervalMs: e.interval_ms,
+        initialDelayMs: e.initial_delay_ms,
+        spawnTimer: 0,
+        initialDone: false,
+        spawnPointId: e.spawn_point_id
+      });
+    }
+
+    allSpawned = false;
+    roundStarted = false;
+    preview_snap_side = 0;
+    set_sidebar_visible(true);
+
+    if (lives != null) currentLives = lives;
+    if (gold != null) {
+      currentGold = gold;
+      roundStartGold = gold;
+    }
+    roundGoldLimit = clamp_round_gold_limit(gold_limit ?? roundGoldLimit);
+    roundEarnedGold = 0;
+    livesLostThisWave = 0;
+    leakedEnemies = {};
+    roundStartPlacements = start_placements;
+    advance_placement_id_block();
+    recompute_wave_gold();
+    set_lives_display();
+    set_round_start_label();
+    errorMsg = null;
+    clear_td_request_id();
+  }
+
+  /**
+   * Applies a successful advance or game-over response.
+   *
+   * @param ar - Server advance response
+   * @param submitted_snapshots - Placements sent with the report
+   */
+  function apply_advance_response(
+    ar: AdvanceResponse,
+    submitted_snapshots: placement_snapshot[]
+  ): void {
+    if (ar.next_round) {
+      install_next_wave(
+        ar.spawn_schedule || [],
+        ar.round_number,
+        ar.total_rounds,
+        ar.lives,
+        ar.gold,
+        ar.round_gold_limit,
+        submitted_snapshots
+      );
+      return;
+    }
+
+    console.log('[TD] advanceRound: no next_round, ending game');
+    gameState = ar.won ? 'won' : 'lost';
+    placementMode = null;
+    boardDragActive = false;
+    dragUnitId = null;
+    preview_snap_side = 0;
+    setSelectedTower(null);
+    clear_saved_td_state();
+    clear_td_request_id();
+    errorMsg = null;
+    onComplete({
+      completed: ar.completed || false,
+      score: ar.score || 0,
+      new_best_score: ar.new_best_score || 0,
+      times_played: ar.times_played || 0,
+      all_levels_done: ar.all_levels_done || false,
+      base_unlocked: ar.base_unlocked || false,
+      game_phase: ar.game_phase || 'initial_mission',
+      next_level_id: null,
+      rewards: ar.rewards || {},
+      completion_bonus: ar.completion_bonus,
+      land_patent_earned: ar.land_patent_earned || false,
+      baron_right_earned: ar.baron_right_earned || false,
+      new_unlocks: ar.new_unlocks as NewUnlocks | undefined,
+      silver_formatted: ar.silver_formatted
+    });
+  }
+
   async function advanceRound() {
     roundInTransition = true;
     gameState = 'idle';
+    errorMsg = null;
     try {
-      const result = await tdRound(characterId, {
-        session_id: (tdData as unknown as KickoffResponse).session_id,
-        lives_lost: Math.max(0, initialLives - currentLives),
-        leaked_enemies: leakedEnemies,
-        placements: activeCombatants.map(t => ({
-          id: t.placementId,
-          config_id: t.configId,
-          x: t.obj.x,
-          y: t.obj.y
-        }))
-      });
-      const ar = result as unknown as AdvanceResponse;
-      console.log('[TD] advanceRound response:', ar);
-      if (ar.next_round) {
-        currentRound = ar.round_number;
-        totalRounds = ar.total_rounds;
-        // Clear old enemies and projectiles
-        for (const e of enemies) { enemies.delete(e); e.destroy(); }
-        for (const p of projectiles) { p.destroy(); }
-        // Reset spawn queue with new schedule
-        spawnQueue = [];
-        const schedule = ar.spawn_schedule || [];
-        for (const e of schedule) {
-          spawnQueue.push({
-            enemyId: e.enemy_id, remaining: e.count,
-            intervalMs: e.interval_ms, initialDelayMs: e.initial_delay_ms,
-            spawnTimer: 0, initialDone: false,
-            spawnPointId: e.spawn_point_id
-          });
+      // Capture the exact set sent to the server. It becomes the next wave's
+      // cost baseline, so a placement made while this request is in flight is
+      // still charged in the new wave.
+      const submitted_placements = activeCombatants.map(t => ({
+        id: t.placementId,
+        config_id: t.configId,
+        x: t.obj.x,
+        y: t.obj.y,
+        level: t.level,
+        targeting: t.targeting,
+        flask_id: t.flaskId
+      }));
+      const submitted_snapshots: placement_snapshot[] =
+        submitted_placements.map(p => ({
+          id: p.id,
+          config_id: p.config_id,
+          level: p.level ?? 0
+        }));
+
+      let ar: AdvanceResponse | null = null;
+      let request_attempt = 0;
+      while (!ar && request_attempt < 3) {
+        request_attempt += 1;
+        try {
+          ar = await tdRound(characterId, {
+            session_id: (tdData as unknown as KickoffResponse).session_id,
+            request_id: next_td_request_id('advance'),
+            lives_lost: livesLostThisWave,
+            leaked_enemies: leakedEnemies,
+            placements: submitted_placements
+          }) as unknown as AdvanceResponse;
+        } catch (e) {
+          if (e instanceof SessionExpiredError) {
+            clear_td_request_id();
+            return;
+          }
+          if (e instanceof RequestReconnectError) {
+            console.warn('[TD] advance is reconnecting');
+            errorMsg = await localized_error('ui_td_error_advance_round');
+            return;
+          }
+          if (e instanceof RequestAmbiguousError) {
+            await wait_ms(request_attempt * 750);
+            continue;
+          }
+          if (e instanceof ApiDomainError) {
+            errorMsg = await localized_error('ui_td_error_advance_round');
+            console.error('[TD] Failed to advance round:', e);
+            return;
+          }
+          errorMsg = await localized_error('ui_td_error_advance_round');
+          console.error('[TD] Failed to advance round:', e);
+          return;
         }
-        allSpawned = false;
-        roundStarted = false;
-        preview_snap_side = 0;
-        set_sidebar_visible(true);
-        // Update lives and gold from server response
-        if (ar.lives != null) currentLives = ar.lives;
-        if (ar.gold != null) {
-          currentGold = ar.gold;
-          roundStartGold = ar.gold;
-        }
-        leakedEnemies = {};
-        refreshButtonStates();
-        // Update UI
-        set_copper_display();
-        set_lives_display();
-        set_round_start_label();
-      } else {
-        // No next_round — server already ended the game
-        console.log('[TD] advanceRound: no next_round, ending game');
-        gameState = ar.won ? 'won' : 'lost';
-        placementMode = null;
-        boardDragActive = false;
-        dragUnitId = null;
-        preview_snap_side = 0;
-        setSelectedTower(null);
-        onComplete({
-          completed: ar.completed || false,
-          score: ar.score || 0,
-          new_best_score: ar.new_best_score || 0,
-          times_played: ar.times_played || 0,
-          all_levels_done: ar.all_levels_done || false,
-          base_unlocked: ar.base_unlocked || false,
-          game_phase: ar.game_phase || 'initial_mission',
-          next_level_id: null,
-          rewards: ar.rewards || {},
-          completion_bonus: ar.completion_bonus,
-          land_patent_earned: ar.land_patent_earned || false,
-          baron_right_earned: ar.baron_right_earned || false,
-          new_unlocks: ar.new_unlocks as NewUnlocks | undefined,
-          silver_formatted: ar.silver_formatted
-        });
       }
-    } catch (e) {
-      const msg = await localized_error('ui_td_error_advance_round');
-      onError(msg);
-      console.error('[TD] Failed to advance round:', e);
+
+      if (!ar) {
+        errorMsg = await localized_error('ui_td_error_advance_round');
+        console.error('[TD] Failed to advance round after retries');
+        return;
+      }
+
+      console.log('[TD] advanceRound response:', ar);
+      try {
+        apply_advance_response(ar, submitted_snapshots);
+      } catch (e) {
+        // The server has already advanced. Never navigate to tasks/hydes
+        // because a local UI application step failed.
+        console.error('[TD] Failed to apply advance response:', e);
+        errorMsg = await localized_error('ui_td_error_advance_round');
+      }
     } finally {
       roundInTransition = false;
     }
@@ -3155,59 +3473,91 @@
     dragUnitId = null;
     preview_snap_side = 0;
     selectedTower = null;
+    errorMsg = null;
     set_sidebar_visible(true);
-    const score = currentGold + currentLives * 10;
 
-    try {
-      const result = await tdRound(characterId, {
-        session_id: (tdData as unknown as KickoffResponse).session_id,
-        lives_lost: forceLoss ? 100 : Math.max(0, initialLives - currentLives),
-        leaked_enemies: leakedEnemies,
-        placements: activeCombatants.map(t => ({
+    const submitted_placements = forceLoss
+      ? []
+      : activeCombatants.map(t => ({
           id: t.placementId,
           config_id: t.configId,
           x: t.obj.x,
-          y: t.obj.y
-        }))
-      });
-      const cr = result as TDRoundCompleteResponse;
-      onComplete({
-        completed: cr.completed,
-        score: cr.score,
-        new_best_score: cr.new_best_score,
-        times_played: cr.times_played,
-        all_levels_done: cr.all_levels_done,
-        base_unlocked: cr.base_unlocked || false,
-        game_phase: cr.game_phase || 'initial_mission',
-        next_level_id: null,
-        rewards: cr.rewards || {},
-        completion_bonus: cr.completion_bonus,
-        land_patent_earned: cr.land_patent_earned || false,
-        baron_right_earned: cr.baron_right_earned || false,
-        new_unlocks: cr.new_unlocks,
-        silver_formatted: cr.silver_formatted
-      }, forfeited);
-    } catch (e) {
-      const msg = await localized_error('ui_td_error_end_game');
-      onError(msg);
-      console.error('[TD] Failed to end game:', e);
+          y: t.obj.y,
+          level: t.level,
+          targeting: t.targeting,
+          flask_id: t.flaskId
+        }));
+
+    let cr: TDRoundCompleteResponse | null = null;
+    let request_attempt = 0;
+    while (!cr && request_attempt < 3) {
+      request_attempt += 1;
+      try {
+        cr = await tdRound(characterId, {
+          session_id: (tdData as unknown as KickoffResponse).session_id,
+          request_id: next_td_request_id('end'),
+          lives_lost: forceLoss ? 100 : livesLostThisWave,
+          leaked_enemies: leakedEnemies,
+          placements: submitted_placements
+        }) as TDRoundCompleteResponse;
+      } catch (e) {
+        if (e instanceof SessionExpiredError) {
+          clear_td_request_id();
+          return;
+        }
+        if (e instanceof RequestReconnectError) {
+          console.warn('[TD] end game is reconnecting');
+          errorMsg = await localized_error('ui_td_error_end_game');
+          return;
+        }
+        if (e instanceof RequestAmbiguousError) {
+          await wait_ms(request_attempt * 750);
+          continue;
+        }
+        if (e instanceof ApiDomainError) {
+          errorMsg = await localized_error('ui_td_error_end_game');
+          console.error('[TD] Failed to end game:', e);
+          return;
+        }
+        errorMsg = await localized_error('ui_td_error_end_game');
+        console.error('[TD] Failed to end game:', e);
+        return;
+      }
     }
+
+    if (!cr) {
+      errorMsg = await localized_error('ui_td_error_end_game');
+      console.error('[TD] Failed to end game after retries');
+      return;
+    }
+
+    clear_saved_td_state();
+    clear_td_request_id();
+    errorMsg = null;
+    onComplete({
+      completed: cr.completed,
+      score: cr.score,
+      new_best_score: cr.new_best_score,
+      times_played: cr.times_played,
+      all_levels_done: cr.all_levels_done,
+      base_unlocked: cr.base_unlocked || false,
+      game_phase: cr.game_phase || 'initial_mission',
+      next_level_id: null,
+      rewards: cr.rewards || {},
+      completion_bonus: cr.completion_bonus,
+      land_patent_earned: cr.land_patent_earned || false,
+      baron_right_earned: cr.baron_right_earned || false,
+      new_unlocks: cr.new_unlocks,
+      silver_formatted: cr.silver_formatted
+    }, forfeited);
   }
 
   function forfeitGame() {
     if (gameState === 'won' || gameState === 'lost') return;
-    deleteConfig("td_placements").catch(e => console.log('[TD] Failed to clear saved state:', e));
-    if (!roundStarted && currentRound === 1) {
-      gameState = 'lost';
-      placementMode = null;
-      boardDragActive = false;
-      dragUnitId = null;
-      preview_snap_side = 0;
-      selectedTower = null;
-      onComplete({ completed: false, score: 0, new_best_score: 0, times_played: 0, all_levels_done: false, base_unlocked: false, game_phase: 'initial_mission', next_level_id: null, rewards: {}, land_patent_earned: false, baron_right_earned: false }, true);
-      return;
-    }
+    clear_saved_td_state();
     gameState = 'lost';
+    // Always end the server session so a forfeit cannot resume the old wave
+    // with its copper. The next attempt starts at wave 1.
     endGame(true, true);
   }
 
@@ -3227,17 +3577,27 @@
   async function initEngineWithData() {
     const kd = tdData as unknown as KickoffResponse;
 
-    // Load saved placements from OPFS on resume
+    // Load saved placements from OPFS on resume. The wave always restarts, so
+    // only the placement set is restored; gold/lives/kills are never restored.
     if (kd.resumed) {
       try {
         const saved = await getConfig<SavedTDState>("td_placements");
-        if (saved && saved.session_id === kd.session_id && saved.character_id === characterId) {
+        const round_matches =
+          saved?.round_number == null || saved.round_number === kd.round_number;
+        if (
+          saved &&
+          saved.session_id === kd.session_id &&
+          saved.character_id === characterId &&
+          Array.isArray(saved.placements) &&
+          round_matches
+        ) {
           pendingRestore = saved.placements;
-          pendingGold = saved.gold ?? null;
         }
       } catch (e) {
         console.log('[TD] Failed to load saved placements:', e);
       }
+    } else {
+      clear_saved_td_state();
     }
 
     await load_td_texts(tdData as TDRoundKickoffResponse);
@@ -3325,9 +3685,17 @@
       tdData = data;
       await initEngineWithData();
     } catch (e) {
+      if (e instanceof SessionExpiredError) {
+        loading = false;
+        return;
+      }
       const msg = await localized_error('ui_td_error_load_session');
       errorMsg = msg;
       loading = false;
+      if (e instanceof RequestReconnectError || e instanceof RequestAmbiguousError) {
+        console.error('[TD] Failed to start (transport):', e);
+        return;
+      }
       onError(msg);
       console.error('[TD] Failed to start:', e);
     }

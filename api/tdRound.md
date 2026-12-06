@@ -25,10 +25,12 @@ Manages tower defense round lifecycle — creates a new game session or complete
         "mini_game": "tower_defense",
         "level_id": 1,
         "difficulty": 1,
-        "round_number": 0,
+        "round_number": 1,
         "total_rounds": 1,
-        "lives": 20,
+        "lives": 1,
         "gold": 100,
+        "round_gold_limit": 1000,
+        "placements": [],
         "cost_suffix": "c",
         "ui_theme": {
             "ink": { "...": "..." },
@@ -70,6 +72,39 @@ default. Existing active sessions keep the gold already stored on the session.
 Current campaign values: Wolf Marche levels 1–5 start with `100`; levels 6–9,
 ongoing games, and the baron challenge start with `120`.
 
+### Per-wave gold limit
+
+`round_gold_limit` is the maximum *gross* bounty the server will pay in one
+wave. It is resolved when the session is created and stored on the session, so
+a config reload cannot change an active game:
+
+1. The matching `levels[]` or `baron_levels[]` entry's `round_gold_limit`.
+2. `tower_defense.round_gold_limit` from `mini_games.json`.
+3. Fallback `1000`.
+
+`level_id: 0` (ongoing/custom games) uses the mini-game default. The value is
+returned on kickoff, resume, wave advance, and game-over responses. The client
+stops increasing the copper readout once the wave's bounty reaches the limit.
+
+### Gold model
+
+- The client projects the HUD as
+  `max(0, wave_start_gold + min(earned_this_wave, round_gold_limit) - placement_cost + refund)`.
+- Placement cost/refund is the exact diff between the server's wave-start
+  `placements` snapshot and the current placement set. New placements cost the
+  full level-1 price; a valid `becomes` upgrade costs
+  `upgrade_cost[old_level]`; a removed placement refunds **80%** of its
+  level-1 cost; moving a placement is free.
+- On a won wave the server recomputes earnings from the stored spawn schedule
+  plus escaped enemies and the `spawn_on_death` tree, then caps the gross sum at
+  `round_gold_limit`. The client counts the same rewards (including death
+  spawns) in real time.
+- On resume the wave restarts from the server's stored wave-start gold/lives.
+  Only placements persist (OPFS); gold, lives, and kills do not. Restored
+  in-wave placements are charged by the same diff.
+- Loss/forfeit does not persist copper across attempts; the next attempt starts
+  at wave 1 with the level's starting gold.
+
 ### Cost suffix
 
 `cost_suffix` comes from `tower_defense.cost_suffix` in `mini_games.json`
@@ -99,8 +134,12 @@ back to a readable built-in theme.
 {
     "session_id": 1,
     "character_id": 1,
+    "request_id": "td-advance-9d8c...",
     "lives_lost": 2,
-    "gold_earned": 15
+    "leaked_enemies": { "dire_rat": 2 },
+    "placements": [
+        { "id": "p_1", "config_id": "swordsman", "x": 700, "y": 400, "level": 0 }
+    ]
 }
 ```
 
@@ -108,8 +147,20 @@ back to a readable built-in theme.
 |-------|------|----------|-------------|
 | `session_id` | int | yes | Session ID from kickoff |
 | `character_id` | int | yes | Must match the session's character |
-| `lives_lost` | int | yes | Number of enemies that reached endpoints |
-| `gold_earned` | int | yes | Gold earned from kills this round |
+| `request_id` | string | no | Idempotency id for this completion; retries reuse it |
+| `lives_lost` | int | yes | Enemies that reached endpoints **this wave** |
+| `leaked_enemies` | object | no | Escaped counts by enemy id, used by the server's reward tree |
+| `placements` | array | no | Current placements; each row carries `id`, `config_id`, `x`, `y`, and `level` |
+
+The server ignores a client-supplied `gold_earned`; it recomputes the bounty
+from the session's schedule and persisted limit. The request is rejected when a
+placement is grossly invalid (unknown config, out of bounds, inside a map
+exclusion zone or path corridor, or overlapping another placement).
+
+If `request_id` matches the session's last applied completion and a stored
+response exists, the server returns that exact response and does **not** advance
+the wave or grant rewards again. The client reuses one request id for the entire
+logical report (including auth/transport retries); a new action gets a new id.
 
 ## Response — Complete Round (game over)
 
@@ -120,13 +171,17 @@ back to a readable built-in theme.
         "session_id": 1,
         "game_over": true,
         "won": true,
-        "lives": 18,
+        "lives": 1,
         "gold": 115,
-        "score": 195,
+        "round_gold_limit": 1000,
+        "placements": [
+            { "id": "p_1", "config_id": "swordsman", "x": 700, "y": 400, "level": 0 }
+        ],
+        "score": 125,
         "rewards": { "gold": 10, "grain": 5 },
         "completion_bonus": { "gold": 0, "wood": 0, "grain": 0 },
         "completed": true,
-        "new_best_score": 195,
+        "new_best_score": 125,
         "times_played": 1,
         "all_levels_done": false,
         "base_unlocked": false,
@@ -164,3 +219,6 @@ are credited to the fiefdom only on first completion; replays return
 - The client creates the lives readout only when the level begins with more than one life. Adding lives to a level that started with none is unsupported.
 - On game completion, the server automatically handles phase transitions and unlock milestones
 - Map metadata is loaded from `config/tower_defense/maps/` if the level specifies a map
+- Resume responses include `resumed: true`, the stored `round_gold_limit`, the session's wave-start `placements` snapshot, and the map snapshot captured at kickoff
+- Wave-advance responses include the next `spawn_schedule`, `round_gold_limit`, and the submitted `placements` (now the next wave's start snapshot)
+- Completion `request_id` replay is idempotent; a retry returns the same response data without advancing twice

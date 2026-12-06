@@ -113,6 +113,17 @@ The old body `auth:{username,token}` form is accepted for transitional clients. 
 - Transient refresh failures (network/5xx/429) retry with backoff; only a
   definitive `401 invalid_refresh_token` clears the local session and returns
   the player to login.
+- `authenticatedPost` treats `HTTP 401` as an auth rejection even when the body
+  is empty/non-JSON, refreshes once, and retries the original request.
+- Token generation prevents a late 401 from starting a second refresh after
+  another request already replaced the token; the late request retries with the
+  current token.
+- Transient refresh unavailability keeps the request pending behind the global
+  reconnect overlay. Feature code never receives a refresh or auth-token error;
+  non-auth transport failures are surfaced as typed retry/reconciliation errors.
+- Mutating requests marked `retry_policy: 'idempotent'` carry a stable
+  `request_id`; Tower Defense completion uses this so a replayed report cannot
+  advance the wave twice.
 - Refresh attempts and failures log to the browser console under `[auth]`:
   attempt number/URL, HTTP status, error code, retry delay, and terminal
   unavailability. Tokens and cookies are never logged.
@@ -156,11 +167,16 @@ cookie/token presence, outcome, account/session ids, and duration. It never logs
 the cookie or either token. Unrouted `auth/*` paths log a warning instead of
 silently falling through to the generic `token_missing` response.
 
-Regression test:
+Regression tests:
 
 ```bash
 bash tools/auth_refresh_smoke.sh [PORT]
+node tools/auth_retry_test.mjs
 ```
+
+`auth_refresh_smoke.sh` exercises the server refresh/logout contract;
+`auth_retry_test.mjs` asserts the client treats empty/non-JSON 401s, auth flags,
+and token errors as refreshable while ordinary domain errors are not.
 
 ## Deployment note
 

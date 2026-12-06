@@ -94,6 +94,10 @@ new repositories should target `db::connection_like` / `db::query_executor`.
 ## Migrations
 
 - `0001` is the baseline in `BaselineSchema.hpp`.
+- `game` migration `0002` adds `game_sessions.round_gold_limit` (the per-wave
+  Tower Defense bounty cap, default `1000`) for existing databases.
+- `game` migration `0003` adds `last_td_request_id`, `last_td_response`, and
+  `map_json` for idempotent Tower Defense completions and pinned map snapshots.
 - `chat` migration `0002` adds push account preferences, subscription
   failure/tombstone columns, and daily delivery statistics.
 - `chat` migration `0003` adds account-level per-kind notification push
