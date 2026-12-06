@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Database.hpp"
+#include "JsonHelpers.hpp"
 #include "chat/ChatService.hpp"
 #include "chat/Presence.hpp"
 
@@ -74,60 +75,60 @@ ApiResponse auth_error(const Actor& actor, bool has_username) {
 CHAT_HANDLER(handleGetChats, chat::ChatService::instance().get_chats(actor.character_id))
 CHAT_HANDLER(handleGetChatMessages,
              chat::ChatService::instance().get_messages(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("before_seq", static_cast<int64_t>(0)),
                  body.value("after_seq", static_cast<int64_t>(0)), body.value("limit", 50),
-                 body.value("lang", std::string())))
+                 json_helpers::json_string_or_empty(body, "lang")))
 CHAT_HANDLER(handlePollChats,
              chat::ChatService::instance().poll(actor.character_id,
                                                 body.value("cursor", static_cast<int64_t>(0)),
-                                                body.value("lang", std::string())))
+                                                json_helpers::json_string_or_empty(body, "lang")))
 CHAT_HANDLER(handlePollWildlands,
              chat::ChatService::instance().poll_wildlands(
                  actor.character_id, body.value("cursor", static_cast<int64_t>(0)),
-                 body.value("lang", std::string())))
+                 json_helpers::json_string_or_empty(body, "lang")))
 CHAT_HANDLER(handleSendChatMessage,
              chat::ChatService::instance().send_message(
-                 actor.character_id, body.value("chat_id", std::string()),
-                 body.value("safe_message_id", std::string()),
-                 body.value("body", std::string()),
-                 body.value("gif_id", std::string()),
-                 body.value("reply_to_message_id", std::string()),
-                 body.value("client_id", std::string()),
-                 body.value("language", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
+                 json_helpers::json_string_or_empty(body, "safe_message_id"),
+                 json_helpers::json_string_or_empty(body, "body"),
+                 json_helpers::json_string_or_empty(body, "gif_id"),
+                 json_helpers::json_string_or_empty(body, "reply_to_message_id"),
+                 json_helpers::json_string_or_empty(body, "client_id"),
+                 json_helpers::json_string_or_empty(body, "language")))
 CHAT_HANDLER(handleEditChatMessage,
              chat::ChatService::instance().edit_message(
-                 actor.character_id, body.value("message_id", std::string()),
-                 body.value("safe_message_id", std::string()),
-                 body.value("body", std::string()),
-                 body.value("gif_id", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "message_id"),
+                 json_helpers::json_string_or_empty(body, "safe_message_id"),
+                 json_helpers::json_string_or_empty(body, "body"),
+                 json_helpers::json_string_or_empty(body, "gif_id")))
 CHAT_HANDLER(handleDeleteChatMessage,
              chat::ChatService::instance().delete_message(
-                 actor.character_id, body.value("message_id", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "message_id")))
 CHAT_HANDLER(handleMarkChatRead,
              chat::ChatService::instance().mark_read(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("seq", static_cast<int64_t>(0))))
 CHAT_HANDLER(handleSetChatSettings,
              chat::ChatService::instance().set_settings(
-                 actor.character_id, body.value("chat_id", std::string()), body))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"), body))
 CHAT_HANDLER(handleOpenDirectChat,
              chat::ChatService::instance().open_direct_chat(
                  actor.character_id, body.value("target_character_id", static_cast<int64_t>(0))))
 CHAT_HANDLER(handleSearchChatCharacters,
              chat::ChatService::instance().search_characters(
-                 actor.character_id, body.value("query", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "query")))
 
 // ── Translation ──────────────────────────────────────────────────────────────
 CHAT_HANDLER(handleRequestTranslations,
              chat::ChatService::instance().request_translations(
                  actor.character_id, body.value("message_ids", std::vector<std::string>{}),
-                 body.value("lang", std::string())))
+                 json_helpers::json_string_or_empty(body, "lang")))
 CHAT_HANDLER(handleGetChatLanguagePrefs,
              chat::ChatService::instance().get_language_prefs(actor.character_id))
 CHAT_HANDLER(handleSetChatLanguagePref,
              chat::ChatService::instance().set_language_pref(
-                 actor.character_id, body.value("language", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "language"),
                  body.value("enabled", true)))
 
 // ── Presence + typing (in-memory only) ───────────────────────────────────────
@@ -143,7 +144,7 @@ CHAT_HANDLER(handleSubscribePush,
              chat::ChatService::instance().subscribe_push(actor.character_id, body))
 CHAT_HANDLER(handleUnsubscribePush,
              chat::ChatService::instance().unsubscribe_push(
-                 actor.character_id, body.value("endpoint", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "endpoint")))
 CHAT_HANDLER(handleSetPushPreferences,
              chat::ChatService::instance().set_push_preferences(actor.character_id, body))
 
@@ -166,7 +167,7 @@ ApiResponse handleSetChatTyping(GameConfigCache& config_cache, const nlohmann::j
     Actor actor = resolve_actor(body, username);
     if (!actor.ok) return auth_error(actor, username.has_value());
     chat::Presence::instance().set_typing(actor.character_id,
-                                          body.value("chat_id", std::string()),
+                                          json_helpers::json_string_or_empty(body, "chat_id"),
                                           chat::now_seconds());
     return run([]() -> json { return json{{"ok", true}}; });
 }
@@ -174,20 +175,20 @@ ApiResponse handleSetChatTyping(GameConfigCache& config_cache, const nlohmann::j
 // ── Reactions + bookmarks ────────────────────────────────────────────────────
 CHAT_HANDLER(handleAddChatReaction,
              chat::ChatService::instance().add_reaction(
-                 actor.character_id, body.value("message_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "message_id"),
                  body.value("reaction_id",
-                            body.value("emoji", std::string()))))
+                            json_helpers::json_string_or_empty(body, "emoji"))))
 CHAT_HANDLER(handleRemoveChatReaction,
              chat::ChatService::instance().remove_reaction(
-                 actor.character_id, body.value("message_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "message_id"),
                  body.value("reaction_id",
-                            body.value("emoji", std::string()))))
+                            json_helpers::json_string_or_empty(body, "emoji"))))
 CHAT_HANDLER(handleAddChatBookmark,
              chat::ChatService::instance().add_bookmark(
-                 actor.character_id, body.value("message_id", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "message_id")))
 CHAT_HANDLER(handleRemoveChatBookmark,
              chat::ChatService::instance().remove_bookmark(
-                 actor.character_id, body.value("message_id", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "message_id")))
 CHAT_HANDLER(handleGetChatBookmarks,
              chat::ChatService::instance().get_bookmarks(actor.character_id))
 
@@ -221,51 +222,51 @@ CHAT_HANDLER(handleGetFriends, chat::ChatService::instance().get_friends(actor.c
 // ── Groups ───────────────────────────────────────────────────────────────────
 CHAT_HANDLER(handleCreateGroupChat,
              chat::ChatService::instance().create_group(
-                 actor.character_id, body.value("name", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "name")))
 CHAT_HANDLER(handleInviteToGroup,
              chat::ChatService::instance().invite_to_group(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("target_character_id", static_cast<int64_t>(0))))
 CHAT_HANDLER(handleAcceptGroupInvite,
              chat::ChatService::instance().accept_group_invite(
-                 actor.character_id, body.value("chat_id", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id")))
 CHAT_HANDLER(handleDeclineGroupInvite,
              chat::ChatService::instance().decline_group_invite(
-                 actor.character_id, body.value("chat_id", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id")))
 CHAT_HANDLER(handleLeaveChat,
              chat::ChatService::instance().leave_chat(
-                 actor.character_id, body.value("chat_id", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id")))
 CHAT_HANDLER(handleTransferGroupOwnership,
              chat::ChatService::instance().transfer_ownership(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("target_character_id", static_cast<int64_t>(0))))
 CHAT_HANDLER(handleSetGroupModerator,
              chat::ChatService::instance().set_moderator(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("target_character_id", static_cast<int64_t>(0)),
                  body.value("moderator", false)))
 CHAT_HANDLER(handleKickMember,
              chat::ChatService::instance().kick_member(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("target_character_id", static_cast<int64_t>(0))))
 CHAT_HANDLER(handleRenameGroup,
              chat::ChatService::instance().rename_group(
-                 actor.character_id, body.value("chat_id", std::string()),
-                 body.value("name", std::string())))
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
+                 json_helpers::json_string_or_empty(body, "name")))
 CHAT_HANDLER(handleSetGroupInvitePolicy,
              chat::ChatService::instance().set_invite_policy(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("members_can_invite", false)))
 
 // ── Moderation ───────────────────────────────────────────────────────────────
 CHAT_HANDLER(handleBanFromChat,
              chat::ChatService::instance().ban_from_chat(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("target_character_id", static_cast<int64_t>(0)),
-                 body.value("reason", std::string())))
+                 json_helpers::json_string_or_empty(body, "reason")))
 CHAT_HANDLER(handleUnbanFromChat,
              chat::ChatService::instance().unban_from_chat(
-                 actor.character_id, body.value("chat_id", std::string()),
+                 actor.character_id, json_helpers::json_string_or_empty(body, "chat_id"),
                  body.value("target_character_id", static_cast<int64_t>(0))))
 
 #undef CHAT_HANDLER
@@ -335,9 +336,9 @@ ApiResponse handleTestTranslationTargets(
     if (!actor.ok) return auth_error(actor, username.has_value());
     return run([&]() -> json {
         return json{{"languages", chat::ChatService::instance().translation_targets(
-                                      body.value("chat_id", std::string()),
+                                      json_helpers::json_string_or_empty(body, "chat_id"),
                                       actor.character_id,
-                                      body.value("source_language", std::string()))}};
+                                      json_helpers::json_string_or_empty(body, "source_language"))}};
     });
 }
 

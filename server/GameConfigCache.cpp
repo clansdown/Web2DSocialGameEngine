@@ -1,5 +1,6 @@
 #include "GameConfigCache.hpp"
 #include "Money.hpp"
+#include "JsonHelpers.hpp"
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -148,7 +149,7 @@ std::string config_snapshot::getTowerDefenseCostSuffix() const {
     if (!tower_defense.is_object()) {
         return {};
     }
-    return tower_defense.value("cost_suffix", std::string{});
+    return json_helpers::json_string_or_empty(tower_defense, "cost_suffix");
 }
 config_handle config_snapshot::getWeedingPlants() const { return get("weeding/plants.json"); }
 config_handle config_snapshot::getWeedingTools() const { return get("weeding/tools.json"); }

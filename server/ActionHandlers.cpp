@@ -4,6 +4,7 @@
 #include "GameConfigCache.hpp"
 #include "GridCollision.hpp"
 #include "Money.hpp"
+#include "JsonHelpers.hpp"
 #include <algorithm>
 #include <map>
 #include <optional>
@@ -19,21 +20,24 @@ namespace GameLogic {
 ActionResult BuildActionHandler::validate(const json& payload, const ActionContext& ctx) {
     ActionResult result;
     
-    if (!payload.contains("fiefdom_id")) {
+    const auto fiefdom_id_opt = json_helpers::try_json_field<int>(payload, "fiefdom_id");
+    if (!fiefdom_id_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "fiefdom_id_required";
         result.error_message = "fiefdom_id is required";
         return result;
     }
-    if (!payload.contains("building_type")) {
+    const auto building_type_opt =
+        json_helpers::try_json_field<std::string>(payload, "building_type");
+    if (!building_type_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "building_type_required";
         result.error_message = "building_type is required";
         return result;
     }
     
-    int fiefdom_id = payload["fiefdom_id"];
-    std::string building_type = payload["building_type"];
+    const int fiefdom_id = *fiefdom_id_opt;
+    const std::string building_type = *building_type_opt;
     
     if (!Validation::userOwnsFiefdom(ctx, fiefdom_id)) {
         result.status = ActionStatus::FAIL;
@@ -156,15 +160,17 @@ ActionResult BuildActionHandler::validate(const json& payload, const ActionConte
         }
     }
 
-    if (!payload.contains("x") || !payload.contains("y")) {
+    const auto x_opt = json_helpers::try_json_field<int>(payload, "x");
+    const auto y_opt = json_helpers::try_json_field<int>(payload, "y");
+    if (!x_opt || !y_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "coordinates_required";
         result.error_message = "x and y coordinates are required for building placement";
         return result;
     }
 
-    int x = payload["x"];
-    int y = payload["y"];
+    const int x = *x_opt;
+    const int y = *y_opt;
 
     if (!Validation::canBuildBuildingHere(ctx.config, building_type, fiefdom_id, x, y)) {
         result.status = ActionStatus::FAIL;
@@ -206,10 +212,12 @@ ActionResult BuildActionHandler::execute(const json& payload, const ActionContex
         return validate_result;
     }
     
-    int fiefdom_id = payload["fiefdom_id"];
-    std::string building_type = payload["building_type"];
-    int x = payload.value("x", 0);
-    int y = payload.value("y", 0);
+    const int fiefdom_id =
+        json_helpers::json_field_or_default<int>(payload, "fiefdom_id", 0);
+    const std::string building_type =
+        json_helpers::json_string_or_empty(payload, "building_type");
+    const int x = json_helpers::json_field_or_default<int>(payload, "x", 0);
+    const int y = json_helpers::json_field_or_default<int>(payload, "y", 0);
     
     auto config = Validation::getBuildingConfig(ctx.config, building_type);
     if (!config) {
@@ -284,14 +292,16 @@ public:
     ActionResult validate(const json& payload, const ActionContext& ctx) {
         ActionResult result;
 
-        if (!payload.contains("building_id")) {
+        const auto building_id_opt =
+            json_helpers::try_json_field<int>(payload, "building_id");
+        if (!building_id_opt) {
             result.status = ActionStatus::FAIL;
             result.error_code = "building_id_required";
             result.error_message = "building_id is required";
             return result;
         }
 
-        int building_id = payload["building_id"];
+        const int building_id = *building_id_opt;
 
         if (!Validation::userOwnsBuilding(building_id, ctx)) {
             result.status = ActionStatus::FAIL;
@@ -323,7 +333,8 @@ public:
         auto validate_result = validate(payload, ctx);
         if (validate_result.status != ActionStatus::OK) return validate_result;
 
-        int building_id = payload["building_id"];
+        const int building_id =
+            json_helpers::json_field_or_default<int>(payload, "building_id", 0);
         std::string building_name;
         int level;
         std::string pond_type;
@@ -382,23 +393,27 @@ public:
     ActionResult validate(const json& payload, const ActionContext& ctx) {
         ActionResult result;
 
-        if (!payload.contains("building_id")) {
+        const auto building_id_opt =
+            json_helpers::try_json_field<int>(payload, "building_id");
+        if (!building_id_opt) {
             result.status = ActionStatus::FAIL;
             result.error_code = "building_id_required";
             result.error_message = "building_id is required";
             return result;
         }
 
-        if (!payload.contains("x") || !payload.contains("y")) {
+        const auto x_opt = json_helpers::try_json_field<int>(payload, "x");
+        const auto y_opt = json_helpers::try_json_field<int>(payload, "y");
+        if (!x_opt || !y_opt) {
             result.status = ActionStatus::FAIL;
             result.error_code = "coordinates_required";
             result.error_message = "x and y coordinates are required";
             return result;
         }
 
-        int building_id = payload["building_id"];
-        int x = payload["x"];
-        int y = payload["y"];
+        const int building_id = *building_id_opt;
+        const int x = *x_opt;
+        const int y = *y_opt;
 
         if (!Validation::userOwnsBuilding(building_id, ctx)) {
             result.status = ActionStatus::FAIL;
@@ -449,9 +464,10 @@ public:
         auto validate_result = validate(payload, ctx);
         if (validate_result.status != ActionStatus::OK) return validate_result;
 
-        int building_id = payload["building_id"];
-        int x = payload["x"];
-        int y = payload["y"];
+        const int building_id =
+            json_helpers::json_field_or_default<int>(payload, "building_id", 0);
+        const int x = json_helpers::json_field_or_default<int>(payload, "x", 0);
+        const int y = json_helpers::json_field_or_default<int>(payload, "y", 0);
         std::string building_name;
         int level;
 
@@ -525,14 +541,18 @@ public:
 ActionResult TrainTroopsActionHandler::validate(const json& payload, const ActionContext& ctx) {
     ActionResult result;
     
-    if (!payload.contains("fiefdom_id") || !payload.contains("combatant_type")) {
+    const auto fiefdom_id_opt =
+        json_helpers::try_json_field<int>(payload, "fiefdom_id");
+    const auto combatant_type_opt =
+        json_helpers::try_json_field<std::string>(payload, "combatant_type");
+    if (!fiefdom_id_opt || !combatant_type_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "missing_fields";
         result.error_message = "fiefdom_id and combatant_type are required";
         return result;
     }
     
-    if (!Validation::userOwnsFiefdom(ctx, payload["fiefdom_id"])) {
+    if (!Validation::userOwnsFiefdom(ctx, *fiefdom_id_opt)) {
         result.status = ActionStatus::FAIL;
         result.error_code = "not_owner";
         result.error_message = "User does not own this fiefdom";
@@ -626,8 +646,8 @@ bool hasEnoughResources(const config_snapshot& cache, int fiefdom_id, const json
            beams = bm; boards = bd; import_settings_str = imp;
        };
 
-    json import_settings = json::object();
-    try { import_settings = json::parse(import_settings_str); } catch (...) { import_settings = json::object(); }
+    json import_settings =
+        json_helpers::parse_json_object_or_empty(import_settings_str);
 
     const auto economy_handle = cache.getEconomyConfig();
     const json& economy_cfg = *economy_handle;
@@ -672,8 +692,8 @@ ActionResult deductResources(const config_snapshot& cache, int fiefdom_id, const
            beams = bm; boards = bd; import_settings_str = imp;
        };
 
-    json import_settings = json::object();
-    try { import_settings = json::parse(import_settings_str); } catch (...) { import_settings = json::object(); }
+    json import_settings =
+        json_helpers::parse_json_object_or_empty(import_settings_str);
 
     const auto economy_handle = cache.getEconomyConfig();
     const json& economy_cfg = *economy_handle;
@@ -1127,22 +1147,25 @@ nlohmann::json getDemolishRefund(const config_snapshot& cache, int building_id) 
 ActionResult BuildWallActionHandler::validate(const json& payload, const ActionContext& ctx) {
     ActionResult result;
 
-    if (!payload.contains("fiefdom_id")) {
+    const auto fiefdom_id_opt = json_helpers::try_json_field<int>(payload, "fiefdom_id");
+    if (!fiefdom_id_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "fiefdom_id_required";
         result.error_message = "fiefdom_id is required";
         return result;
     }
 
-    if (!payload.contains("wall_generation")) {
+    const auto wall_generation_opt =
+        json_helpers::try_json_field<int>(payload, "wall_generation");
+    if (!wall_generation_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "wall_generation_required";
         result.error_message = "wall_generation is required";
         return result;
     }
 
-    int fiefdom_id = payload["fiefdom_id"];
-    int wall_generation = payload["wall_generation"];
+    const int fiefdom_id = *fiefdom_id_opt;
+    const int wall_generation = *wall_generation_opt;
 
     if (!Validation::userOwnsFiefdom(ctx, fiefdom_id)) {
         result.status = ActionStatus::FAIL;
@@ -1190,9 +1213,11 @@ ActionResult BuildWallActionHandler::execute(const json& payload, const ActionCo
     auto validate_result = validate(payload, ctx);
     if (validate_result.status != ActionStatus::OK) return validate_result;
 
-    int fiefdom_id = payload["fiefdom_id"];
-    int wall_generation = payload["wall_generation"];
-    int64_t now = Validation::getCurrentTimestamp();
+    const int fiefdom_id =
+        json_helpers::json_field_or_default<int>(payload, "fiefdom_id", 0);
+    const int wall_generation =
+        json_helpers::json_field_or_default<int>(payload, "wall_generation", 0);
+    const int64_t now = Validation::getCurrentTimestamp();
 
     auto config_opt = Validation::getWallConfigByGeneration(ctx.config, wall_generation);
     auto config = *config_opt;
@@ -1292,24 +1317,25 @@ ActionResult BuildWallActionHandler::execute(const json& payload, const ActionCo
 ActionResult UpgradeActionHandler::validate(const json& payload, const ActionContext& ctx) {
     ActionResult result;
 
-    if (!payload.contains("fiefdom_id")) {
+    const auto fiefdom_id_opt = json_helpers::try_json_field<int>(payload, "fiefdom_id");
+    if (!fiefdom_id_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "fiefdom_id_required";
         result.error_message = "fiefdom_id is required";
         return result;
     }
 
-    bool has_building_id = payload.contains("building_id");
-    bool has_wall_id = payload.contains("wall_id");
+    const auto building_id_opt = json_helpers::try_json_field<int>(payload, "building_id");
+    const auto wall_id_opt = json_helpers::try_json_field<int>(payload, "wall_id");
 
-    if (!has_building_id && !has_wall_id) {
+    if (!building_id_opt && !wall_id_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "upgrade_id_required";
         result.error_message = "Either building_id or wall_id is required";
         return result;
     }
 
-    int fiefdom_id = payload["fiefdom_id"];
+    const int fiefdom_id = *fiefdom_id_opt;
 
     if (!Validation::userOwnsFiefdom(ctx, fiefdom_id)) {
         result.status = ActionStatus::FAIL;
@@ -1318,8 +1344,8 @@ ActionResult UpgradeActionHandler::validate(const json& payload, const ActionCon
         return result;
     }
 
-    if (has_building_id) {
-        int building_id = payload["building_id"];
+    if (building_id_opt) {
+        const int building_id = *building_id_opt;
 
         int owning_fiefdom = 0;
         auto& db = Database::getInstance().gameDB();
@@ -1407,8 +1433,8 @@ ActionResult UpgradeActionHandler::validate(const json& payload, const ActionCon
         }
     }
 
-    if (has_wall_id) {
-        int wall_id = payload["wall_id"];
+    if (wall_id_opt) {
+        const int wall_id = *wall_id_opt;
 
         int owning_fiefdom = 0;
         auto& db = Database::getInstance().gameDB();
@@ -1477,14 +1503,17 @@ ActionResult UpgradeActionHandler::execute(const json& payload, const ActionCont
     auto validate_result = validate(payload, ctx);
     if (validate_result.status != ActionStatus::OK) return validate_result;
 
-    int fiefdom_id = payload["fiefdom_id"];
-    int64_t now = Validation::getCurrentTimestamp();
+    const int fiefdom_id =
+        json_helpers::json_field_or_default<int>(payload, "fiefdom_id", 0);
+    const int64_t now = Validation::getCurrentTimestamp();
 
     try {
         Validation::TransactionGuard tx(Database::getInstance().gameDB());
 
-        if (payload.contains("building_id")) {
-            int building_id = payload["building_id"];
+        const auto building_id_opt =
+            json_helpers::try_json_field<int>(payload, "building_id");
+        if (building_id_opt) {
+            const int building_id = *building_id_opt;
 
             std::string building_name;
             int current_level;
@@ -1523,8 +1552,10 @@ ActionResult UpgradeActionHandler::execute(const json& payload, const ActionCont
             result.result["cost"] = next_cost;
         }
 
-        if (payload.contains("wall_id")) {
-            int wall_id = payload["wall_id"];
+        const auto wall_id_opt =
+            json_helpers::try_json_field<int>(payload, "wall_id");
+        if (wall_id_opt) {
+            const int wall_id = *wall_id_opt;
 
             int generation;
             int current_level;
@@ -1578,13 +1609,15 @@ namespace {
 bool resolvePondTypeUpgrade(const json& payload, const ActionContext& ctx,
                             int& fiefdom_id, int& building_id,
                             const json*& next_type, int& next_index, ActionResult& result) {
-    if (!payload.contains("building_id")) {
+    const auto building_id_opt =
+        json_helpers::try_json_field<int>(payload, "building_id");
+    if (!building_id_opt) {
         result.status = ActionStatus::FAIL;
         result.error_code = "building_id_required";
         result.error_message = "building_id is required";
         return false;
     }
-    building_id = payload["building_id"];
+    building_id = *building_id_opt;
 
     if (!Validation::userOwnsBuilding(building_id, ctx)) {
         result.status = ActionStatus::FAIL;
@@ -1804,21 +1837,25 @@ public:
     ActionResult validate(const json& payload, const ActionContext& ctx) override {
         ActionResult result;
 
-        if (!payload.contains("fiefdom_id")) {
+        const auto fiefdom_id_opt =
+            json_helpers::try_json_field<int>(payload, "fiefdom_id");
+        if (!fiefdom_id_opt) {
             result.status = ActionStatus::FAIL;
             result.error_code = "fiefdom_id_required";
             result.error_message = "fiefdom_id is required";
             return result;
         }
-        if (!payload.contains("building_id")) {
+        const auto building_id_opt =
+            json_helpers::try_json_field<int>(payload, "building_id");
+        if (!building_id_opt) {
             result.status = ActionStatus::FAIL;
             result.error_code = "building_id_required";
             result.error_message = "building_id is required";
             return result;
         }
 
-        int fiefdom_id = payload["fiefdom_id"];
-        int building_id = payload["building_id"];
+        const int fiefdom_id = *fiefdom_id_opt;
+        const int building_id = *building_id_opt;
 
         if (!Validation::userOwnsFiefdom(ctx, fiefdom_id)) {
             result.status = ActionStatus::FAIL;
@@ -1977,8 +2014,10 @@ public:
         auto validate_result = validate(payload, ctx);
         if (validate_result.status != ActionStatus::OK) return validate_result;
 
-        int fiefdom_id = payload["fiefdom_id"];
-        int building_id = payload["building_id"];
+        const int fiefdom_id =
+            json_helpers::json_field_or_default<int>(payload, "fiefdom_id", 0);
+        const int building_id =
+            json_helpers::json_field_or_default<int>(payload, "building_id", 0);
 
         auto& db = Database::getInstance().gameDB();
         std::string building_name;

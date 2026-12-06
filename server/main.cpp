@@ -51,6 +51,7 @@
 #include "UnitUnlockCalculator.hpp"
 #include "TDPlacementValidator.hpp"
 #include "TDGoldCalculator.hpp"
+#include "JsonHelpers.hpp"
 #include "WeedingGameLogic.hpp"
 #include "OngoingRewards.hpp"
 #include "combat/CombatTypes.hpp"
@@ -203,13 +204,14 @@ static std::optional<std::pair<int, int>> fetch_ongoing_session_params(sqlite::d
                << character_id
                >> [&](std::string sj) { session_json = sj; found = true; };
             if (!found) return std::nullopt;
-            json j = json::parse(session_json);
-            int difficulty = j.value("difficulty", 1);
-            if (!j.contains("grid_cols") || !j.contains("grid_rows")) {
-                return std::nullopt;
-            }
-            const int cols = j["grid_cols"].get<int>();
-            const int rows = j["grid_rows"].get<int>();
+            const json j = json_helpers::parse_json_object_or_empty(session_json);
+            const int difficulty =
+                json_helpers::json_field_or_default<int>(j, "difficulty", 1);
+            const auto cols_opt = json_helpers::try_json_field<int>(j, "grid_cols");
+            const auto rows_opt = json_helpers::try_json_field<int>(j, "grid_rows");
+            if (!cols_opt || !rows_opt) return std::nullopt;
+            const int cols = *cols_opt;
+            const int rows = *rows_opt;
             if (cols <= 0 || rows <= 0) return std::nullopt;
             return std::make_pair(difficulty, cols * rows);
         }
@@ -685,8 +687,8 @@ AuthResult handleAuth(const std::string& endpoint,
     }
 
     if (endpoint == "login") {
-        const std::string username = auth_object.value("username", "");
-        const std::string password = auth_object.value("password", "");
+        const std::string username = json_helpers::json_string_or_empty(auth_object, "username");
+        const std::string password = json_helpers::json_string_or_empty(auth_object, "password");
         if (username.empty() || password.empty()) {
             result.auth_failed = true;
             result.error = "invalid_credentials";
@@ -731,8 +733,8 @@ AuthResult handleAuth(const std::string& endpoint,
 
     // Legacy body auth: {auth:{username, token}}.
     if (auth_object.is_object() && !auth_object.empty()) {
-        const std::string username = auth_object.value("username", "");
-        const std::string token = auth_object.value("token", "");
+        const std::string username = json_helpers::json_string_or_empty(auth_object, "username");
+        const std::string token = json_helpers::json_string_or_empty(auth_object, "token");
         if (username.empty()) {
             result.error = "username required";
             result.http_status = 401;
@@ -899,8 +901,8 @@ ApiResponse handleAuthChangePassword(const json& body,
                                      int64_t account_id,
                                      const std::string& current_session_id) {
     ApiResponse response;
-    const std::string current_password = body.value("current_password", "");
-    const std::string new_password = body.value("new_password", "");
+    const std::string current_password = json_helpers::json_string_or_empty(body, "current_password");
+    const std::string new_password = json_helpers::json_string_or_empty(body, "new_password");
     if (current_password.empty() || new_password.empty()) {
         response.error = "current_password and new_password required";
         return response;
@@ -946,7 +948,7 @@ ApiResponse handleAuthSessions(int64_t account_id, const std::string& current_se
 ApiResponse handleAuthRevokeSession(const json& body, int64_t account_id,
                                     const std::string& current_session_id) {
     ApiResponse response;
-    const std::string target = body.value("session_id", "");
+    const std::string target = json_helpers::json_string_or_empty(body, "session_id");
     if (target.empty()) {
         response.error = "session_id required";
         return response;
@@ -997,8 +999,10 @@ static bool character_owned_by(const json& body,
                                const std::optional<std::string>& username,
                                int64_t& character_id, std::string& display_name) {
     if (!username) return false;
-    character_id = body.value("character_id", 0);
-    if (character_id == 0) return false;
+    const auto character_id_opt =
+        json_helpers::try_json_field<int64_t>(body, "character_id");
+    if (!character_id_opt || *character_id_opt == 0) return false;
+    character_id = *character_id_opt;
     auto& db = Database::getInstance().gameDB();
     int owner_id = 0;
     int user_id = 0;
@@ -1415,9 +1419,9 @@ ApiResponse handleCreateAccount(GameConfigCache& config_cache, const json& body,
 {
     ApiResponse response;
 
-    std::string new_username = body.value("username", "");
-    std::string password = body.value("password", "");
-    std::string invitation_code = body.value("invitation_code", "");
+    std::string new_username = json_helpers::json_string_or_empty(body, "username");
+    std::string password = json_helpers::json_string_or_empty(body, "password");
+    std::string invitation_code = json_helpers::json_string_or_empty(body, "invitation_code");
 
     // The account-creation rate limiter is config-driven and in-memory. It
     // applies in every registration mode (including `off`).
@@ -1652,9 +1656,9 @@ ApiResponse handleCreateCharacter(GameConfigCache& config_cache, const json& bod
         return response;
     }
 
-    const std::string word1 = body.value("word1", std::string());
-    const std::string word2 = body.value("word2", std::string());
-    const std::string sex = body.value("sex", std::string());
+    const std::string word1 = json_helpers::json_string_or_empty(body, "word1");
+    const std::string word2 = json_helpers::json_string_or_empty(body, "word2");
+    const std::string sex = json_helpers::json_string_or_empty(body, "sex");
 
     if (word1.empty() || word2.empty()) {
         response.error = "word1 and word2 required for safe display name";
@@ -1806,9 +1810,9 @@ ApiResponse handleUpdateCharacterProfile(GameConfigCache& config_cache, const js
         return response;
     }
 
-    std::string custom_display_name = trim_ascii(body.value("display_name", std::string()));
-    std::string word1 = trim_ascii(body.value("word1", std::string()));
-    std::string word2 = trim_ascii(body.value("word2", std::string()));
+    std::string custom_display_name = trim_ascii(json_helpers::json_string_or_empty(body, "display_name"));
+    std::string word1 = trim_ascii(json_helpers::json_string_or_empty(body, "word1"));
+    std::string word2 = trim_ascii(json_helpers::json_string_or_empty(body, "word2"));
     const bool clear_custom_display_name = body.value("clear_display_name", false);
     const bool word1_present = !word1.empty();
     const bool word2_present = !word2.empty();
@@ -2186,16 +2190,10 @@ ApiResponse handleGetPlayerState(GameConfigCache& config_cache, const json& body
                >> [&](std::string safe_name_id, std::string safe_tag_ids,
                       std::string custom_name, std::string description, int accepts_minors) {
                       barony.safe_name_id = std::move(safe_name_id);
-                      try {
-                          json tags = json::parse(safe_tag_ids);
-                          if (tags.is_array()) {
-                              for (const auto& tag : tags) {
-                                  if (tag.is_string()) {
-                                      barony.safe_tag_ids.push_back(tag.get<std::string>());
-                                  }
-                              }
+                      for (const auto& tag : json_helpers::parse_json_array_or_empty(safe_tag_ids)) {
+                          if (tag.is_string()) {
+                              barony.safe_tag_ids.push_back(tag.get<std::string>());
                           }
-                      } catch (...) {
                       }
                       barony.custom_name = std::move(custom_name);
                       barony.custom_description = std::move(description);
@@ -2239,8 +2237,12 @@ ApiResponse handleGetPlayerState(GameConfigCache& config_cache, const json& body
 }
 
 static void resolve_td_image_urls(nlohmann::json& entries, const std::string& category) {
+    if (!entries.is_object()) return;
+
     for (auto& [id, entry] : entries.items()) {
-        std::string img = entry.value("image_file", id);
+        if (!entry.is_object()) continue;
+        std::string img = json_helpers::json_string_or_empty(entry, "image_file");
+        if (img.empty()) img = id;
         entry["image_url"] = "/images/tower_defense/" + category + "/" + img;
     }
 }
@@ -3145,24 +3147,23 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                 return response;
             }
 
-            const std::string request_id = body.value("request_id", std::string());
+            const std::string request_id =
+                json_helpers::json_string_or_empty(body, "request_id");
 
             if (!request_id.empty() &&
                 session->last_td_request_id == request_id &&
                 !session->last_td_response.empty()) {
-                try {
-                    response.data = nlohmann::json::parse(session->last_td_response);
-                    if (response.data.is_object()) {
-                        std::cerr << "[tdRound] Replayed completion request "
-                                  << request_id << " for session " << session_id
-                                  << std::endl;
-                        return response;
-                    }
-                    response.data = nlohmann::json::object();
-                } catch (const std::exception& e) {
-                    std::cerr << "[tdRound] Stored completion response was invalid: "
-                              << e.what() << std::endl;
+                const json stored_response = json_helpers::parse_json_or(
+                    session->last_td_response, nlohmann::json());
+                if (stored_response.is_object()) {
+                    response.data = stored_response;
+                    std::cerr << "[tdRound] Replayed completion request "
+                              << request_id << " for session " << session_id
+                              << std::endl;
+                    return response;
                 }
+                std::cerr << "[tdRound] Stored completion response was invalid for session "
+                          << session_id << std::endl;
             }
 
             if (session->state != "active") {
@@ -3181,12 +3182,31 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                       << " request_id=" << request_id
                       << std::endl;
 
-            int lives_lost = body.value("lives_lost", 0);
+            int lives_lost = 0;
+            if (body.contains("lives_lost") && !body["lives_lost"].is_null()) {
+                const auto lives_lost_opt =
+                    json_helpers::try_json_field<int>(body, "lives_lost");
+                if (!lives_lost_opt) {
+                    response.error = "lives_lost must be an integer";
+                    return response;
+                }
+                lives_lost = *lives_lost_opt;
+            }
+            if (lives_lost < 0) lives_lost = 0;
 
             // Calculate gold earned from spawn schedule, escaped enemies, and
             // death-spawn children. The session's limit is fixed at kickoff so
             // a config reload cannot change an active session.
-            nlohmann::json leaked = body.value("leaked_enemies", nlohmann::json::object());
+            nlohmann::json leaked = nlohmann::json::object();
+            if (body.contains("leaked_enemies") && !body["leaked_enemies"].is_null()) {
+                const auto leaked_opt =
+                    json_helpers::try_json_field<nlohmann::json>(body, "leaked_enemies");
+                if (!leaked_opt || !leaked_opt->is_object()) {
+                    response.error = "leaked_enemies must be an object";
+                    return response;
+                }
+                leaked = *leaked_opt;
+            }
             nlohmann::json schedule = player_state_db::load_spawn_schedule(db, session_id);
             int gold_earned = 0;
             const auto mobs_cfg = config_cache.getTowerDefenseMobs();
@@ -3201,20 +3221,26 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                       << " round_gold_limit=" << session->round_gold_limit
                       << std::endl;
 
-            // Read client placements and calculate gold with placement costs/refunds
-            json client_placements = body.value("placements", json::array());
-            json old_placements_json = json::parse(session->placements);
-
-            json map_meta_for_gold;
-            if (!session->map_json.empty()) {
-                try {
-                    json stored_map = json::parse(session->map_json);
-                    if (stored_map.is_object()) map_meta_for_gold = std::move(stored_map);
-                } catch (const std::exception& e) {
-                    std::cerr << "[tdRound] Stored map snapshot was invalid: "
-                              << e.what() << std::endl;
+            // Read client placements and calculate gold with placement costs/refunds.
+            // A client-supplied placements value must be an array; persisted
+            // placement/map JSON is treated as loose data and falls back to an
+            // empty collection/object instead of aborting the completion.
+            json client_placements = json::array();
+            if (body.contains("placements") && !body["placements"].is_null()) {
+                const auto placements_opt =
+                    json_helpers::try_json_field<nlohmann::json>(body, "placements");
+                if (!placements_opt || !placements_opt->is_array()) {
+                    response.error = "placements must be an array";
+                    return response;
                 }
+                client_placements = *placements_opt;
             }
+
+            json old_placements_json =
+                json_helpers::parse_json_array_or_empty(session->placements);
+
+            json map_meta_for_gold =
+                json_helpers::parse_json_object_or_empty(session->map_json);
             if (map_meta_for_gold.empty()) {
                 const auto& mini_games_config = config_cache.getMiniGames();
                 if (mini_games_config.contains(session->mini_game)) {
@@ -3517,14 +3543,10 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     std::cerr << std::endl;
 
                     if (!existing->map_json.empty()) {
-                        try {
-                            json stored_map = json::parse(existing->map_json);
-                            if (stored_map.is_object()) {
-                                map_metadata = std::move(stored_map);
-                            }
-                        } catch (const std::exception& e) {
-                            std::cerr << "[tdRound] Stored map snapshot was invalid: "
-                                      << e.what() << std::endl;
+                        json stored_map =
+                            json_helpers::parse_json_object_or_empty(existing->map_json);
+                        if (!stored_map.empty()) {
+                            map_metadata = std::move(stored_map);
                         }
                     }
 
@@ -3541,18 +3563,8 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     response.data["gold"] = existing->gold;
                     response.data["round_gold_limit"] = existing->round_gold_limit;
                     {
-                        nlohmann::json resume_placements = nlohmann::json::array();
-                        if (!existing->placements.empty()) {
-                            try {
-                                resume_placements = nlohmann::json::parse(existing->placements);
-                                if (!resume_placements.is_array()) {
-                                    resume_placements = nlohmann::json::array();
-                                }
-                            } catch (const std::exception&) {
-                                resume_placements = nlohmann::json::array();
-                            }
-                        }
-                        response.data["placements"] = std::move(resume_placements);
+                        response.data["placements"] =
+                            json_helpers::parse_json_array_or_empty(existing->placements);
                     }
                     response.data["map_metadata"] = map_metadata;
                     response.data["resumed"] = true;
@@ -4669,11 +4681,11 @@ ApiResponse handleWeedingTurn(GameConfigCache& config_cache, const json& body,
         std::optional<WeedingActionResult> last_result;
         for (const auto& action_body : actions) {
             WeedingActionRequest action_req;
-            action_req.action_type = action_body.value("action_type", std::string(""));
-            action_req.tool_id = action_body.value("tool_id", std::string(""));
+            action_req.action_type = json_helpers::json_string_or_empty(action_body, "action_type");
+            action_req.tool_id = json_helpers::json_string_or_empty(action_body, "tool_id");
             action_req.target_x = action_body.value("target_x", -1);
             action_req.target_y = action_body.value("target_y", -1);
-            action_req.crop_id = action_body.value("crop_id", std::string(""));
+            action_req.crop_id = json_helpers::json_string_or_empty(action_body, "crop_id");
 
             if (action_req.action_type.empty()) {
                 response.error = "action_type required in action";
@@ -5274,7 +5286,7 @@ ApiResponse handleGetUITextures(GameConfigCache& config_cache, const json& body,
 {
     ApiResponse response;
 
-    std::string component_id = body.value("component_id", "");
+    std::string component_id = json_helpers::json_string_or_empty(body, "component_id");
     if (component_id.empty()) {
         response.error = "component_id required";
         return response;
@@ -5632,7 +5644,7 @@ ApiResponse handleAdminSetAdultStatus(GameConfigCache& config_cache, const json&
     }
     const bool adult = body["adult"].get<bool>();
     const std::string method = body.value("method", std::string("customer_service"));
-    const std::string reason = body.value("reason", std::string());
+    const std::string reason = json_helpers::json_string_or_empty(body, "reason");
     visibility::admin_set_account_adult_status(config_cache, account_id, adult, admin.account_id,
                                                 method, reason);
     response.data["account_id"] = account_id;
@@ -5741,7 +5753,7 @@ ApiResponse handleAdminSetBaronyIdentity(GameConfigCache& config_cache, const js
         return response;
     }
     const int64_t barony_id = body.value("barony_id", static_cast<int64_t>(0));
-    const std::string safe_name_id = body.value("safe_name_id", std::string());
+    const std::string safe_name_id = json_helpers::json_string_or_empty(body, "safe_name_id");
     if (barony_id <= 0 || safe_name_id.empty() ||
         !visibility::is_valid_safe_id(config_cache, visibility::safe_catalog_kind::barony_name,
                                       safe_name_id)) {
@@ -5764,13 +5776,13 @@ ApiResponse handleAdminSetBaronyIdentity(GameConfigCache& config_cache, const js
     const std::string safe_label =
         visibility::safe_label(config_cache, visibility::safe_catalog_kind::barony_name,
                                safe_name_id);
-    const std::string custom_name = body.value("name", std::string());
+    const std::string custom_name = json_helpers::json_string_or_empty(body, "name");
     const std::string name = custom_name.empty() ? safe_label : custom_name;
     if (name.empty()) {
         response.error = "name required";
         return response;
     }
-    const std::string description = body.value("description", std::string());
+    const std::string description = json_helpers::json_string_or_empty(body, "description");
     auto& db = Database::getInstance().gameDB();
     int exists = 0;
     db << "SELECT COUNT(*) FROM baronies WHERE id = ?;" << barony_id
@@ -5806,7 +5818,7 @@ ApiResponse handleSetCharacterArchetype(GameConfigCache& config_cache, const jso
         return response;
     }
 
-    std::string archetype = body.value("archetype", "");
+    std::string archetype = json_helpers::json_string_or_empty(body, "archetype");
     if (!is_valid_intro_archetype(archetype)) {
         response.error = "archetype must be 'wolf_warden' or 'assarter'";
         return response;
@@ -5895,7 +5907,7 @@ ApiResponse handleSwitchInitialCampaign(GameConfigCache& config_cache, const jso
         return response;
     }
 
-    const std::string target_archetype = body.value("archetype", "");
+    const std::string target_archetype = json_helpers::json_string_or_empty(body, "archetype");
     if (!is_valid_intro_archetype(target_archetype)) {
         response.error = "archetype must be 'wolf_warden' or 'assarter'";
         return response;
@@ -6006,14 +6018,17 @@ ApiResponse handleSetFiefdomImport(GameConfigCache& config_cache, const json& bo
         return response;
     }
 
-    if (!body.contains("fiefdom_id") || !body.contains("resource") || !body.contains("auto_import")) {
+    const auto fiefdom_id_opt = json_helpers::try_json_field<int>(body, "fiefdom_id");
+    const auto resource_opt = json_helpers::try_json_field<std::string>(body, "resource");
+    const auto auto_import_opt = json_helpers::try_json_field<bool>(body, "auto_import");
+    if (!fiefdom_id_opt || !resource_opt || !auto_import_opt) {
         response.error = "fiefdom_id, resource, and auto_import required";
         return response;
     }
 
-    int fiefdom_id = body["fiefdom_id"].get<int>();
-    std::string resource = body["resource"].get<std::string>();
-    bool auto_import = body["auto_import"].get<bool>();
+    const int fiefdom_id = *fiefdom_id_opt;
+    const std::string& resource = *resource_opt;
+    const bool auto_import = *auto_import_opt;
 
     try {
         auto& db = Database::getInstance().gameDB();
@@ -6039,7 +6054,7 @@ ApiResponse handleSetFiefdomImport(GameConfigCache& config_cache, const json& bo
                          "\"charcoal\":true,\"iron\":true,\"ironwork\":true}";
         }
 
-        auto settings = json::parse(import_str);
+        auto settings = json_helpers::parse_json_object_or_empty(import_str);
         settings[resource] = auto_import;
 
         db << "UPDATE fiefdoms SET import_settings = ? WHERE id = ?;"
@@ -6063,14 +6078,17 @@ ApiResponse handleSetFiefdomReserve(GameConfigCache& config_cache, const json& b
         return response;
     }
 
-    if (!body.contains("fiefdom_id") || !body.contains("resource") || !body.contains("reserve")) {
+    const auto fiefdom_id_opt = json_helpers::try_json_field<int>(body, "fiefdom_id");
+    const auto resource_opt = json_helpers::try_json_field<std::string>(body, "resource");
+    const auto reserve_opt = json_helpers::try_json_field<double>(body, "reserve");
+    if (!fiefdom_id_opt || !resource_opt || !reserve_opt) {
         response.error = "fiefdom_id, resource, and reserve required";
         return response;
     }
 
-    int fiefdom_id = body["fiefdom_id"].get<int>();
-    std::string resource = body["resource"].get<std::string>();
-    double reserve = body["reserve"].get<double>();
+    const int fiefdom_id = *fiefdom_id_opt;
+    const std::string& resource = *resource_opt;
+    double reserve = *reserve_opt;
     if (reserve < 0) reserve = 0;
 
     try {
@@ -6090,13 +6108,7 @@ ApiResponse handleSetFiefdomReserve(GameConfigCache& config_cache, const json& b
         db << "SELECT reserves FROM fiefdoms WHERE id = ?;" << fiefdom_id
            >> [&](std::string s) { reserves_str = s; };
 
-        auto settings = json::object();
-        if (!reserves_str.empty()) {
-            try { settings = json::parse(reserves_str); }
-            catch (...) { settings = json::object(); }
-        }
-        if (!settings.is_object()) settings = json::object();
-
+        auto settings = json_helpers::parse_json_object_or_empty(reserves_str);
         settings[resource] = reserve;
 
         db << "UPDATE fiefdoms SET reserves = ? WHERE id = ?;"
@@ -6210,12 +6222,7 @@ ApiResponse handleSetBuildingOutputRate(GameConfigCache& config_cache, const jso
         std::string rates_str;
         db << "SELECT output_rates FROM fiefdom_buildings WHERE id = ?;" << building_id
            >> [&](std::string s) { rates_str = s; };
-        auto rates = json::object();
-        if (!rates_str.empty()) {
-            try { rates = json::parse(rates_str); }
-            catch (...) { rates = json::object(); }
-        }
-        if (!rates.is_object()) rates = json::object();
+        auto rates = json_helpers::parse_json_object_or_empty(rates_str);
         rates[output] = rate;
 
         db << "UPDATE fiefdom_buildings SET output_rates = ? WHERE id = ?;"
@@ -6246,7 +6253,7 @@ ApiResponse handleSetCharacterSex(GameConfigCache& config_cache, const json& bod
         return response;
     }
 
-    std::string sex = body.value("sex", "");
+    std::string sex = json_helpers::json_string_or_empty(body, "sex");
     if (sex != "male" && sex != "female") {
         response.error = "sex must be 'male' or 'female'";
         return response;
@@ -6548,7 +6555,7 @@ ApiResponse handleSetCharacterAvatar(GameConfigCache& config_cache, const json& 
         response.error = "Character does not belong to this user";
         return response;
     }
-    const std::string safe_id = body.value("safe_id", "");
+    const std::string safe_id = json_helpers::json_string_or_empty(body, "safe_id");
     if (safe_id.empty()) {
         response.error = "safe_id required";
         return response;
@@ -6636,7 +6643,7 @@ void handle_upload_character_avatar_async(
         return;
     }
 
-    const std::string format = lower_ascii(body.value("format", ""));
+    const std::string format = lower_ascii(json_helpers::json_string_or_empty(body, "format"));
     if (!parse_avatar_format(format)) {
         ApiResponse response;
         response.error = "Unsupported image format (png, jpg, webp, avif).";
@@ -6644,7 +6651,7 @@ void handle_upload_character_avatar_async(
         return;
     }
 
-    std::string encoded = body.value("image_base64", "");
+    std::string encoded = json_helpers::json_string_or_empty(body, "image_base64");
     if (encoded.empty()) {
         ApiResponse response;
         response.error = "image_base64 required";
@@ -6898,16 +6905,10 @@ ApiResponse handleGetBaronies(GameConfigCache& config_cache, const json& body,
                 visibility::barony_identity barony;
                 barony.id = id;
                 barony.safe_name_id = std::move(safe_name_id);
-                try {
-                    json tags = json::parse(safe_tag_ids);
-                    if (tags.is_array()) {
-                        for (const auto& tag : tags) {
-                            if (tag.is_string()) {
-                                barony.safe_tag_ids.push_back(tag.get<std::string>());
-                            }
-                        }
+                for (const auto& tag : json_helpers::parse_json_array_or_empty(safe_tag_ids)) {
+                    if (tag.is_string()) {
+                        barony.safe_tag_ids.push_back(tag.get<std::string>());
                     }
-                } catch (...) {
                 }
                 barony.custom_name = std::move(custom_name);
                 barony.custom_description = std::move(description);
@@ -7187,7 +7188,7 @@ ApiResponse handleCreateBarony(GameConfigCache& config_cache, const json& body,
         return response;
     }
 
-    const std::string safe_name_id = body.value("safe_name_id", "");
+    const std::string safe_name_id = json_helpers::json_string_or_empty(body, "safe_name_id");
     if (safe_name_id.empty() ||
         !visibility::is_valid_safe_id(config_cache, visibility::safe_catalog_kind::barony_name,
                                       safe_name_id)) {
@@ -7213,7 +7214,7 @@ ApiResponse handleCreateBarony(GameConfigCache& config_cache, const json& body,
         return response;
     }
     const bool adult = visibility::character_is_adult(character_id);
-    std::string name = body.value("name", "");
+    std::string name = json_helpers::json_string_or_empty(body, "name");
     if (!adult && !name.empty()) {
         response.error = "custom_name_adults_only";
         return response;
@@ -7226,7 +7227,7 @@ ApiResponse handleCreateBarony(GameConfigCache& config_cache, const json& body,
         response.error = "safe_name_id required";
         return response;
     }
-    std::string description = body.value("description", "");
+    std::string description = json_helpers::json_string_or_empty(body, "description");
     if (!adult) description.clear();
     const bool accepts_minors = !adult || body.value("accepts_minors", false);
     auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
@@ -7339,7 +7340,7 @@ ApiResponse handleStartBaronTrack(GameConfigCache& config_cache, const json& bod
 
     // The aspiring barony's honor name is captured up front. A minor selects a
     // server-owned safe name; an adult may add a custom honor name.
-    const std::string safe_name_id = body.value("safe_barony_name_id", "");
+    const std::string safe_name_id = json_helpers::json_string_or_empty(body, "safe_barony_name_id");
     if (safe_name_id.empty() ||
         !visibility::is_valid_safe_id(config_cache, visibility::safe_catalog_kind::barony_name,
                                       safe_name_id)) {
@@ -7347,7 +7348,7 @@ ApiResponse handleStartBaronTrack(GameConfigCache& config_cache, const json& bod
         return response;
     }
     const bool adult = visibility::character_is_adult(character_id);
-    std::string honor_name = body.value("honor_name", "");
+    std::string honor_name = json_helpers::json_string_or_empty(body, "honor_name");
     honor_name.erase(0, honor_name.find_first_not_of(" \t\r\n"));
     honor_name.erase(honor_name.find_last_not_of(" \t\r\n") + 1);
     if (!adult && !honor_name.empty()) {
@@ -7614,7 +7615,7 @@ ApiResponse handleApplyForMesneLord(GameConfigCache& config_cache, const json& b
     }
     int character_id = body["character_id"].get<int>();
 
-    const std::string safe_name_id = body.value("safe_barony_name_id", "");
+    const std::string safe_name_id = json_helpers::json_string_or_empty(body, "safe_barony_name_id");
     if (safe_name_id.empty() ||
         !visibility::is_valid_safe_id(config_cache, visibility::safe_catalog_kind::barony_name,
                                       safe_name_id)) {
@@ -7622,7 +7623,7 @@ ApiResponse handleApplyForMesneLord(GameConfigCache& config_cache, const json& b
         return response;
     }
     const bool adult = visibility::character_is_adult(character_id);
-    std::string honor_name = body.value("name", "");
+    std::string honor_name = json_helpers::json_string_or_empty(body, "name");
     honor_name.erase(0, honor_name.find_first_not_of(" \t\r\n"));
     honor_name.erase(honor_name.find_last_not_of(" \t\r\n") + 1);
     if (!adult && !honor_name.empty()) {
@@ -7953,7 +7954,8 @@ json resolve_equipped_appearance(GameConfigCache& config_cache, sqlite::database
                                  int64_t character_id, const json& loadout,
                                  const std::string& slot) {
     if (!loadout.is_object()) return json();
-    const std::string item_id = loadout.value(slot, "");
+    const std::string item_id =
+        json_helpers::json_string_or_empty(loadout, slot);
     if (item_id.empty()) return json();
     if (!cosmetics_db::owns_cosmetic(db, character_id, item_id)) return json();
     const json item = cosmetics_db::find_item(config_cache.getCosmetics(), item_id);
@@ -8060,12 +8062,12 @@ ApiResponse handleCombatCreate(GameConfigCache& config_cache, const json& body,
     // ruleset_id/map_id directly and we derive the warband by matching.
     nlohmann::json opportunity;
     const auto& warbands_cfg = config_cache.getCombatWarbands();
-    std::string ruleset_id = body.value("ruleset_id", "");
-    std::string map_id = body.value("map_id", "");
+    std::string ruleset_id = json_helpers::json_string_or_empty(body, "ruleset_id");
+    std::string map_id = json_helpers::json_string_or_empty(body, "map_id");
 
     // Auto-generated offering (rts_design.md §3.1): the id encodes the seed, so
     // the offering is re-derived here and validated (authenticity + freshness).
-    const std::string offering_id = body.value("offering_id", "");
+    const std::string offering_id = json_helpers::json_string_or_empty(body, "offering_id");
     if (!offering_id.empty()) {
         mission_gen::offering_id_parts parts;
         if (!mission_gen::decode_offering_id(offering_id, parts)) {
@@ -8091,7 +8093,7 @@ ApiResponse handleCombatCreate(GameConfigCache& config_cache, const json& body,
         map_id = offering.map_id;
     }
 
-    const std::string opportunity_id = body.value("opportunity_id", "");
+    const std::string opportunity_id = json_helpers::json_string_or_empty(body, "opportunity_id");
     if (offering_id.empty() && !opportunity_id.empty()) {
         if (warbands_cfg.contains("opportunities") && warbands_cfg["opportunities"].is_array()) {
             for (const auto& opp : warbands_cfg["opportunities"]) {
@@ -8278,7 +8280,7 @@ ApiResponse handleCombatJoin(GameConfigCache& config_cache, const json& body,
         return response;
     }
 
-    const std::string match_code = body.value("match_code", "");
+    const std::string match_code = json_helpers::json_string_or_empty(body, "match_code");
     if (match_code.empty()) {
         response.error = "match_code required";
         return response;
@@ -8671,7 +8673,7 @@ ApiResponse handlePurchasePremiumItem(GameConfigCache& config_cache, const json&
         response.error = "Character does not belong to this user";
         return response;
     }
-    const std::string idempotency_key = body.value("idempotency_key", "");
+    const std::string idempotency_key = json_helpers::json_string_or_empty(body, "idempotency_key");
     if (idempotency_key.empty()) {
         response.error = "idempotency_key required";
         return response;
@@ -8681,8 +8683,8 @@ ApiResponse handlePurchasePremiumItem(GameConfigCache& config_cache, const json&
     const int64_t now_ts =
         std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 
-    const std::string item_id = body.value("item_id", "");
-    const std::string bundle_id = body.value("bundle_id", "");
+    const std::string item_id = json_helpers::json_string_or_empty(body, "item_id");
+    const std::string bundle_id = json_helpers::json_string_or_empty(body, "bundle_id");
     std::string outcome;
     if (!item_id.empty()) {
         const json item = cosmetics_db::find_item(catalog, item_id);
@@ -8739,8 +8741,8 @@ ApiResponse handlePurchasePlatinum(GameConfigCache& config_cache, const json& bo
         response.error = "Character does not belong to this user";
         return response;
     }
-    const std::string product_id = body.value("product_id", "");
-    const std::string idempotency_key = body.value("idempotency_key", "");
+    const std::string product_id = json_helpers::json_string_or_empty(body, "product_id");
+    const std::string idempotency_key = json_helpers::json_string_or_empty(body, "idempotency_key");
     if (product_id.empty() || idempotency_key.empty()) {
         response.error = "product_id and idempotency_key required";
         return response;
@@ -8788,7 +8790,7 @@ ApiResponse handleSettlePlatinum(GameConfigCache& config_cache, const json& body
         response.error = "Character does not belong to this user";
         return response;
     }
-    const std::string idempotency_key = body.value("idempotency_key", "");
+    const std::string idempotency_key = json_helpers::json_string_or_empty(body, "idempotency_key");
     if (idempotency_key.empty()) {
         response.error = "idempotency_key required";
         return response;
@@ -8827,8 +8829,8 @@ ApiResponse handleEquipCosmetic(GameConfigCache& config_cache, const json& body,
         response.error = "Character does not belong to this user";
         return response;
     }
-    const std::string slot = body.value("slot", "");
-    const std::string cosmetic_id = body.value("cosmetic_id", "");
+    const std::string slot = json_helpers::json_string_or_empty(body, "slot");
+    const std::string cosmetic_id = json_helpers::json_string_or_empty(body, "cosmetic_id");
     if (!is_valid_cosmetic_slot(slot)) {
         response.error = "unknown slot: " + slot;
         return response;
@@ -8875,7 +8877,7 @@ ApiResponse handleDeassignCosmetic(GameConfigCache& config_cache, const json& bo
         response.error = "Character does not belong to this user";
         return response;
     }
-    const std::string slot = body.value("slot", "");
+    const std::string slot = json_helpers::json_string_or_empty(body, "slot");
     if (!is_valid_cosmetic_slot(slot)) {
         response.error = "unknown slot: " + slot;
         return response;
@@ -8907,7 +8909,7 @@ ApiResponse handleRefundPremiumItem(GameConfigCache& config_cache, const json& b
         response.error = "Character does not belong to this user";
         return response;
     }
-    const std::string item_id = body.value("item_id", "");
+    const std::string item_id = json_helpers::json_string_or_empty(body, "item_id");
     if (item_id.empty()) {
         response.error = "item_id required";
         return response;
@@ -9100,11 +9102,11 @@ ApiResponse handleHireRecruit(GameConfigCache& config_cache, const json& body,
     }
 
     recruit_candidate offer;
-    offer.unit_class = body.value("unit_class", "");
-    offer.display_name = body.value("display_name", "");
-    offer.name_language = body.value("name_language", "");
-    offer.gender = body.value("gender", "");
-    offer.headshot_id = body.value("headshot_id", "");
+    offer.unit_class = json_helpers::json_string_or_empty(body, "unit_class");
+    offer.display_name = json_helpers::json_string_or_empty(body, "display_name");
+    offer.name_language = json_helpers::json_string_or_empty(body, "name_language");
+    offer.gender = json_helpers::json_string_or_empty(body, "gender");
+    offer.headshot_id = json_helpers::json_string_or_empty(body, "headshot_id");
     offer.level = body.value("level", 0);
     offer.hour_bucket = body.value("hour_bucket", -1);
     if (offer.unit_class.empty() || offer.display_name.empty() ||
@@ -9239,7 +9241,7 @@ static void load_building_tech(int64_t building_id, double& xp, std::vector<std:
            forge_order = std::move(fo);
            training = std::move(tr);
            try {
-               auto arr = json::parse(node_json);
+               auto arr = json_helpers::parse_json_array_or_empty(node_json);
                if (arr.is_array()) {
                    for (auto& n : arr) if (n.is_string()) nodes.push_back(n.get<std::string>());
                }
@@ -9291,10 +9293,10 @@ ApiResponse handleGetTechTrees(GameConfigCache& config_cache, const json& body,
                b["tech_trees"] = cfg.value("tech_trees", json::array());
                b["tech_xp"] = xp;
                try {
-                   b["tech_nodes"] = json::parse(nodes);
+                   b["tech_nodes"] = json_helpers::parse_json_array_or_empty(nodes);
                } catch (...) { b["tech_nodes"] = json::array(); }
-               b["forge_order"] = forge_order.empty() ? json() : json::parse(forge_order);
-               b["training"] = training.empty() ? json() : json::parse(training);
+               b["forge_order"] = forge_order.empty() ? json() : json_helpers::parse_json_or(forge_order, nlohmann::json());
+               b["training"] = training.empty() ? json() : json_helpers::parse_json_or(training, nlohmann::json());
                buildings.push_back(std::move(b));
            };
     }
@@ -9318,7 +9320,7 @@ ApiResponse handleLearnTechNode(GameConfigCache& config_cache, const json& body,
     if (fiefdom_id == 0) { response.error = "You need a manor."; return response; }
 
     const int64_t building_id = body.value("building_id", 0LL);
-    const std::string node_id = body.value("node_id", "");
+    const std::string node_id = json_helpers::json_string_or_empty(body, "node_id");
     if (building_id == 0 || node_id.empty()) {
         response.error = "building_id and node_id are required.";
         return response;
@@ -9398,7 +9400,7 @@ ApiResponse handleStartForgeOrder(GameConfigCache& config_cache, const json& bod
     if (fiefdom_id == 0) { response.error = "You need a manor."; return response; }
 
     const int64_t building_id = body.value("building_id", 0LL);
-    const std::string item_id = body.value("item_id", "");
+    const std::string item_id = json_helpers::json_string_or_empty(body, "item_id");
     if (building_id == 0 || item_id.empty()) {
         response.error = "building_id and item_id are required.";
         return response;
@@ -9598,9 +9600,7 @@ ApiResponse handleEquipGear(GameConfigCache& config_cache, const json& body,
     std::string equip_json;
     db << "SELECT equipment FROM retinue_members WHERE id = ?;" << member_id
        >> [&](std::string e) { equip_json = std::move(e); };
-    json equip;
-    try { equip = json::parse(equip_json); } catch (...) { equip = json::object(); }
-    if (!equip.is_object()) equip = json::object();
+    json equip = json_helpers::parse_json_object_or_empty(equip_json);
 
     // If the slot is occupied, the old item stops being equipped: clear its
     // armory member_id so it can be re-equipped or sold again.
@@ -9636,7 +9636,7 @@ ApiResponse handleDeassignGear(GameConfigCache& config_cache, const json& body,
     const int fiefdom_id = fiefdom_id_for_character(character_id);
     if (fiefdom_id == 0) { response.error = "You need a manor."; return response; }
     const int64_t member_id = body.value("member_id", 0LL);
-    const std::string slot = body.value("slot", "");
+    const std::string slot = json_helpers::json_string_or_empty(body, "slot");
     if (member_id == 0 || slot.empty()) {
         response.error = "member_id and slot are required.";
         return response;
@@ -9650,9 +9650,8 @@ ApiResponse handleDeassignGear(GameConfigCache& config_cache, const json& body,
     std::string equip_json;
     db << "SELECT equipment FROM retinue_members WHERE id = ?;" << member_id
        >> [&](std::string e) { equip_json = std::move(e); };
-    json equip;
-    try { equip = json::parse(equip_json); } catch (...) { equip = json::object(); }
-    if (!equip.is_object() || !equip.contains(slot)) {
+    json equip = json_helpers::parse_json_object_or_empty(equip_json);
+    if (!equip.contains(slot) || !equip[slot].is_string()) {
         response.error = "That slot is empty.";
         return response;
     }
@@ -9684,9 +9683,9 @@ ApiResponse handleSellItem(GameConfigCache& config_cache, const json& body,
     }
     const int fiefdom_id = fiefdom_id_for_character(character_id);
     if (fiefdom_id == 0) { response.error = "You need a manor."; return response; }
-    const std::string kind = body.value("kind", "");   // "armory" | "storage"
+    const std::string kind = json_helpers::json_string_or_empty(body, "kind");   // "armory" | "storage"
     const int64_t armory_id = body.value("armory_id", 0LL);
-    const std::string item_id = body.value("item_id", "");
+    const std::string item_id = json_helpers::json_string_or_empty(body, "item_id");
     if (kind != "armory" && kind != "storage") {
         response.error = "kind must be 'armory' or 'storage'.";
         return response;
@@ -9737,7 +9736,7 @@ ApiResponse handleBuyGearCity(GameConfigCache& config_cache, const json& body,
     }
     const int fiefdom_id = fiefdom_id_for_character(character_id);
     if (fiefdom_id == 0) { response.error = "You need a manor."; return response; }
-    const std::string item_id = body.value("item_id", "");
+    const std::string item_id = json_helpers::json_string_or_empty(body, "item_id");
     if (item_id.empty()) { response.error = "item_id is required."; return response; }
 
     const auto& items_root = config_cache.getEquipmentConfig().value("items", json::object());
@@ -9859,7 +9858,7 @@ ApiResponse handleApplyBookItem(GameConfigCache& config_cache, const json& body,
     const int fiefdom_id = fiefdom_id_for_character(character_id);
     if (fiefdom_id == 0) { response.error = "You need a manor."; return response; }
     const int64_t building_id = body.value("building_id", 0LL);
-    const std::string item_id = body.value("item_id", "");
+    const std::string item_id = json_helpers::json_string_or_empty(body, "item_id");
     if (building_id == 0 || item_id.empty()) {
         response.error = "building_id and item_id are required.";
         return response;
@@ -10705,16 +10704,17 @@ int main(int argc, char* argv[]) {
             ws->close();
             return;
         }
-        if (j.value("type", "") != "auth") {
+        if (json_helpers::json_string_or_empty(j, "type") != "auth") {
             send_ws_error(ws, "", "first message must be auth");
             ws->close();
             return;
         }
-        const json payload = j.value("payload", json::object());
-        const std::string username = payload.value("username", "");
-        const std::string token = payload.value("token", "");
-        const int64_t character_id = payload.value("character_id", static_cast<int64_t>(0));
-        const std::string match_id = payload.value("match_id", "");
+        const json payload = json_helpers::json_object_or_empty(j, "payload");
+        const std::string username = json_helpers::json_string_or_empty(payload, "username");
+        const std::string token = json_helpers::json_string_or_empty(payload, "token");
+        const int64_t character_id = json_helpers::json_field_or_default<int64_t>(
+            payload, "character_id", 0);
+        const std::string match_id = json_helpers::json_string_or_empty(payload, "match_id");
         if (username.empty() || token.empty() || character_id == 0 || match_id.empty()) {
             send_ws_error(ws, match_id, "auth requires username, token, character_id, match_id");
             ws->close();
@@ -10842,8 +10842,9 @@ int main(int argc, char* argv[]) {
             GameConfigCache& config_cache = mini_games.config_cache();
             const bool sender_is_adult = visibility::character_is_adult(ud->character_id);
             const std::string safe_message_id =
-                msg.json_payload.value("safe_message_id", std::string());
-            std::string text = msg.json_payload.value("text", "");
+                json_helpers::json_string_or_empty(msg.json_payload, "safe_message_id");
+            std::string text =
+                json_helpers::json_string_or_empty(msg.json_payload, "text");
             if (!safe_message_id.empty()) {
                 auto entry = visibility::find_safe_entry(
                     config_cache, visibility::safe_catalog_kind::message, safe_message_id);
@@ -10904,8 +10905,10 @@ int main(int argc, char* argv[]) {
             return;
         }
         if (msg.type == "voice") {
-            const int64_t to_player = msg.json_payload.value("to_player", static_cast<int64_t>(0));
-            const std::string signal_type = msg.json_payload.value("signal_type", "");
+            const int64_t to_player =
+                json_helpers::json_field_or_default<int64_t>(msg.json_payload, "to_player", 0);
+            const std::string signal_type =
+                json_helpers::json_string_or_empty(msg.json_payload, "signal_type");
             if (to_player <= 0 || to_player == ud->character_id || signal_type.empty()) {
                 send_ws_error(ws, ud->match_id, "invalid voice message");
                 return;
@@ -10925,14 +10928,15 @@ int main(int argc, char* argv[]) {
             out.json_payload["from"] = ud->character_id;
             out.json_payload["from_name"] = match->player_display_name(ud->character_id);
             out.json_payload["signal_type"] = signal_type;
-            out.json_payload["data"] = msg.json_payload.value("data", json::object());
+            out.json_payload["data"] =
+                json_helpers::json_object_or_empty(msg.json_payload, "data");
             app.publish("match:" + ud->match_id + ":player:" + std::to_string(to_player),
                         g_combat_manager.codec()->serialize_message(out), uWS::OpCode::TEXT);
             return;
         }
         if (msg.type == "command") {
             const json& payload = msg.json_payload;
-            const std::string cmd = payload.value("cmd", "");
+            const std::string cmd = json_helpers::json_string_or_empty(payload, "cmd");
             // Command vocabulary §9: move/attack (target or ground Lob)/stop/
             // hold/patrol/stance (+ reserved ability), plus the deploy-phase
             // placement command (§4.4).

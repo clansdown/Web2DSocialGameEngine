@@ -1,4 +1,5 @@
 #include "WeedingGameLogic.hpp"
+#include "JsonHelpers.hpp"
 #include <iostream>
 #include <algorithm>
 #include <queue>
@@ -7,6 +8,10 @@
 #include <stdexcept>
 
 namespace weeding_logic {
+
+static bool cell_is_smother(const nlohmann::json& cell) {
+    return json_helpers::json_field_or_default<bool>(cell, "is_smother_crop", false);
+}
 
 nlohmann::json initialize_board(
     const config_snapshot& config_cache,
@@ -143,9 +148,9 @@ void compute_accessibility(nlohmann::json& board, const weeding_board::dimension
     // Start from all bottom-row empty or smother crop squares
     for (int x = 0; x < dims.cols; ++x) {
         int y = dims.rows - 1;
-        if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
+        if (weeding_board::is_blocked_cell(board[y][x])) continue;
         bool is_empty = board[y][x]["plant_type"].is_null();
-        bool is_smother = board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>();
+        bool is_smother = cell_is_smother(board[y][x]);
         (void)is_empty;
         (void)is_smother;
         q.push({x, y});
@@ -164,11 +169,11 @@ void compute_accessibility(nlohmann::json& board, const weeding_board::dimension
             int nx = cx + dx[d];
             int ny = cy + dy[d];
             if (nx < 0 || nx >= dims.cols || ny < 0 || ny >= dims.rows) continue;
-            if (board[ny][nx].contains("is_blocked") && board[ny][nx]["is_blocked"].get<bool>()) continue;
+            if (weeding_board::is_blocked_cell(board[ny][nx])) continue;
             if (visited.count({nx, ny})) continue;
 
             bool is_empty = board[ny][nx]["plant_type"].is_null();
-            bool is_smother = board[ny][nx].contains("is_smother_crop") && board[ny][nx]["is_smother_crop"].get<bool>();
+            bool is_smother = cell_is_smother(board[ny][nx]);
             if (is_empty || is_smother) {
                 q.push({nx, ny});
                 visited.insert({nx, ny});
@@ -179,8 +184,8 @@ void compute_accessibility(nlohmann::json& board, const weeding_board::dimension
     // Now mark any weed square as accessible if it has an empty/smother neighbor (including diagonally would be more forgiving... just use cardinal)
     for (int y = 0; y < dims.rows; ++y) {
         for (int x = 0; x < dims.cols; ++x) {
-            if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
-            if (board[y][x]["is_smother_crop"].get<bool>()) continue;
+            if (weeding_board::is_blocked_cell(board[y][x])) continue;
+            if (cell_is_smother(board[y][x])) continue;
             bool is_weed = !board[y][x]["plant_type"].is_null();
             if (!is_weed) continue;
 
@@ -208,8 +213,8 @@ void compute_accessibility(nlohmann::json& board, const weeding_board::dimension
     // Smother crops propagate the flood and are themselves accessible
     for (int y = 0; y < dims.rows; ++y) {
         for (int x = 0; x < dims.cols; ++x) {
-            if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
-            if (board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>()) {
+            if (weeding_board::is_blocked_cell(board[y][x])) continue;
+            if (cell_is_smother(board[y][x])) {
                 board[y][x]["is_accessible"] = true;
             }
         }
@@ -228,11 +233,11 @@ int estimate_weed_clearing_rounds(
 
     for (int y = 0; y < dims.rows; ++y) {
         for (int x = 0; x < dims.cols; ++x) {
-            if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
+            if (weeding_board::is_blocked_cell(board[y][x])) continue;
             if (board[y][x]["plant_type"].is_null()) continue;
-            if (board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>()) continue;
+            if (cell_is_smother(board[y][x])) continue;
 
-            std::string plant_type = board[y][x]["plant_type"].get<std::string>();
+            std::string plant_type = json_helpers::json_string_or_empty(board[y][x], "plant_type");
 
             // Only count weeds eligible at this difficulty
             if (plants_config.contains(plant_type) && plants_config[plant_type].contains("min_difficulty")) {
@@ -262,11 +267,11 @@ int estimate_weed_clearing_rounds(
     for (int y = 0; y < dims.rows; ++y) {
         std::set<std::string> row_types;
         for (int x = 0; x < dims.cols; ++x) {
-            if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
+            if (weeding_board::is_blocked_cell(board[y][x])) continue;
             if (board[y][x]["plant_type"].is_null()) continue;
-            if (board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>()) continue;
+            if (cell_is_smother(board[y][x])) continue;
 
-            std::string plant_type = board[y][x]["plant_type"].get<std::string>();
+            std::string plant_type = json_helpers::json_string_or_empty(board[y][x], "plant_type");
             row_types.insert(plant_type);
         }
         switch_costs += static_cast<int>(row_types.size());
@@ -304,7 +309,7 @@ bool is_accessible(
     int x,
     int y) {
     if (x < 0 || x >= dims.cols || y < 0 || y >= dims.rows) return false;
-    return board[y][x].contains("is_accessible") && board[y][x]["is_accessible"].get<bool>();
+    return json_helpers::json_field_or_default<bool>(board[y][x], "is_accessible", false);
 }
 
 static int get_damage_for_tool(const nlohmann::json& plants_config, const std::string& plant_type, const std::string& tool_id) {
@@ -348,8 +353,8 @@ WeedingActionResult process_action(
         return result;
     }
     const weeding_board::dimensions dims{
-        session_json["grid_cols"].get<int>(),
-        session_json["grid_rows"].get<int>()
+        json_helpers::json_field_or_default<int>(session_json, "grid_cols", 0),
+        json_helpers::json_field_or_default<int>(session_json, "grid_rows", 0)
     };
     if (dims.cols <= 0 || dims.rows <= 0) {
         result.error = "Session has invalid board dimensions";
@@ -378,21 +383,21 @@ WeedingActionResult process_action(
             return result;
         }
 
-        std::string current_tool = session_json["equipped_tool"].get<std::string>();
+        std::string current_tool = json_helpers::json_string_or_empty(session_json, "equipped_tool");
         if (action.tool_id == current_tool) {
             // Same tool — no cost, no effect
             result.valid = true;
-            result.round = session_json["round"].get<int>();
-            result.actions_remaining = session_json["actions_remaining"].get<int>();
+            result.round = json_helpers::json_field_or_default<int>(session_json, "round", 0);
+            result.actions_remaining = json_helpers::json_field_or_default<int>(session_json, "actions_remaining", 0);
             result.equipped_tool = current_tool;
-            result.par = session_json["par"].get<int>();
+            result.par = json_helpers::json_field_or_default<int>(session_json, "par", 0);
             result.won = false;
             return result;
         }
 
-        bool was_switch = session_json["last_action_was_switch"].get<bool>();
+        bool was_switch = json_helpers::json_field_or_default<bool>(session_json, "last_action_was_switch", false);
         if (!was_switch) {
-            int remaining = session_json["actions_remaining"].get<int>();
+            int remaining = json_helpers::json_field_or_default<int>(session_json, "actions_remaining", 0);
             if (remaining < 1) {
                 result.error = "Not enough actions remaining";
                 return result;
@@ -403,7 +408,7 @@ WeedingActionResult process_action(
             if (remaining == 0) {
                 auto& board = session_json["board"];
                 run_plant_spread(board, dims, plants, rng);
-                session_json["round"] = session_json["round"].get<int>() + 1;
+                session_json["round"] = json_helpers::json_field_or_default<int>(session_json, "round", 0) + 1;
                 session_json["actions_remaining"] = 2;
                 compute_accessibility(board, dims);
                 bool won = check_win(board, dims);
@@ -416,11 +421,11 @@ WeedingActionResult process_action(
         session_json["last_action_was_switch"] = true;
 
         result.valid = true;
-        result.round = session_json["round"].get<int>();
-        result.actions_remaining = session_json["actions_remaining"].get<int>();
+        result.round = json_helpers::json_field_or_default<int>(session_json, "round", 0);
+        result.actions_remaining = json_helpers::json_field_or_default<int>(session_json, "actions_remaining", 0);
         result.equipped_tool = action.tool_id;
-        result.par = session_json["par"].get<int>();
-        result.won = session_json["won"].get<bool>();
+        result.par = json_helpers::json_field_or_default<int>(session_json, "par", 0);
+        result.won = json_helpers::json_field_or_default<bool>(session_json, "won", false);
         return result;
     }
 
@@ -446,7 +451,7 @@ WeedingActionResult process_action(
         }
 
         // Check blocked
-        if (board[ty][tx].contains("is_blocked") && board[ty][tx]["is_blocked"].get<bool>()) {
+        if (weeding_board::is_blocked_cell(board[ty][tx])) {
             result.error = "That square is blocked";
             return result;
         }
@@ -456,19 +461,19 @@ WeedingActionResult process_action(
             result.error = "No weed at that square";
             return result;
         }
-        if (board[ty][tx].contains("is_smother_crop") && board[ty][tx]["is_smother_crop"].get<bool>()) {
+        if (cell_is_smother(board[ty][tx])) {
             result.error = "That square already has a smother crop";
             return result;
         }
 
         // Check accessibility
-        if (!board[ty][tx]["is_accessible"].get<bool>()) {
+        if (!json_helpers::json_field_or_default<bool>(board[ty][tx], "is_accessible", false)) {
             result.error = "That square is not accessible";
             return result;
         }
 
         // Check tool applies to this weed
-        std::string plant_type = board[ty][tx]["plant_type"].get<std::string>();
+        std::string plant_type = json_helpers::json_string_or_empty(board[ty][tx], "plant_type");
         int damage = get_damage_for_tool(plants, plant_type, action.tool_id);
         if (damage >= 999) {
             result.error = "This tool cannot clear " + plant_type;
@@ -477,7 +482,7 @@ WeedingActionResult process_action(
 
         // Check we have enough actions remaining
         int cost = 1;
-        int remaining = session_json["actions_remaining"].get<int>();
+        int remaining = json_helpers::json_field_or_default<int>(session_json, "actions_remaining", 0);
         if (cost > remaining) {
             result.error = "Not enough actions remaining";
             return result;
@@ -490,7 +495,7 @@ WeedingActionResult process_action(
         }
 
         // Apply the action
-        int current_progress = board[ty][tx].contains("progress") ? board[ty][tx]["progress"].get<int>() : 0;
+        int current_progress = json_helpers::json_field_or_default<int>(board[ty][tx], "progress", 0);
         current_progress += damage;
         board[ty][tx]["progress"] = current_progress;
 
@@ -507,17 +512,17 @@ WeedingActionResult process_action(
                 int row_start = tx, row_end = tx;
                 // Scan left in row
                 for (int cx = tx - 1; cx >= 0; --cx) {
-                    if (board[ty][cx].contains("is_blocked") && board[ty][cx]["is_blocked"].get<bool>()) break;
-                    if (board[ty][cx]["plant_type"].is_null() || board[ty][cx]["plant_type"].get<std::string>() != plant_type) break;
-                    if (board[ty][cx].contains("is_smother_crop") && board[ty][cx]["is_smother_crop"].get<bool>()) break;
+                    if (weeding_board::is_blocked_cell(board[ty][cx])) break;
+                    if (json_helpers::json_string_or_empty(board[ty][cx], "plant_type") != plant_type) break;
+                    if (cell_is_smother(board[ty][cx])) break;
                     row_len++;
                     row_start = cx;
                 }
                 // Scan right in row
                 for (int cx = tx + 1; cx < dims.cols; ++cx) {
-                    if (board[ty][cx].contains("is_blocked") && board[ty][cx]["is_blocked"].get<bool>()) break;
-                    if (board[ty][cx]["plant_type"].is_null() || board[ty][cx]["plant_type"].get<std::string>() != plant_type) break;
-                    if (board[ty][cx].contains("is_smother_crop") && board[ty][cx]["is_smother_crop"].get<bool>()) break;
+                    if (weeding_board::is_blocked_cell(board[ty][cx])) break;
+                    if (json_helpers::json_string_or_empty(board[ty][cx], "plant_type") != plant_type) break;
+                    if (cell_is_smother(board[ty][cx])) break;
                     row_len++;
                     row_end = cx;
                 }
@@ -526,16 +531,16 @@ WeedingActionResult process_action(
                 int col_len = 1;
                 int col_start = ty, col_end = ty;
                 for (int cy = ty - 1; cy >= 0; --cy) {
-                    if (board[cy][tx].contains("is_blocked") && board[cy][tx]["is_blocked"].get<bool>()) break;
-                    if (board[cy][tx]["plant_type"].is_null() || board[cy][tx]["plant_type"].get<std::string>() != plant_type) break;
-                    if (board[cy][tx].contains("is_smother_crop") && board[cy][tx]["is_smother_crop"].get<bool>()) break;
+                    if (weeding_board::is_blocked_cell(board[cy][tx])) break;
+                    if (json_helpers::json_string_or_empty(board[cy][tx], "plant_type") != plant_type) break;
+                    if (cell_is_smother(board[cy][tx])) break;
                     col_len++;
                     col_start = cy;
                 }
                 for (int cy = ty + 1; cy < dims.rows; ++cy) {
-                    if (board[cy][tx].contains("is_blocked") && board[cy][tx]["is_blocked"].get<bool>()) break;
-                    if (board[cy][tx]["plant_type"].is_null() || board[cy][tx]["plant_type"].get<std::string>() != plant_type) break;
-                    if (board[cy][tx].contains("is_smother_crop") && board[cy][tx]["is_smother_crop"].get<bool>()) break;
+                    if (weeding_board::is_blocked_cell(board[cy][tx])) break;
+                    if (json_helpers::json_string_or_empty(board[cy][tx], "plant_type") != plant_type) break;
+                    if (cell_is_smother(board[cy][tx])) break;
                     col_len++;
                     col_end = cy;
                 }
@@ -571,7 +576,7 @@ WeedingActionResult process_action(
         // If actions depleted, run plant spread
         if (remaining == 0) {
             run_plant_spread(board, dims, plants, rng);
-            session_json["round"] = session_json["round"].get<int>() + 1;
+            session_json["round"] = json_helpers::json_field_or_default<int>(session_json, "round", 0) + 1;
             session_json["actions_remaining"] = 2;
         }
 
@@ -587,15 +592,15 @@ WeedingActionResult process_action(
             result.board_changes = extract_board_changes(old_board, board, dims);
         }
         result.valid = true;
-        result.round = session_json["round"].get<int>();
-        result.actions_remaining = session_json["actions_remaining"].get<int>();
+        result.round = json_helpers::json_field_or_default<int>(session_json, "round", 0);
+        result.actions_remaining = json_helpers::json_field_or_default<int>(session_json, "actions_remaining", 0);
         result.equipped_tool = action.tool_id;
-        result.par = session_json["par"].get<int>();
+        result.par = json_helpers::json_field_or_default<int>(session_json, "par", 0);
         result.won = won;
 
         if (won) {
-            int par = session_json["par"].get<int>();
-            int current_round = session_json["round"].get<int>();
+            int par = json_helpers::json_field_or_default<int>(session_json, "par", 0);
+            int current_round = json_helpers::json_field_or_default<int>(session_json, "round", 0);
             result.score = std::max(par - current_round + 10, 1);
             result.message = "All land cleared!";
             result.message_id = "wd_all_land_cleared";
@@ -629,7 +634,7 @@ WeedingActionResult process_action(
         }
 
         // Check not blocked
-        if (board[ty][tx].contains("is_blocked") && board[ty][tx]["is_blocked"].get<bool>()) {
+        if (weeding_board::is_blocked_cell(board[ty][tx])) {
             result.error = "Cannot plant on a blocked square";
             return result;
         }
@@ -651,14 +656,14 @@ WeedingActionResult process_action(
         }
 
         // Check accessibility
-        if (!board[ty][tx]["is_accessible"].get<bool>()) {
+        if (!json_helpers::json_field_or_default<bool>(board[ty][tx], "is_accessible", false)) {
             result.error = "That square is not accessible";
             return result;
         }
 
         // Get plant crop id — use client-provided crop_id if given, otherwise fall back to tool config
         std::string crop_id = action.crop_id.empty()
-            ? tools[action.tool_id].value("plant_crop_id", "rye")
+            ? json_helpers::json_field_or_default<std::string>(tools[action.tool_id], "plant_crop_id", "rye")
             : action.crop_id;
         if (!plants.contains(crop_id)) {
             result.error = "Unknown crop: " + crop_id;
@@ -667,7 +672,7 @@ WeedingActionResult process_action(
 
         // Check actions
         int cost = 1;
-        int remaining = session_json["actions_remaining"].get<int>();
+        int remaining = json_helpers::json_field_or_default<int>(session_json, "actions_remaining", 0);
         if (cost > remaining) {
             result.error = "Not enough actions remaining";
             return result;
@@ -693,7 +698,7 @@ WeedingActionResult process_action(
         // If actions depleted, run plant spread
         if (remaining == 0) {
             run_plant_spread(board, dims, plants, rng);
-            session_json["round"] = session_json["round"].get<int>() + 1;
+            session_json["round"] = json_helpers::json_field_or_default<int>(session_json, "round", 0) + 1;
             session_json["actions_remaining"] = 2;
         }
 
@@ -709,15 +714,15 @@ WeedingActionResult process_action(
             result.board_changes = extract_board_changes(old_board, board, dims);
         }
         result.valid = true;
-        result.round = session_json["round"].get<int>();
-        result.actions_remaining = session_json["actions_remaining"].get<int>();
+        result.round = json_helpers::json_field_or_default<int>(session_json, "round", 0);
+        result.actions_remaining = json_helpers::json_field_or_default<int>(session_json, "actions_remaining", 0);
         result.equipped_tool = action.tool_id;
-        result.par = session_json["par"].get<int>();
+        result.par = json_helpers::json_field_or_default<int>(session_json, "par", 0);
         result.won = won;
 
         if (won) {
-            int par = session_json["par"].get<int>();
-            int current_round = session_json["round"].get<int>();
+            int par = json_helpers::json_field_or_default<int>(session_json, "par", 0);
+            int current_round = json_helpers::json_field_or_default<int>(session_json, "round", 0);
             result.score = std::max(par - current_round + 10, 1);
             result.message = "All land cleared!";
             result.message_id = "wd_all_land_cleared";
@@ -747,20 +752,20 @@ void run_plant_spread(
 
     for (int y = 0; y < dims.rows; ++y) {
         for (int x = 0; x < dims.cols; ++x) {
-            if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
+            if (weeding_board::is_blocked_cell(board[y][x])) continue;
             if (!board[y][x]["plant_type"].is_null()) continue;
-            if (board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>()) continue;
+            if (cell_is_smother(board[y][x])) continue;
 
             std::unordered_map<std::string, double> type_prob;
             for (int d = 0; d < 4; ++d) {
                 int nx = x + dx[d];
                 int ny = y + dy[d];
                 if (nx < 0 || nx >= dims.cols || ny < 0 || ny >= dims.rows) continue;
-                if (board[ny][nx].contains("is_blocked") && board[ny][nx]["is_blocked"].get<bool>()) continue;
+                if (weeding_board::is_blocked_cell(board[ny][nx])) continue;
                 if (board[ny][nx]["plant_type"].is_null()) continue;
-                if (board[ny][nx].contains("is_smother_crop") && board[ny][nx]["is_smother_crop"].get<bool>()) continue;
+                if (cell_is_smother(board[ny][nx])) continue;
 
-                std::string weed_type = board[ny][nx]["plant_type"].get<std::string>();
+                std::string weed_type = json_helpers::json_string_or_empty(board[ny][nx], "plant_type");
                 if (plants_config.contains(weed_type) && plants_config[weed_type].contains("spread_probability")) {
                     double prob = plants_config[weed_type]["spread_probability"].get<double>();
                     type_prob[weed_type] += prob;
@@ -797,9 +802,9 @@ void run_plant_spread(
 bool check_win(const nlohmann::json& board, const weeding_board::dimensions& dims) {
     for (int y = 0; y < dims.rows; ++y) {
         for (int x = 0; x < dims.cols; ++x) {
-            if (board[y][x].contains("is_blocked") && board[y][x]["is_blocked"].get<bool>()) continue;
+            if (weeding_board::is_blocked_cell(board[y][x])) continue;
             bool is_empty = board[y][x]["plant_type"].is_null();
-            bool is_smother = board[y][x].contains("is_smother_crop") && board[y][x]["is_smother_crop"].get<bool>();
+            bool is_smother = cell_is_smother(board[y][x]);
             // If it's not empty and not a smother crop, a weed remains
             if (!is_empty && !is_smother) return false;
         }

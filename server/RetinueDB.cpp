@@ -1,4 +1,5 @@
 #include "RetinueDB.hpp"
+#include "JsonHelpers.hpp"
 #include <algorithm>
 #include <chrono>
 #include <iostream>
@@ -60,17 +61,10 @@ retinue_member row_to_member(int64_t id, int64_t character_id, std::string displ
     m.priority = priority;
     m.maintained = maintained != 0;
     m.xp = xp;
-    try {
-        m.weapons = nlohmann::json::parse(weapons);
-        m.armor = nlohmann::json::parse(armor);
-        m.equipment = nlohmann::json::parse(equipment);
-        m.abilities = nlohmann::json::parse(abilities);
-    } catch (const std::exception&) {
-        m.weapons = nlohmann::json::object();
-        m.armor = nlohmann::json::object();
-        m.equipment = nlohmann::json::object();
-        m.abilities = nlohmann::json::array();
-    }
+    m.weapons = json_helpers::parse_json_object_or_empty(weapons);
+    m.armor = json_helpers::parse_json_object_or_empty(armor);
+    m.equipment = json_helpers::parse_json_object_or_empty(equipment);
+    m.abilities = json_helpers::parse_json_array_or_empty(abilities);
     m.status = std::move(status);
     m.created_at = created_at;
     return m;

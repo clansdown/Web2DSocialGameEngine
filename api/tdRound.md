@@ -153,9 +153,11 @@ back to a readable built-in theme.
 | `placements` | array | no | Current placements; each row carries `id`, `config_id`, `x`, `y`, and `level` |
 
 The server ignores a client-supplied `gold_earned`; it recomputes the bounty
-from the session's schedule and persisted limit. The request is rejected when a
-placement is grossly invalid (unknown config, out of bounds, inside a map
-exclusion zone or path corridor, or overlapping another placement).
+from the session's schedule and persisted limit. If present, `lives_lost` must
+be an integer, `leaked_enemies` must be an object, and `placements` must be an
+array; a JSON `null` for any of them is treated as absent. The request is
+rejected when a placement is grossly invalid (unknown config, out of bounds,
+inside a map exclusion zone or path corridor, or overlapping another placement).
 
 If `request_id` matches the session's last applied completion and a stored
 response exists, the server returns that exact response and does **not** advance

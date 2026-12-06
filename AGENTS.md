@@ -755,6 +755,15 @@ repository root).
 token errors are refreshable while ordinary domain errors are not. Wired into
 `npm run check`.
 
+**JSON helper tests** (`tools/json_helpers_test.sh`): runs the pure
+`json_helpers_test` executable covering missing/null/wrong-type/correct-type
+values, non-object receivers, object/array helpers, safe object iteration, and
+parse fallbacks. No database or network.
+
+**TD gold diff test** (`tools/td_gold_calculator_test.sh`): runs the pure
+`td_gold_calculator_test` executable covering `"becomes": null`, same-config
+placements, and null/non-object placement entries. No database or network.
+
 **TD completion idempotency smoke** (`tools/td_idempotency_smoke.sh [PORT]`):
 starts a scratch server, reports one TD wave twice with the same `request_id`,
 and asserts the replay returns the stored response and the resumed session is
@@ -1284,6 +1293,25 @@ Build the full game progression and content system with a working tower defense 
   never route to tasks/hydes on auth/transport failure. Per-wave flags are reset
   in `setupGame`, and resume now resolves projectile image URLs. Docs:
   `docs/auth.md`, `api/tdRound.md`, `server/tables/game_sessions.md`.
+- **Null-safe JSON field helpers + TD completion hardening**: new
+  `server/JsonHelpers.hpp` provides `null_safe_json_field`, `try_json_field`,
+  `json_field_or_default`, string/object/array helpers, safe object iteration,
+  and non-throwing loose JSON parsing. It distinguishes missing/null (default or
+  `nullopt`) from wrong-type (strict, optional, or lenient) so required fields
+  can still fail closed. The TD completion path now reads `request_id`,
+  `lives_lost`, `leaked_enemies`, `placements`, persisted placements, pinned map
+  JSON, placement fields, map zones/waypoints, and `becomes` through the helper;
+  `"becomes": null` now means "no upgrade" instead of throwing
+  `type_error.302`. Reserve/import handlers, fiefdom import settings, TD image
+  URLs, `cost_suffix`, and unit-unlock milestones were migrated. Tests:
+  `server/JsonHelpersTest.cpp` (`json_helpers_test`) and
+  `server/TDGoldCalculatorTest.cpp` (`td_gold_calculator_test`). SRV-1 is
+  complete: request/WebSocket/persisted boundaries now use helpers or explicit
+  same-field guards. The build action payloads, Weeding board cells, retinue/
+  loadout/forge/training blobs, staff/chat request text, invitation filters,
+  combat command fields, and WS auth payload were included. Trusted
+  linter-validated config, generated JSON, and typed codec structures were left
+  unchanged. Docs: `server/docs/json_helpers.md`.
 - **Wolf Marche starter swap + near-path snapping**: `unit_unlocks.json` now starts with the swordsman and grants the shortbow archer at level-1 completion; `ui_unit_shortbow_archer` text added. Optional `path_snap_distance` (board units, `0`/absent off) enables near-path placement snapping; swordsman/alchemist are set to `50`. `client/src/minigames/tower_defense/path_snap.ts` resolves the closest legal offset on the pointer's side only, with engage/release hysteresis and no opposite-side fallback. A blocked pointer-side position holds the last valid same-side snap for placed-unit drags; new placements do not snap when the pointer side is blocked. `TowerDefense.svelte` applies it to the palette ghost/release, click-to-place, native click-drag, and placed-unit drags; saved placements are not re-snapped. Optional normalized `anchor` (`{x, y}`, default bottom-centre `{0.5, 1.0}`) makes the logical placement/snap point configurable; the swordsman uses `{0.5, 0.97}` so the snap point sits between its feet. Optional `path_clearance` overrides the path-centreline distance used by both collision and snapping; the swordsman uses `34` (derived would be `36`), the alchemist stays derived. `client/src/minigames/tower_defense/piece_anchor.ts` holds the pure anchor math; `tools/check_configs.py` validates `unit_unlocks.json`, `path_snap_distance`, `anchor`, and `path_clearance`; docs: `server/docs/tower_defense_units.md`. No server/unlock-calculator change.
 - **Staff account navigation**: the staff account detail view now has an **All accounts** breadcrumb, and the route is the source of truth for list/detail: browser Back, the Accounts tab, and the breadcrumb clear `selected_account`; `#/activity/staff/accounts` always shows the list. Async account loads are sequenced so a stale response cannot reopen a detail view. `stafflist` is now recognized by route sync, so reloading it no longer falls back to Accounts. Docs: `docs/staff_console.md`.
 - **Account-first signup + character creation**: `/api/createAccount` now creates only the account and returns `characters: []`; authenticated `/api/createCharacter` creates the first character (safe-name words + sex) and initial player state. `CreateCharacterPage` is shown for authenticated accounts with no characters; it hosts the name, sex, and shared 18+ verification request before the portrait/path steps. `ProfilePanel` reuses `AdultVerificationRequest`; the explanation now explicitly covers user-supplied names and profile pictures. Existing smoke helpers create a character after account creation, and `tools/account_first_signup_smoke.sh` covers the flow.
@@ -1497,7 +1525,8 @@ Build the full game progression and content system with a working tower defense 
 - **TODO backlog workflow**: root `TODO.md` is the canonical deferred-work
   backlog. `AGENTS.md` requires agents to read it after build/verification and
   report open items; `tools/todo_check.sh` prints them. The remaining entries
-  are the Assarter par/spread follow-ups and map-art review.
+  are the Assarter par/spread follow-ups and map-art review, and the deferred
+  F21 push-key verification.
 
 #### In Progress
 - (none)
@@ -1544,6 +1573,9 @@ Build the full game progression and content system with a working tower defense 
 - **Combat maps are lenient**: `CombatMapCache` preserves unknown fields; the linter warns (not errors) on them so the format can evolve (see `docs/combat_maps.md`).
 
 ### Relevant Files
+- `server/JsonHelpers.hpp` - null-safe `nlohmann::json` field, collection, iteration, and loose-parse helpers
+- `server/docs/json_helpers.md` - helper semantics and migration policy
+- `server/JsonHelpersTest.cpp` / `server/TDGoldCalculatorTest.cpp` - pure helper/TD-gold regressions; wrappers `tools/json_helpers_test.sh` / `tools/td_gold_calculator_test.sh`
 - `client/src/components/StoryText.svelte` / `GameText.svelte` - textured text (inline + standalone `overlay` mode)
 - `client/src/components/Book.svelte` - config-driven responsive bestiary (spread + narrow-display single-page crop, Pointer Events swipe, window Escape)
 - `client/src/lib/book_layout.ts` - book config normalization, crop/page CSS geometry, layout mode/page-step helpers

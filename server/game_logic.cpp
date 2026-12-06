@@ -7,6 +7,7 @@
 #include "ActionHandlers.hpp"
 #include "combatants.hpp"
 #include "Money.hpp"
+#include "JsonHelpers.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -131,10 +132,9 @@ TimeUpdateResult updateStateSince(GameConfigCache& config_cache, Timestamp last_
             f.boards = boards;
             f.wall_count = wall_count;
             f.morale = morale;
-            try { f.import_settings = nlohmann::json::parse(import_settings_str); }
-            catch (...) { f.import_settings = nlohmann::json::object(); }
-            try { f.reserves = nlohmann::json::parse(reserves_str); }
-            catch (...) { f.reserves = nlohmann::json::object(); }
+            f.import_settings =
+                json_helpers::parse_json_object_or_empty(import_settings_str);
+            f.reserves = json_helpers::parse_json_object_or_empty(reserves_str);
             fiefdoms.push_back(f);
         };
 
@@ -340,36 +340,38 @@ TimeUpdateResult updateStateSince(GameConfigCache& config_cache, Timestamp last_
 
                     // Training completion (teacher/book grant lands).
                     if (!training.empty()) {
-                        try {
-                            json tr = json::parse(training);
-                            double grant = tr.value("grant_xp", 0.0);
-                            double start_ts = tr.value("start_ts", 0.0);
-                            double duration_hours = tr.value("duration_hours", 0.0);
-                            if (start_ts > 0 && duration_hours > 0 &&
-                                result.new_timestamp - start_ts >= duration_hours * 3600.0) {
-                                tech_xp += grant;
-                                training.clear();
-                                changed = true;
-                            }
-                        } catch (...) {}
+                        const json tr = json_helpers::parse_json_object_or_empty(training);
+                        const double grant =
+                            json_helpers::json_field_or_default<double>(tr, "grant_xp", 0.0);
+                        const double start_ts =
+                            json_helpers::json_field_or_default<double>(tr, "start_ts", 0.0);
+                        const double duration_hours =
+                            json_helpers::json_field_or_default<double>(tr, "duration_hours", 0.0);
+                        if (start_ts > 0 && duration_hours > 0 &&
+                            result.new_timestamp - start_ts >= duration_hours * 3600.0) {
+                            tech_xp += grant;
+                            training.clear();
+                            changed = true;
+                        }
                     }
 
                     // Forge-order completion: mint the item into the armory.
                     if (!forge_order.empty()) {
-                        try {
-                            json fo = json::parse(forge_order);
-                            std::string item_id = fo.value("item_id", "");
-                            double start_ts = fo.value("start_ts", 0.0);
-                            double duration_hours = fo.value("duration_hours", 0.0);
-                            if (!item_id.empty() && start_ts > 0 && duration_hours > 0 &&
-                                result.new_timestamp - start_ts >= duration_hours * 3600.0) {
+                        const json fo = json_helpers::parse_json_object_or_empty(forge_order);
+                        const std::string item_id =
+                            json_helpers::json_string_or_empty(fo, "item_id");
+                        const double start_ts =
+                            json_helpers::json_field_or_default<double>(fo, "start_ts", 0.0);
+                        const double duration_hours =
+                            json_helpers::json_field_or_default<double>(fo, "duration_hours", 0.0);
+                        if (!item_id.empty() && start_ts > 0 && duration_hours > 0 &&
+                            result.new_timestamp - start_ts >= duration_hours * 3600.0) {
                                 db << "INSERT INTO fiefdom_armory (fiefdom_id, item_id, member_id, created_at) "
                                       "VALUES (?, ?, NULL, ?);"
                                    << fiefdom.id << item_id << result.new_timestamp;
-                                forge_order.clear();
-                                changed = true;
-                            }
-                        } catch (...) {}
+                            forge_order.clear();
+                            changed = true;
+                        }
                     }
 
                     if (changed) {
@@ -662,11 +664,9 @@ TimeUpdateResult updateStateSince(GameConfigCache& config_cache, Timestamp last_
                     double unmet = need - effective;
                     double supplied = effective;
                     if (unmet > 0.001) {
-                        bool auto_import = true;
-                        if (fiefdom.import_settings.is_object() &&
-                            fiefdom.import_settings.contains(res)) {
-                            auto_import = fiefdom.import_settings[res].get<bool>();
-                        }
+                        const bool auto_import =
+                            json_helpers::json_field_or_default<bool>(
+                                fiefdom.import_settings, res, true);
                         if (auto_import) {
                             json price_entry;
                             if (import_prices.contains(res)) price_entry = import_prices[res];
@@ -929,15 +929,15 @@ TimeUpdateResult updateStateSince(GameConfigCache& config_cache, Timestamp last_
                             // Equipment upkeep: every equipped item's per-day
                             // upkeep is added to the member's maintenance cost.
                             if (!member.equipment.empty()) {
-                                try {
-                                    json equip_map = json::parse(member.equipment);
-                                    if (equip_map.is_object()) {
-                                        for (auto& [slot, item_id_v] : equip_map.items()) {
-                                            (void)slot;
-                                            if (!item_id_v.is_string()) continue;
-                                            const std::string it = item_id_v.get<std::string>();
-                                            if (!eq_items.contains(it)) continue;
-                                            const json& ecfg = eq_items[it];
+                                const json equip_map =
+                                    json_helpers::parse_json_object_or_empty(member.equipment);
+                                if (equip_map.is_object()) {
+                                    for (auto& [slot, item_id_v] : equip_map.items()) {
+                                        (void)slot;
+                                        if (!item_id_v.is_string()) continue;
+                                        const std::string it = item_id_v.get<std::string>();
+                                        if (!eq_items.contains(it)) continue;
+                                        const json& ecfg = eq_items[it];
                                             if (!ecfg.contains("upkeep") || !ecfg["upkeep"].is_object()) continue;
                                             for (auto& [res, amt] : ecfg["upkeep"].items()) {
                                                 if (!amt.is_number()) continue;
@@ -946,8 +946,7 @@ TimeUpdateResult updateStateSince(GameConfigCache& config_cache, Timestamp last_
                                             }
                                         }
                                     }
-                                } catch (...) {}
-                            }
+                                }
 
                             // Snapshot remaining material stock (wallet covers
                             // gold/silver_pence across the fungible boundary).
@@ -996,15 +995,15 @@ TimeUpdateResult updateStateSince(GameConfigCache& config_cache, Timestamp last_
                            >> [&](int64_t id, std::string e) { knight_id = id; knight_equipment = std::move(e); };
                         if (knight_id != 0 && !knight_equipment.empty()) {
                             json knight_cost = json::object();
-                            try {
-                                json ek = json::parse(knight_equipment);
-                                if (ek.is_object()) {
-                                    for (auto& [slot, item_id_v] : ek.items()) {
-                                        (void)slot;
-                                        if (!item_id_v.is_string()) continue;
-                                        const std::string it = item_id_v.get<std::string>();
-                                        if (!knight_eq_items.contains(it)) continue;
-                                        const json& ecfg = knight_eq_items[it];
+                            const json ek =
+                                json_helpers::parse_json_object_or_empty(knight_equipment);
+                            if (ek.is_object()) {
+                                for (auto& [slot, item_id_v] : ek.items()) {
+                                    (void)slot;
+                                    if (!item_id_v.is_string()) continue;
+                                    const std::string it = item_id_v.get<std::string>();
+                                    if (!knight_eq_items.contains(it)) continue;
+                                    const json& ecfg = knight_eq_items[it];
                                         if (!ecfg.contains("upkeep") || !ecfg["upkeep"].is_object()) continue;
                                         for (auto& [res, amt] : ecfg["upkeep"].items()) {
                                             if (!amt.is_number()) continue;
@@ -1013,7 +1012,6 @@ TimeUpdateResult updateStateSince(GameConfigCache& config_cache, Timestamp last_
                                         }
                                     }
                                 }
-                            } catch (...) {}
                             if (!knight_cost.empty()) {
                                 money::cost_context knight_ctx;
                                 knight_ctx.import_prices = &import_prices;

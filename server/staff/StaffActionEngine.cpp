@@ -7,6 +7,7 @@
 #include <set>
 
 #include "Database.hpp"
+#include "JsonHelpers.hpp"
 #include "MonthlyPass.hpp"
 #include "Visibility.hpp"
 #include "chat/ChatDB.hpp"
@@ -262,16 +263,16 @@ bool restore_building_row(const json& row) {
           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"
        << row.value("id", static_cast<int64_t>(0))
        << row.value("fiefdom_id", static_cast<int64_t>(0))
-       << row.value("name", std::string()) << row.value("level", 0)
+       << json_helpers::json_string_or_empty(row, "name") << row.value("level", 0)
        << row.value("x", 0) << row.value("y", 0)
        << row.value("construction_start_ts", static_cast<int64_t>(0))
        << row.value("last_updated", static_cast<int64_t>(0))
        << row.value("action_start_ts", static_cast<int64_t>(0))
-       << row.value("action_tag", std::string())
+       << json_helpers::json_string_or_empty(row, "action_tag")
        << row.value("output_rates", std::string("{}"))
        << row.value("tech_xp", 0.0) << row.value("tech_nodes", std::string("[]"))
-       << row.value("forge_order", std::string()) << row.value("training", std::string())
-       << row.value("pond_type", std::string());
+       << json_helpers::json_string_or_empty(row, "forge_order") << json_helpers::json_string_or_empty(row, "training")
+       << json_helpers::json_string_or_empty(row, "pond_type");
     return true;
 }
 
@@ -279,14 +280,14 @@ bool restore_progress_rows(int64_t character_id, const json& rows) {
     auto& db = Database::getInstance().gameDB();
     std::set<std::string> games;
     for (const auto& row : rows) {
-        if (row.contains("mini_game")) games.insert(row.value("mini_game", std::string()));
+        if (row.contains("mini_game")) games.insert(json_helpers::json_string_or_empty(row, "mini_game"));
     }
     for (const auto& game : games) {
         db << "DELETE FROM mini_game_progress WHERE character_id = ? AND mini_game = ?;"
            << character_id << game;
     }
     for (const auto& row : rows) {
-        const std::string game = row.value("mini_game", std::string());
+        const std::string game = json_helpers::json_string_or_empty(row, "mini_game");
         if (game.empty()) continue;
         db << "INSERT INTO mini_game_progress (character_id, mini_game, level_id, completed, "
               "best_score, times_played, last_played) VALUES (?, ?, ?, ?, ?, ?, ?);"
@@ -503,7 +504,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
         if (!found) return fail("character_not_found");
     } else if (request.action_type == "staff.ban_avatar_hash" ||
                request.action_type == "staff.unban_avatar_hash") {
-        const std::string sha = request.parameters.value("sha256", std::string());
+        const std::string sha = json_helpers::json_string_or_empty(request.parameters, "sha256");
         if (sha.size() != 64) return fail("invalid_sha256");
         bool active = false;
         auto& sdb = Database::getInstance().staffDB();
@@ -526,7 +527,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
         if (!found) return fail("character_not_found");
     } else if (request.action_type == "support.set_march_progress") {
         const int64_t character_id = std::stoll(request.target_id);
-        const std::string mini_game = request.parameters.value("mini_game", std::string());
+        const std::string mini_game = json_helpers::json_string_or_empty(request.parameters, "mini_game");
         entry.before_state = {{"character_id", character_id},
                               {"mini_game", mini_game},
                               {"rows", read_progress_rows(character_id, mini_game)}};
@@ -535,7 +536,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
         entry.before_state = read_building_row(std::stoll(request.target_id), found);
         if (!found) return fail("building_not_found");
     } else if (request.action_type == "support.adjust_fiefdom_resource") {
-        const std::string resource = request.parameters.value("resource", std::string());
+        const std::string resource = json_helpers::json_string_or_empty(request.parameters, "resource");
         const std::set<std::string> resources = {
             "gold", "silver_pence", "grain", "wood", "steel", "bronze", "leather", "mana",
             "charcoal", "iron", "ironwork", "fancy_ironwork", "beams", "boards"};
@@ -549,14 +550,14 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
         entry.before_state = {{"fiefdom_id", std::stoll(request.target_id)},
                               {"resource", resource}, {"value", value}};
     } else if (request.action_type == "registration.invite_generate") {
-        const std::string code = request.parameters.value("code", std::string());
+        const std::string code = json_helpers::json_string_or_empty(request.parameters, "code");
         const std::string canonical = canonicalize_invitation_code(code);
         if (canonical.empty() || canonical != code) {
             return fail("invalid_invitation_code");
         }
         entry.before_state = {{"code_id", request.target_id}, {"exists", false}};
     } else if (request.action_type == "registration.invite_revoke") {
-        const std::string code_id = request.parameters.value("code_id", std::string());
+        const std::string code_id = json_helpers::json_string_or_empty(request.parameters, "code_id");
         if (code_id.empty() || code_id != request.target_id) {
             return fail("invalid_invitation_code");
         }
@@ -665,8 +666,8 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
                                      : entry.before_state.value("avatar_locked", false);
         const std::string revert_to = request.parameters.value("revert_to", std::string("safe"));
         if (revert_name) {
-            std::string current_name = entry.before_state.value("display_name", std::string());
-            std::string safe_name = entry.before_state.value("safe_display_name", std::string());
+            std::string current_name = json_helpers::json_string_or_empty(entry.before_state, "display_name");
+            std::string safe_name = json_helpers::json_string_or_empty(entry.before_state, "safe_display_name");
             std::string prior;
             game_db << "SELECT value FROM character_identity_history WHERE character_id = ? "
                        "AND kind = 'name' ORDER BY changed_at DESC, id DESC LIMIT 1;"
@@ -680,7 +681,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
                     << (new_name.empty() ? current_name : new_name) << character_id;
         }
         if (revert_avatar) {
-            std::string safe_avatar = entry.before_state.value("avatar_safe_id", std::string());
+            std::string safe_avatar = json_helpers::json_string_or_empty(entry.before_state, "avatar_safe_id");
             std::string prior;
             game_db << "SELECT value FROM character_identity_history WHERE character_id = ? "
                        "AND kind = 'avatar' ORDER BY changed_at DESC, id DESC LIMIT 1;"
@@ -689,8 +690,8 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
                 (revert_to == "prior" && !prior.empty() && prior != "custom") ? prior
                                                                              : safe_avatar;
             const std::string current_avatar =
-                entry.before_state.value("avatar_custom_id", std::string()).empty()
-                    ? entry.before_state.value("avatar_safe_id", std::string())
+                json_helpers::json_string_or_empty(entry.before_state, "avatar_custom_id").empty()
+                    ? json_helpers::json_string_or_empty(entry.before_state, "avatar_safe_id")
                     : std::string("custom");
             game_db << "INSERT INTO character_identity_history (character_id, kind, value, changed_at) "
                        "VALUES (?, 'avatar', ?, ?);"
@@ -734,8 +735,8 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
             game_db << "SELECT value FROM character_identity_history WHERE character_id = ? "
                        "AND kind = 'name' ORDER BY changed_at DESC, id DESC LIMIT 1;"
                     << character_id >> prior;
-            const std::string current = entry.before_state.value("display_name", std::string());
-            const std::string safe_name = entry.before_state.value("safe_display_name", std::string());
+            const std::string current = json_helpers::json_string_or_empty(entry.before_state, "display_name");
+            const std::string safe_name = json_helpers::json_string_or_empty(entry.before_state, "safe_display_name");
             const bool to_prior = request.parameters.value("revert_to", std::string("safe")) == "prior";
             const std::string new_name = (to_prior && !prior.empty()) ? prior : safe_name;
             game_db << "INSERT INTO character_identity_history (character_id, kind, value, changed_at) "
@@ -744,7 +745,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
             game_db << "UPDATE characters SET display_name = ? WHERE id = ?;"
                     << (new_name.empty() ? current : new_name) << character_id;
         } else if (request.action_type == "staff.revert_avatar") {
-            const std::string safe_avatar = entry.before_state.value("avatar_safe_id", std::string());
+            const std::string safe_avatar = json_helpers::json_string_or_empty(entry.before_state, "avatar_safe_id");
             const bool to_prior = request.parameters.value("revert_to", std::string("safe")) == "prior";
             std::string prior;
             game_db << "SELECT value FROM character_identity_history WHERE character_id = ? "
@@ -755,7 +756,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
             game_db << "INSERT INTO character_identity_history (character_id, kind, value, changed_at) "
                        "VALUES (?, 'avatar', ?, ?);"
                     << character_id
-                    << entry.before_state.value("avatar_safe_id", std::string()) << now_seconds();
+                    << json_helpers::json_string_or_empty(entry.before_state, "avatar_safe_id") << now_seconds();
             game_db << "UPDATE characters SET avatar_safe_id = ?, avatar_custom_id = NULL, "
                        "avatar_storage = 'local', avatar_changed_at = ? WHERE id = ?;"
                     << new_avatar << now_seconds() << character_id;
@@ -768,7 +769,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
         after_state = read_identity_state(character_id, found);
         entry.undo.reversible = true;
     } else if (request.action_type == "staff.ban_avatar_hash") {
-        const std::string sha = request.parameters.value("sha256", std::string());
+        const std::string sha = json_helpers::json_string_or_empty(request.parameters, "sha256");
         std::string err;
         if (!store.ban_hash(sha, request.reason, context.account_id, action_id, err)) {
             apply_error = err;
@@ -780,7 +781,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
             entry.undo.reversible = true;
         }
     } else if (request.action_type == "staff.unban_avatar_hash") {
-        const std::string sha = request.parameters.value("sha256", std::string());
+        const std::string sha = json_helpers::json_string_or_empty(request.parameters, "sha256");
         std::string err;
         if (!store.unban_hash(sha, context.account_id, action_id, err)) {
             apply_error = err;
@@ -790,10 +791,10 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
         }
     } else if (request.action_type == "staff.set_barony_safe_identity") {
         const int64_t barony_id = std::stoll(request.target_id);
-        const std::string safe_name_id = request.parameters.value("safe_name_id", std::string());
+        const std::string safe_name_id = json_helpers::json_string_or_empty(request.parameters, "safe_name_id");
         const json tags = request.parameters.value("safe_tag_ids", json::array());
-        const std::string custom_name = request.parameters.value("name", std::string());
-        const std::string safe_label = request.parameters.value("safe_label", std::string());
+        const std::string custom_name = json_helpers::json_string_or_empty(request.parameters, "name");
+        const std::string safe_label = json_helpers::json_string_or_empty(request.parameters, "safe_label");
         const std::string name = custom_name.empty() ? safe_label : custom_name;
         if (name.empty()) {
             apply_error = "name_required";
@@ -801,7 +802,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
             game_db << "UPDATE baronies SET safe_name_id = ?, safe_tag_ids = ?, name = ?, "
                        "description = ? WHERE id = ?;"
                     << safe_name_id << tags.dump() << name
-                    << request.parameters.value("description", std::string()) << barony_id;
+                    << json_helpers::json_string_or_empty(request.parameters, "description") << barony_id;
             bool found = false;
             after_state = read_barony_state(barony_id, found);
             entry.undo.reversible = true;
@@ -862,7 +863,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
         entry.undo.reversible = true;
     } else if (request.action_type == "support.set_game_phase") {
         const int64_t character_id = std::stoll(request.target_id);
-        const std::string phase = request.parameters.value("game_phase", std::string());
+        const std::string phase = json_helpers::json_string_or_empty(request.parameters, "game_phase");
         if (phase.empty()) {
             apply_error = "game_phase_required";
         } else {
@@ -876,7 +877,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
         }
     } else if (request.action_type == "support.set_march_progress") {
         const int64_t character_id = std::stoll(request.target_id);
-        const std::string mini_game = request.parameters.value("mini_game", std::string());
+        const std::string mini_game = json_helpers::json_string_or_empty(request.parameters, "mini_game");
         const int next_level = request.parameters.value("next_level", 0);
         if (mini_game.empty() || next_level < 1) {
             apply_error = "mini_game_and_next_level_required";
@@ -905,7 +906,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
             entry.undo.reversible = true;
         }
     } else if (request.action_type == "support.adjust_fiefdom_resource") {
-        const std::string resource = request.parameters.value("resource", std::string());
+        const std::string resource = json_helpers::json_string_or_empty(request.parameters, "resource");
         const double value = request.parameters.value("value", 0.0);
         const int64_t fiefdom_id = std::stoll(request.target_id);
         if (value < 0.0) {
@@ -917,7 +918,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
             entry.undo.reversible = true;
         }
     } else if (request.action_type == "registration.invite_generate") {
-        const std::string code = request.parameters.value("code", std::string());
+        const std::string code = json_helpers::json_string_or_empty(request.parameters, "code");
         const invitation_code_draft draft{request.target_id, code};
         std::string insert_error;
         if (!InvitationStore::instance().insert_code(
@@ -931,7 +932,7 @@ staff_action_result StaffActionEngine::execute(const staff_context& context,
             entry.undo.reversible = true;
         }
     } else if (request.action_type == "registration.invite_revoke") {
-        const std::string code_id = request.parameters.value("code_id", std::string());
+        const std::string code_id = json_helpers::json_string_or_empty(request.parameters, "code_id");
         const std::int64_t revoked_at = now_seconds();
         std::string revoke_error;
         if (!InvitationStore::instance().revoke_code(
@@ -1069,7 +1070,7 @@ staff_preflight_result StaffActionEngine::preflight_undo(const std::string& acti
         auto& sdb = Database::getInstance().staffDB();
         bool active = false;
         std::string stored_action;
-        const std::string sha = before.value("sha256", std::string());
+        const std::string sha = json_helpers::json_string_or_empty(before, "sha256");
         sdb << "SELECT COALESCE(action_id, '') FROM banned_avatar_hashes WHERE sha256 = ? "
                "AND revoked_at IS NULL;"
             << sha >> [&](std::string action) { active = true; stored_action = std::move(action); };
@@ -1086,7 +1087,7 @@ staff_preflight_result StaffActionEngine::preflight_undo(const std::string& acti
     } else if (type == "staff.unban_avatar_hash") {
         auto& sdb = Database::getInstance().staffDB();
         bool active = false;
-        const std::string sha = before.value("sha256", std::string());
+        const std::string sha = json_helpers::json_string_or_empty(before, "sha256");
         sdb << "SELECT 1 FROM banned_avatar_hashes WHERE sha256 = ? AND revoked_at IS NULL LIMIT 1;"
             << sha >> [&](int) { active = true; };
         if (active) {
@@ -1124,7 +1125,7 @@ staff_preflight_result StaffActionEngine::preflight_undo(const std::string& acti
             result.reason = "character_not_found";
             return result;
         }
-        if (current.value("game_phase", std::string()) != after.value("game_phase", std::string()) ||
+        if (json_helpers::json_string_or_empty(current, "game_phase") != json_helpers::json_string_or_empty(after, "game_phase") ||
             current.value("last_updated", static_cast<int64_t>(0)) !=
                 after.value("last_updated", static_cast<int64_t>(0))) {
             result.status = staff_preflight_status::target_changed;
@@ -1132,7 +1133,7 @@ staff_preflight_result StaffActionEngine::preflight_undo(const std::string& acti
             return result;
         }
     } else if (type == "support.set_march_progress") {
-        const std::string mini_game = before.value("mini_game", std::string());
+        const std::string mini_game = json_helpers::json_string_or_empty(before, "mini_game");
         const json current_rows = read_progress_rows(std::stoll(entry->target_id), mini_game);
         if (current_rows != after.value("rows", json::array())) {
             result.status = staff_preflight_status::target_changed;
@@ -1148,7 +1149,7 @@ staff_preflight_result StaffActionEngine::preflight_undo(const std::string& acti
             return result;
         }
     } else if (type == "support.adjust_fiefdom_resource") {
-        const std::string resource = before.value("resource", std::string());
+        const std::string resource = json_helpers::json_string_or_empty(before, "resource");
         bool found = false;
         double current = 0.0;
         game_db << "SELECT " + resource + " FROM fiefdoms WHERE id = ?;"
@@ -1165,7 +1166,7 @@ staff_preflight_result StaffActionEngine::preflight_undo(const std::string& acti
             return result;
         }
     } else if (type == "registration.invite_generate") {
-        const std::string code_id = before.value("code_id", std::string());
+        const std::string code_id = json_helpers::json_string_or_empty(before, "code_id");
         const auto current = InvitationStore::instance().find_by_id(code_id);
         if (!current) {
             result.status = staff_preflight_status::target_missing;
@@ -1179,7 +1180,7 @@ staff_preflight_result StaffActionEngine::preflight_undo(const std::string& acti
             return result;
         }
     } else if (type == "registration.invite_revoke") {
-        const std::string code_id = before.value("code_id", std::string());
+        const std::string code_id = json_helpers::json_string_or_empty(before, "code_id");
         const auto current = InvitationStore::instance().find_by_id(code_id);
         if (!current) {
             result.status = staff_preflight_status::target_missing;
@@ -1201,11 +1202,11 @@ staff_preflight_result StaffActionEngine::preflight_undo(const std::string& acti
                type == "chat.kick_member" || type == "chat.delete_message" ||
                type == "chat.set_moderator" || type == "chat.rename_group") {
         auto& cdb = chat::ChatDB::instance().db();
-        const std::string chat_id = before.value("chat_id", std::string());
+        const std::string chat_id = json_helpers::json_string_or_empty(before, "chat_id");
         bool exists = false;
         if (type == "chat.delete_message") {
             cdb << "SELECT 1 FROM messages WHERE id = ? LIMIT 1;"
-                << before.value("message_id", std::string()) >> [&](int) { exists = true; };
+                << json_helpers::json_string_or_empty(before, "message_id") >> [&](int) { exists = true; };
         } else if (type == "chat.kick_member" || type == "chat.set_moderator") {
             cdb << "SELECT 1 FROM chat_members WHERE chat_id = ? AND character_id = ? LIMIT 1;"
                 << chat_id << before.value("target_character_id", static_cast<int64_t>(0))
@@ -1312,12 +1313,12 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
                        "avatar_safe_id = ?, avatar_custom_id = ?, avatar_storage = ?, "
                        "avatar_changed_at = ?, name_locked = ?, avatar_locked = ?, "
                        "identity_locked_by = ?, identity_locked_at = ? WHERE id = ?;"
-                    << before.value("display_name", std::string())
-                    << before.value("safe_display_name", std::string())
-                    << before.value("avatar_safe_id", std::string())
-                    << (before.value("avatar_custom_id", std::string()).empty()
+                    << json_helpers::json_string_or_empty(before, "display_name")
+                    << json_helpers::json_string_or_empty(before, "safe_display_name")
+                    << json_helpers::json_string_or_empty(before, "avatar_safe_id")
+                    << (json_helpers::json_string_or_empty(before, "avatar_custom_id").empty()
                             ? std::optional<std::string>()
-                            : std::optional<std::string>(before.value("avatar_custom_id", std::string())))
+                            : std::optional<std::string>(json_helpers::json_string_or_empty(before, "avatar_custom_id")))
                     << before.value("avatar_storage", std::string("local"))
                     << before.value("avatar_changed_at", static_cast<int64_t>(0))
                     << (before.value("name_locked", false) ? 1 : 0)
@@ -1327,14 +1328,14 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
                     << std::stoll(original->target_id);
             after = before;
         } else if (type == "staff.ban_avatar_hash") {
-            const std::string sha = before.value("sha256", std::string());
+            const std::string sha = json_helpers::json_string_or_empty(before, "sha256");
             auto& sdb = Database::getInstance().staffDB();
             sdb << "UPDATE banned_avatar_hashes SET revoked_at = ?, revoked_by_account_id = ? "
                    "WHERE sha256 = ?;"
                 << now_seconds() << context.account_id << sha;
             after = {{"sha256", sha}, {"active", false}};
         } else if (type == "staff.unban_avatar_hash") {
-            const std::string sha = before.value("sha256", std::string());
+            const std::string sha = json_helpers::json_string_or_empty(before, "sha256");
             auto& sdb = Database::getInstance().staffDB();
             sdb << "UPDATE banned_avatar_hashes SET revoked_at = NULL, revoked_by_account_id = NULL "
                    "WHERE sha256 = ?;"
@@ -1346,10 +1347,10 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
             game_db << "UPDATE baronies SET name = ?, safe_name_id = ?, safe_tag_ids = ?, "
                        "description = ?, accepts_minors = ?, owner_character_id = ?, "
                        "baron_character_id = ? WHERE id = ?;"
-                    << before.value("name", std::string())
-                    << before.value("safe_name_id", std::string())
+                    << json_helpers::json_string_or_empty(before, "name")
+                    << json_helpers::json_string_or_empty(before, "safe_name_id")
                     << before.value("safe_tag_ids", std::string("[]"))
-                    << before.value("description", std::string())
+                    << json_helpers::json_string_or_empty(before, "description")
                     << (before.value("accepts_minors", false) ? 1 : 0)
                     << before.value("owner_character_id", static_cast<int64_t>(0))
                     << before.value("baron_character_id", static_cast<int64_t>(0))
@@ -1378,16 +1379,16 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
                        "current_level_id = ?, base_unlocked = ?, entered_at = ?, last_updated = ?, "
                        "honor_name = ?, land_patent_acknowledged = ? WHERE character_id = ?;"
                     << before.value("game_phase", std::string("initial_mission"))
-                    << (before.value("current_mini_game", std::string()).empty()
+                    << (json_helpers::json_string_or_empty(before, "current_mini_game").empty()
                             ? std::optional<std::string>()
-                            : std::optional<std::string>(before.value("current_mini_game", std::string())))
+                            : std::optional<std::string>(json_helpers::json_string_or_empty(before, "current_mini_game")))
                     << before.value("current_level_id", 0)
                     << (before.value("base_unlocked", false) ? 1 : 0)
                     << before.value("entered_at", static_cast<int64_t>(0))
                     << before.value("last_updated", static_cast<int64_t>(0))
-                    << (before.value("honor_name", std::string()).empty()
+                    << (json_helpers::json_string_or_empty(before, "honor_name").empty()
                             ? std::optional<std::string>()
-                            : std::optional<std::string>(before.value("honor_name", std::string())))
+                            : std::optional<std::string>(json_helpers::json_string_or_empty(before, "honor_name")))
                     << (before.value("land_patent_acknowledged", false) ? 1 : 0)
                     << std::stoll(original->target_id);
             after = before;
@@ -1398,12 +1399,12 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
             restore_building_row(before);
             after = before;
         } else if (type == "support.adjust_fiefdom_resource") {
-            const std::string resource = before.value("resource", std::string());
+            const std::string resource = json_helpers::json_string_or_empty(before, "resource");
             game_db << "UPDATE fiefdoms SET " + resource + " = ? WHERE id = ?;"
                     << before.value("value", 0.0) << std::stoll(original->target_id);
             after = before;
         } else if (type == "registration.invite_generate") {
-            const std::string code_id = before.value("code_id", std::string());
+            const std::string code_id = json_helpers::json_string_or_empty(before, "code_id");
             auto& idb = Database::getInstance().invitesDB();
             int changed = 0;
             idb << "DELETE FROM invitation_codes WHERE id = ? AND used_at IS NULL "
@@ -1416,7 +1417,7 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
                 after = before;
             }
         } else if (type == "registration.invite_revoke") {
-            const std::string code_id = before.value("code_id", std::string());
+            const std::string code_id = json_helpers::json_string_or_empty(before, "code_id");
             const std::int64_t revoked_at =
                 original->after_state.value("revoked_at", static_cast<std::int64_t>(0));
             auto& idb = Database::getInstance().invitesDB();
@@ -1434,7 +1435,7 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
             }
         } else if (type == "chat.ban_member") {
             auto& cdb = chat::ChatDB::instance().db();
-            const std::string chat_id = before.value("chat_id", std::string());
+            const std::string chat_id = json_helpers::json_string_or_empty(before, "chat_id");
             const int64_t target = before.value("target_character_id", static_cast<int64_t>(0));
             cdb << "DELETE FROM chat_bans WHERE chat_id = ? AND character_id = ?;"
                 << chat_id << target;
@@ -1443,7 +1444,7 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
                        "banned_by_character_id, reason, created_at, change_id) "
                        "VALUES (?, ?, ?, ?, ?, ?);"
                     << chat_id << target << before.value("banned_by_character_id", static_cast<int64_t>(0))
-                    << before.value("ban_reason", std::string())
+                    << json_helpers::json_string_or_empty(before, "ban_reason")
                     << before.value("ban_created_at", static_cast<int64_t>(0))
                     << chat::ChatDB::instance().allocate_change_id();
             }
@@ -1460,21 +1461,21 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
             after = before;
         } else if (type == "chat.unban_member") {
             auto& cdb = chat::ChatDB::instance().db();
-            const std::string chat_id = before.value("chat_id", std::string());
+            const std::string chat_id = json_helpers::json_string_or_empty(before, "chat_id");
             const int64_t target = before.value("target_character_id", static_cast<int64_t>(0));
             if (before.value("had_ban", false)) {
                 cdb << "INSERT OR REPLACE INTO chat_bans (chat_id, character_id, "
                        "banned_by_character_id, reason, created_at, change_id) "
                        "VALUES (?, ?, ?, ?, ?, ?);"
                     << chat_id << target << before.value("banned_by_character_id", static_cast<int64_t>(0))
-                    << before.value("ban_reason", std::string())
+                    << json_helpers::json_string_or_empty(before, "ban_reason")
                     << before.value("ban_created_at", static_cast<int64_t>(0))
                     << chat::ChatDB::instance().allocate_change_id();
             }
             after = before;
         } else if (type == "chat.kick_member") {
             auto& cdb = chat::ChatDB::instance().db();
-            const std::string chat_id = before.value("chat_id", std::string());
+            const std::string chat_id = json_helpers::json_string_or_empty(before, "chat_id");
             const int64_t target = before.value("target_character_id", static_cast<int64_t>(0));
             const int64_t left_at = before.value("left_at", static_cast<int64_t>(0));
             if (left_at > 0) {
@@ -1489,10 +1490,10 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
             after = before;
         } else if (type == "chat.delete_message") {
             auto& cdb = chat::ChatDB::instance().db();
-            const std::string message_id = before.value("message_id", std::string());
-            const std::string body = before.value("body", std::string());
-            const std::string safe_id = before.value("safe_message_id", std::string());
-            const std::string gif_id = before.value("gif_id", std::string());
+            const std::string message_id = json_helpers::json_string_or_empty(before, "message_id");
+            const std::string body = json_helpers::json_string_or_empty(before, "body");
+            const std::string safe_id = json_helpers::json_string_or_empty(before, "safe_message_id");
+            const std::string gif_id = json_helpers::json_string_or_empty(before, "gif_id");
             const int64_t deleted_at = before.value("deleted_at", static_cast<int64_t>(0));
             cdb << "UPDATE messages SET body = ?, safe_message_id = ?, gif_id = ?, deleted_at = ?, "
                    "change_id = ? WHERE id = ?;"
@@ -1510,20 +1511,20 @@ staff_action_result StaffActionEngine::undo(const staff_context& context,
             cdb << "UPDATE chat_members SET role = ?, change_id = ? WHERE chat_id = ? AND character_id = ?;"
                 << before.value("before_role", std::string("member"))
                 << chat::ChatDB::instance().allocate_change_id()
-                << before.value("chat_id", std::string())
+                << json_helpers::json_string_or_empty(before, "chat_id")
                 << before.value("target_character_id", static_cast<int64_t>(0));
             after = before;
         } else if (type == "chat.rename_group") {
             auto& cdb = chat::ChatDB::instance().db();
             const int64_t changed_at = before.value("name_changed_at", static_cast<int64_t>(0));
             cdb << "UPDATE chats SET name = ?, name_changed_at = ?, change_id = ? WHERE id = ?;"
-                << (before.value("name", std::string()).empty()
+                << (json_helpers::json_string_or_empty(before, "name").empty()
                         ? std::optional<std::string>()
-                        : std::optional<std::string>(before.value("name", std::string())))
+                        : std::optional<std::string>(json_helpers::json_string_or_empty(before, "name")))
                 << (changed_at > 0 ? std::optional<int64_t>(changed_at)
                                    : std::optional<int64_t>())
                 << chat::ChatDB::instance().allocate_change_id()
-                << before.value("chat_id", std::string());
+                << json_helpers::json_string_or_empty(before, "chat_id");
             after = before;
         } else {
             error = "no_undo_path";

@@ -1,4 +1,5 @@
 #include "CosmeticsDB.hpp"
+#include "JsonHelpers.hpp"
 #include <algorithm>
 
 namespace cosmetics_db {
@@ -158,12 +159,7 @@ nlohmann::json get_loadout(sqlite::database& db, int64_t character_id) {
     db << "SELECT loadout FROM character_loadout WHERE character_id = ?;"
        << character_id >> [&](std::string l) { raw = std::move(l); found = true; };
     if (!found || raw.empty()) return nlohmann::json::object();
-    try {
-        nlohmann::json parsed = nlohmann::json::parse(raw);
-        return parsed.is_object() ? parsed : nlohmann::json::object();
-    } catch (const std::exception&) {
-        return nlohmann::json::object();
-    }
+    return json_helpers::parse_json_object_or_empty(raw);
 }
 
 void set_loadout(sqlite::database& db, int64_t character_id, const nlohmann::json& loadout) {

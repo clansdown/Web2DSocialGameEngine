@@ -1,4 +1,5 @@
 #include "TDPlacementValidator.hpp"
+#include "JsonHelpers.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <vector>
@@ -27,21 +28,25 @@ bool pointInPolygon(double px, double py, const std::vector<std::pair<double, do
 
 std::vector<PathBufferCircle> generatePathBuffers(const json& path, double bufferR) {
     std::vector<PathBufferCircle> zones;
-    auto wps = path["waypoints"];
-    for (auto& wp : wps) {
-        double x = wp["x"].get<double>();
-        double y = wp["y"].get<double>();
-        zones.push_back({x, y, bufferR});
+
+    std::vector<std::pair<double, double>> points;
+    for (const auto& wp : json_helpers::json_array_or_empty(path, "waypoints")) {
+        auto x = json_helpers::try_json_field<double>(wp, "x");
+        auto y = json_helpers::try_json_field<double>(wp, "y");
+        if (!x || !y) continue;
+        points.emplace_back(*x, *y);
+        zones.push_back({*x, *y, bufferR});
     }
-    for (size_t i = 1; i < wps.size(); i++) {
-        double px = wps[i - 1]["x"].get<double>();
-        double py = wps[i - 1]["y"].get<double>();
-        double cx = wps[i]["x"].get<double>();
-        double cy = wps[i]["y"].get<double>();
-        double segLen = std::hypot(cx - px, cy - py);
-        int steps = static_cast<int>(std::ceil(segLen / (bufferR * 0.6)));
+
+    for (size_t i = 1; i < points.size(); i++) {
+        const double px = points[i - 1].first;
+        const double py = points[i - 1].second;
+        const double cx = points[i].first;
+        const double cy = points[i].second;
+        const double segLen = std::hypot(cx - px, cy - py);
+        const int steps = static_cast<int>(std::ceil(segLen / (bufferR * 0.6)));
         for (int s = 1; s < steps; s++) {
-            double t = static_cast<double>(s) / steps;
+            const double t = static_cast<double>(s) / steps;
             zones.push_back({px + (cx - px) * t, py + (cy - py) * t, bufferR});
         }
     }
@@ -50,10 +55,11 @@ std::vector<PathBufferCircle> generatePathBuffers(const json& path, double buffe
 
 static void parseVertices(const json& zone, std::vector<std::pair<double, double>>& verts) {
     verts.clear();
-    if (!zone.contains("vertices") || !zone["vertices"].is_array()) return;
-    for (auto& v : zone["vertices"]) {
-        if (!v.is_object() || !v.contains("x") || !v.contains("y")) continue;
-        verts.emplace_back(v["x"].get<double>(), v["y"].get<double>());
+    for (const auto& v : json_helpers::json_array_or_empty(zone, "vertices")) {
+        auto x = json_helpers::try_json_field<double>(v, "x");
+        auto y = json_helpers::try_json_field<double>(v, "y");
+        if (!x || !y) continue;
+        verts.emplace_back(*x, *y);
     }
 }
 
@@ -144,28 +150,30 @@ PlacementValidationResult validateTDPlacement(
     }
 
     // 2. Check map exclusion zones (server data is normalized 0..1).
-    if (map_metadata.contains("exclusion_zones") &&
-        map_metadata["exclusion_zones"].is_array()) {
-        for (auto& zone : map_metadata["exclusion_zones"]) {
-            std::string type = zone.value("type", "");
-            if (type == "circle") {
-                double cx = zone.value("center_x", 0.0) * k_td_board_width;
-                double cy = zone.value("center_y", 0.0) * k_td_board_height;
-                double r = zone.value("radius", 0.0) * k_td_board_width;
-                if (pointInCircle(logical_x, logical_y, cx, cy, r)) {
-                    return {false, "Placement inside exclusion zone"};
-                }
-            } else if (type == "polygon" && zone.contains("vertices")) {
-                std::vector<std::pair<double, double>> verts;
-                parseVertices(zone, verts);
-                for (auto& v : verts) {
-                    v.first *= k_td_board_width;
-                    v.second *= k_td_board_height;
-                }
-                if (verts.size() >= 3 &&
-                    pointInPolygon(logical_x, logical_y, verts)) {
-                    return {false, "Placement inside exclusion zone"};
-                }
+    for (const auto& zone : json_helpers::json_array_or_empty(map_metadata, "exclusion_zones")) {
+        if (!zone.is_object()) continue;
+
+        const std::string type = json_helpers::json_string_or_empty(zone, "type");
+        if (type == "circle") {
+            const double cx = json_helpers::json_field_or_default<double>(zone, "center_x", 0.0) *
+                              k_td_board_width;
+            const double cy = json_helpers::json_field_or_default<double>(zone, "center_y", 0.0) *
+                              k_td_board_height;
+            const double r = json_helpers::json_field_or_default<double>(zone, "radius", 0.0) *
+                             k_td_board_width;
+            if (pointInCircle(logical_x, logical_y, cx, cy, r)) {
+                return {false, "Placement inside exclusion zone"};
+            }
+        } else if (type == "polygon") {
+            std::vector<std::pair<double, double>> verts;
+            parseVertices(zone, verts);
+            for (auto& v : verts) {
+                v.first *= k_td_board_width;
+                v.second *= k_td_board_height;
+            }
+            if (verts.size() >= 3 &&
+                pointInPolygon(logical_x, logical_y, verts)) {
+                return {false, "Placement inside exclusion zone"};
             }
         }
     }
@@ -173,75 +181,86 @@ PlacementValidationResult validateTDPlacement(
     // 3. Check sampled path buffers (normalized waypoints → board units).
     constexpr double bufferR = 30.0;
     constexpr double path_clearance_tolerance = 0.001;
-    if (map_metadata.contains("paths") && map_metadata["paths"].is_array()) {
-        for (auto& path : map_metadata["paths"]) {
-            if (!path.is_object() || !path.contains("waypoints") ||
-                !path["waypoints"].is_array()) {
-                continue;
-            }
-            json scaled_path = path;
-            for (auto& wp : scaled_path["waypoints"]) {
-                if (!wp.is_object() || !wp.contains("x") || !wp.contains("y")) {
-                    continue;
-                }
-                wp["x"] = wp["x"].get<double>() * k_td_board_width;
-                wp["y"] = wp["y"].get<double>() * k_td_board_height;
-            }
-            auto buffers = generatePathBuffers(scaled_path, bufferR);
-            for (auto& pb : buffers) {
-                const double effectiveR = rule->path_clearance.has_value()
-                    ? std::max(0.0, *rule->path_clearance - path_clearance_tolerance)
-                    : std::max(pb.r, rule->exclusion_radius / 2.0);
-                if (pointInCircle(logical_x, logical_y, pb.cx, pb.cy, effectiveR)) {
-                    return {false, "Placement blocked by path buffer"};
-                }
+    for (const auto& path : json_helpers::json_array_or_empty(map_metadata, "paths")) {
+        if (!path.is_object()) continue;
+
+        json scaled_path = json::object();
+        json scaled_waypoints = json::array();
+        for (const auto& wp : json_helpers::json_array_or_empty(path, "waypoints")) {
+            auto wx = json_helpers::try_json_field<double>(wp, "x");
+            auto wy = json_helpers::try_json_field<double>(wp, "y");
+            if (!wx || !wy) continue;
+            scaled_waypoints.push_back({
+                {"x", *wx * k_td_board_width},
+                {"y", *wy * k_td_board_height}
+            });
+        }
+        if (scaled_waypoints.size() < 2) continue;
+        scaled_path["waypoints"] = std::move(scaled_waypoints);
+
+        for (const auto& pb : generatePathBuffers(scaled_path, bufferR)) {
+            const double effectiveR = rule->path_clearance.has_value()
+                ? std::max(0.0, *rule->path_clearance - path_clearance_tolerance)
+                : std::max(pb.r, rule->exclusion_radius / 2.0);
+            if (pointInCircle(logical_x, logical_y, pb.cx, pb.cy, effectiveR)) {
+                return {false, "Placement blocked by path buffer"};
             }
         }
     }
 
     // 4. Check overlap with other placed combatants (same client geometry).
-    if (client_placements.is_array()) {
-        for (auto& p : client_placements) {
-            if (!p.is_object()) continue;
-            std::string pid = p.value("id", "");
-            if (pid == exclude_id) continue;
-            std::string other_config_id = p.value("config_id", "");
-            const auto other_rule = lookup_td_placement_rule(
-                towers_config, units_config, other_config_id);
-            if (!other_rule.has_value()) continue;
+    bool overlaps_existing = false;
+    json_helpers::for_each_json_object(client_placements, [&](const json& p) {
+        if (overlaps_existing) return;
 
-            double px = p.value("x", 0.0);
-            double py = p.value("y", 0.0);
-            double other_logical_x = 0.0;
-            double other_logical_y = 0.0;
-            td_logical_point(px, py, *other_rule, other_logical_x, other_logical_y);
-            const double combinedR = std::max(
-                other_rule->exclusion_radius, rule->exclusion_radius);
-            if (combinedR > 0.0 &&
-                std::hypot(other_logical_x - logical_x,
-                           other_logical_y - logical_y) < combinedR) {
-                return {false, "Placement overlaps existing unit"};
-            }
+        const std::string pid = json_helpers::json_string_or_empty(p, "id");
+        if (pid == exclude_id) return;
+
+        const std::string other_config_id =
+            json_helpers::json_string_or_empty(p, "config_id");
+        const auto other_rule = lookup_td_placement_rule(
+            towers_config, units_config, other_config_id);
+        if (!other_rule.has_value()) return;
+
+        const double px = json_helpers::json_field_or_default<double>(p, "x", 0.0);
+        const double py = json_helpers::json_field_or_default<double>(p, "y", 0.0);
+        double other_logical_x = 0.0;
+        double other_logical_y = 0.0;
+        td_logical_point(px, py, *other_rule, other_logical_x, other_logical_y);
+        const double combinedR = std::max(
+            other_rule->exclusion_radius, rule->exclusion_radius);
+        if (combinedR > 0.0 &&
+            std::hypot(other_logical_x - logical_x,
+                       other_logical_y - logical_y) < combinedR) {
+            overlaps_existing = true;
         }
+    });
+
+    if (overlaps_existing) {
+        return {false, "Placement overlaps existing unit"};
     }
 
     return {true, ""};
 }
 
 double getPlacementCost(const json& towers, const json& units, const std::string& config_id) {
+    if (config_id.empty()) return 0.0;
+
+    auto catalog_cost = [&](const json& configs, const char* category) -> double {
+        if (!configs.is_object()) return 0.0;
+        const auto category_it = configs.find(category);
+        if (category_it == configs.end() || !category_it->is_object()) return 0.0;
+        const auto entry_it = category_it->find(config_id);
+        if (entry_it == category_it->end() || !entry_it->is_object()) return 0.0;
+
+        const json costs = json_helpers::json_array_or_empty(*entry_it, "cost");
+        if (costs.empty() || !costs[0].is_object()) return 0.0;
+        return json_helpers::json_field_or_default<double>(costs[0], "gold", 0.0);
+    };
+
     // Match the client's merged catalog lookup (units override towers when an
     // id appears in both).
-    if (units.contains("units") && units["units"].contains(config_id)) {
-        auto& entry = units["units"][config_id];
-        if (entry.contains("cost") && entry["cost"].is_array() && !entry["cost"].empty()) {
-            return entry["cost"][0].value("gold", 0);
-        }
-    }
-    if (towers.contains("towers") && towers["towers"].contains(config_id)) {
-        auto& entry = towers["towers"][config_id];
-        if (entry.contains("cost") && entry["cost"].is_array() && !entry["cost"].empty()) {
-            return entry["cost"][0].value("gold", 0);
-        }
-    }
-    return 0.0;
+    const double unit_cost = catalog_cost(units, "units");
+    if (unit_cost != 0.0) return unit_cost;
+    return catalog_cost(towers, "towers");
 }

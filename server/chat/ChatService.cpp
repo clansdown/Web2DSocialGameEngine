@@ -13,6 +13,7 @@
 #include "AvatarUrl.hpp"
 #include "Database.hpp"
 #include "GameConfigCache.hpp"
+#include "JsonHelpers.hpp"
 #include "MonthlyPass.hpp"
 #include "TextManager.hpp"
 #include "Visibility.hpp"
@@ -2014,15 +2015,20 @@ json ChatService::set_settings(int64_t character_id, const std::string& chat_id,
     auto& db = ChatDB::instance().db();
     int64_t change_id = ChatDB::instance().allocate_change_id();
     if (body.contains("sticky")) {
+        const bool sticky =
+            json_helpers::json_field_or_default<bool>(body, "sticky", false);
         db << "UPDATE chat_members SET sticky = ?, change_id = ? WHERE chat_id = ? AND character_id = ?;"
-           << (body["sticky"].get<bool>() ? 1 : 0) << change_id << chat_id << character_id;
+           << (sticky ? 1 : 0) << change_id << chat_id << character_id;
     }
     if (body.contains("muted")) {
+        const bool muted =
+            json_helpers::json_field_or_default<bool>(body, "muted", false);
         db << "UPDATE chat_members SET muted = ?, change_id = ? WHERE chat_id = ? AND character_id = ?;"
-           << (body["muted"].get<bool>() ? 1 : 0) << change_id << chat_id << character_id;
+           << (muted ? 1 : 0) << change_id << chat_id << character_id;
     }
     if (body.contains("notify_level")) {
-        std::string level = body["notify_level"].get<std::string>();
+        const std::string level =
+            json_helpers::json_string_or_empty(body, "notify_level");
         if (level != "all" && level != "mentions" && level != "none") {
             throw chat_error("invalid_notify_level");
         }
@@ -2719,10 +2725,12 @@ json ChatService::get_push_preferences(int64_t character_id) {
 }
 
 json ChatService::subscribe_push(int64_t character_id, const json& body) {
-    const std::string endpoint = body.value("endpoint", std::string());
-    const std::string p256dh = body.value("p256dh", std::string());
-    const std::string auth = body.value("auth", std::string());
-    const bool send_test = body.value("send_test", false);
+    const std::string endpoint =
+        json_helpers::json_string_or_empty(body, "endpoint");
+    const std::string p256dh = json_helpers::json_string_or_empty(body, "p256dh");
+    const std::string auth = json_helpers::json_string_or_empty(body, "auth");
+    const bool send_test =
+        json_helpers::json_field_or_default<bool>(body, "send_test", false);
     if (endpoint.empty() || p256dh.empty() || auth.empty()) {
         throw chat_error("invalid_subscription");
     }
@@ -3511,7 +3519,8 @@ json ChatService::get_moderation_log(int64_t character_id, const json& filter) {
     (void)character_id;
     auto& db = ChatDB::instance().db();
     json out = json::array();
-    std::string chat_filter = filter.value("chat_id", std::string(""));
+    std::string chat_filter =
+        json_helpers::json_string_or_empty(filter, "chat_id");
     if (!chat_filter.empty()) {
         db << "SELECT id, created_at, COALESCE(actor_character_id, 0), action, COALESCE(chat_id, ''), "
               "COALESCE(target_character_id, 0), COALESCE(payload, '') FROM moderation_log "
@@ -3676,8 +3685,10 @@ json ChatService::get_identity_history(int64_t admin_character_id, int64_t targe
 }
 
 json ChatService::admin_lock_identity(int64_t admin_character_id, const json& body) {
-    if (!body.contains("character_id")) throw chat_error("character_id_required");
-    int64_t target = body["character_id"].get<int64_t>();
+    const auto target_opt =
+        json_helpers::try_json_field<int64_t>(body, "character_id");
+    if (!target_opt) throw chat_error("character_id_required");
+    const int64_t target = *target_opt;
     if (!character_exists(target)) throw chat_error("character_not_found");
 
     auto& gdb = Database::getInstance().gameDB();
@@ -3695,11 +3706,16 @@ json ChatService::admin_lock_identity(int64_t admin_character_id, const json& bo
                avatar_custom = std::move(ac);
            };
 
-    std::string revert_to = body.value("revert_to", std::string("safe"));
-    bool revert_name = body.value("revert_name", false);
-    bool revert_avatar = body.value("revert_avatar", false);
-    bool lock_name = body.value("lock_name", false);
-    bool lock_avatar = body.value("lock_avatar", false);
+    std::string revert_to = json_helpers::json_field_or_default<std::string>(
+        body, "revert_to", "safe");
+    const bool revert_name =
+        json_helpers::json_field_or_default<bool>(body, "revert_name", false);
+    const bool revert_avatar =
+        json_helpers::json_field_or_default<bool>(body, "revert_avatar", false);
+    const bool lock_name =
+        json_helpers::json_field_or_default<bool>(body, "lock_name", false);
+    const bool lock_avatar =
+        json_helpers::json_field_or_default<bool>(body, "lock_avatar", false);
 
     if (revert_name) {
         std::string prior = latest_identity_history(gdb, target, "name");

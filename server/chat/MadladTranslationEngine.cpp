@@ -1,4 +1,5 @@
 #include "chat/MadladTranslationEngine.hpp"
+#include "JsonHelpers.hpp"
 
 #include <curl/curl.h>
 
@@ -66,11 +67,13 @@ std::optional<translation_result> MadladTranslationEngine::translate(
         return std::nullopt;
     }
     const auto& row = (*response)["results"][0];
+    if (!row.is_object()) return std::nullopt;
     translation_result out;
-    out.id = row.value("id", request.id);
-    out.translated_text = row.value("translated_text", std::string());
-    out.detected_source_language = row.value("detected_source_language", std::string());
-    out.confidence = row.value("confidence", 0.0);
+    out.id = json_helpers::json_field_or_default<std::string>(row, "id", request.id);
+    out.translated_text = json_helpers::json_string_or_empty(row, "translated_text");
+    out.detected_source_language =
+        json_helpers::json_string_or_empty(row, "detected_source_language");
+    out.confidence = json_helpers::json_field_or_default<double>(row, "confidence", 0.0);
     out.ok = !out.translated_text.empty();
     if (!out.ok) return std::nullopt;
     return out;
@@ -98,11 +101,11 @@ std::vector<translation_result> MadladTranslationEngine::translate_many(
     for (const auto& row : (*response)["results"]) {
         if (!row.is_object()) continue;
         translation_result result;
-        result.id = row.value("id", std::string());
-        result.translated_text = row.value("translated_text", std::string());
+        result.id = json_helpers::json_string_or_empty(row, "id");
+        result.translated_text = json_helpers::json_string_or_empty(row, "translated_text");
         result.detected_source_language =
-            row.value("detected_source_language", std::string());
-        result.confidence = row.value("confidence", 0.0);
+            json_helpers::json_string_or_empty(row, "detected_source_language");
+        result.confidence = json_helpers::json_field_or_default<double>(row, "confidence", 0.0);
         result.ok = !result.translated_text.empty();
         if (result.ok) out.push_back(std::move(result));
     }

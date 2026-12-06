@@ -5,6 +5,7 @@
 
 #include "Database.hpp"
 #include "GameConfigCache.hpp"
+#include "JsonHelpers.hpp"
 #include "staff/StaffActionEngine.hpp"
 #include "staff/StaffAuth.hpp"
 #include "staff/StaffStore.hpp"
@@ -170,9 +171,11 @@ ApiResponse handle_staff_list_invitation_codes(
 
     if (settings.mode != registration_mode::off) {
         invitation_code_filter filter;
-        filter.status = body.value("status", std::string("all"));
-        filter.created_by_kind = body.value("created_by_kind", std::string());
-        filter.query = body.value("query", std::string());
+        filter.status = json_helpers::json_field_or_default<std::string>(
+            body, "status", "all");
+        filter.created_by_kind =
+            json_helpers::json_string_or_empty(body, "created_by_kind");
+        filter.query = json_helpers::json_string_or_empty(body, "query");
         filter.limit = body.value("limit", 100);
         filter.offset = body.value("offset", 0);
         for (const auto& record : InvitationStore::instance().list_all(filter)) {
@@ -213,7 +216,7 @@ ApiResponse handle_staff_create_invitation_code(
     request.action_type = "registration.invite_generate";
     request.target_type = "invitation_code";
     request.target_id = draft.id;
-    request.reason = body.value("reason", std::string());
+    request.reason = json_helpers::json_string_or_empty(body, "reason");
     request.parameters = {{"code", draft.code}};
 
     const staff::staff_action_result result =
@@ -252,11 +255,12 @@ ApiResponse handle_staff_revoke_invitation_code(
         return response;
     }
 
-    const std::string code_id = body.value("code_id", std::string());
-    if (code_id.empty()) {
+    const auto code_id_opt = json_helpers::try_json_field<std::string>(body, "code_id");
+    if (!code_id_opt || code_id_opt->empty()) {
         response.error = "code_id required";
         return response;
     }
+    const std::string code_id = *code_id_opt;
     const auto existing = InvitationStore::instance().find_by_id(code_id);
     if (!existing) {
         response.error = "invitation_code_not_found";
@@ -267,7 +271,7 @@ ApiResponse handle_staff_revoke_invitation_code(
     request.action_type = "registration.invite_revoke";
     request.target_type = "invitation_code";
     request.target_id = code_id;
-    request.reason = body.value("reason", std::string());
+    request.reason = json_helpers::json_string_or_empty(body, "reason");
     request.parameters = {{"code_id", code_id}};
 
     const staff::staff_action_result result =

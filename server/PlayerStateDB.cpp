@@ -1,4 +1,5 @@
 #include "PlayerStateDB.hpp"
+#include "JsonHelpers.hpp"
 #include <iostream>
 #include <chrono>
 
@@ -566,7 +567,7 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
                     found = true;
                 };
             if (!found || serialized.empty()) return nlohmann::json();
-            return nlohmann::json::parse(serialized);
+            return json_helpers::parse_json_or(serialized, nlohmann::json());
         } catch (const std::exception& e) {
             std::cerr << "[PlayerStateDB] Failed to load spawn schedule for session "
                       << session_id << ": " << e.what() << std::endl;
@@ -609,11 +610,8 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
                 row.started_at = started_at;
                 row.last_activity = last_activity;
                 row.state = state;
-                try {
-                    row.session_json = nlohmann::json::parse(session_json_str);
-                } catch (...) {
-                    row.session_json = nlohmann::json::object();
-                }
+                row.session_json =
+                    json_helpers::parse_json_object_or_empty(session_json_str);
                 found = true;
             };
 
@@ -638,11 +636,8 @@ void set_barony_left_at(sqlite::database& db, int character_id, int64_t timestam
                 row.started_at = started_at;
                 row.last_activity = last_activity;
                 row.state = state;
-                try {
-                    row.session_json = nlohmann::json::parse(session_json_str);
-                } catch (...) {
-                    row.session_json = nlohmann::json::object();
-                }
+                row.session_json =
+                    json_helpers::parse_json_object_or_empty(session_json_str);
                 found = true;
             };
 

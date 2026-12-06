@@ -118,6 +118,24 @@ target_include_directories(notification_text_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
+# Pure null-safe JSON field/collection helper test. No database or network.
+add_executable(json_helpers_test JsonHelpersTest.cpp)
+target_include_directories(json_helpers_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/nlohmann"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+# Pure Tower Defense placement/gold diff regression test.
+add_executable(td_gold_calculator_test
+    TDGoldCalculatorTest.cpp
+    TDGoldCalculator.cpp
+    TDPlacementValidator.cpp
+)
+target_include_directories(td_gold_calculator_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/nlohmann"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
 # Staff grant/revoke CLI. It only needs the database layer and staff store.
 add_executable(staff_admin StaffAdminMain.cpp init_db.cpp db/Schema.cpp staff/StaffStore.cpp staff/StaffAuth.cpp)
 target_include_directories(staff_admin PRIVATE

@@ -1,4 +1,5 @@
 #include "CombatCodec.hpp"
+#include "JsonHelpers.hpp"
 #include <cstdio>
 
 namespace combat {
@@ -190,13 +191,12 @@ std::string json_codec::serialize_message(const combat_message& msg) const {
 
 combat_message json_codec::deserialize_message(std::string_view wire) const {
     combat_message msg;
-    nlohmann::json j = nlohmann::json::parse(wire, nullptr, true, true);
-    msg.type = j.value("type", "");
-    msg.match_id = j.value("match_id", "");
-    msg.tick = j.value("tick", static_cast<int64_t>(-1));
-    if (j.contains("payload") && j["payload"].is_object()) {
-        msg.json_payload = j["payload"];
-    }
+    const nlohmann::json j =
+        json_helpers::parse_json_object_or_empty(std::string(wire));
+    msg.type = json_helpers::json_string_or_empty(j, "type");
+    msg.match_id = json_helpers::json_string_or_empty(j, "match_id");
+    msg.tick = json_helpers::json_field_or_default<int64_t>(j, "tick", -1);
+    msg.json_payload = json_helpers::json_object_or_empty(j, "payload");
     return msg;
 }
 

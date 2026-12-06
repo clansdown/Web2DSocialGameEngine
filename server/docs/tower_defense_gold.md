@@ -63,6 +63,11 @@ next wave's baseline.
 
 ## Completion bounty
 
+Completion field parsing is null-safe. Request ids, counts, placements, persisted
+placements, pinned map JSON, and placement/map fields use
+`server/JsonHelpers.hpp`; a config `"becomes": null` means "no upgrade" and
+falls back to the full new placement cost rather than throwing.
+
 Completion reports are idempotent. The client sends a stable `request_id` and
 the server stores the successful response in `game_sessions.last_td_response`
 alongside `last_td_request_id`. A retry with the same id returns that response

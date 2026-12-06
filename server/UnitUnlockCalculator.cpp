@@ -1,5 +1,6 @@
 #include "UnitUnlockCalculator.hpp"
 #include "GameConfigCache.hpp"
+#include "JsonHelpers.hpp"
 #include <iostream>
 
 void UnitUnlockCalculator::grant_starting_unlocks(
@@ -26,22 +27,20 @@ void UnitUnlockCalculator::grant_starting_unlocks(
 
     const auto& starting = unlocks_config["starting"];
 
-    if (starting.contains("units")) {
-        for (const auto& unit_id : starting["units"]) {
-            db << "INSERT OR IGNORE INTO td_player_unlocks "
-                  "(character_id, item_type, item_id, unlocked_at) "
-                  "VALUES (?, 'unit', ?, ?);"
-               << character_id << unit_id.get<std::string>() << timestamp;
-        }
+    for (const auto& unit_id : json_helpers::json_array_or_empty(starting, "units")) {
+        if (!unit_id.is_string()) continue;
+        db << "INSERT OR IGNORE INTO td_player_unlocks "
+              "(character_id, item_type, item_id, unlocked_at) "
+              "VALUES (?, 'unit', ?, ?);"
+           << character_id << unit_id.get<std::string>() << timestamp;
     }
 
-    if (starting.contains("towers")) {
-        for (const auto& tower_id : starting["towers"]) {
-            db << "INSERT OR IGNORE INTO td_player_unlocks "
-                  "(character_id, item_type, item_id, unlocked_at) "
-                  "VALUES (?, 'tower', ?, ?);"
-               << character_id << tower_id.get<std::string>() << timestamp;
-        }
+    for (const auto& tower_id : json_helpers::json_array_or_empty(starting, "towers")) {
+        if (!tower_id.is_string()) continue;
+        db << "INSERT OR IGNORE INTO td_player_unlocks "
+              "(character_id, item_type, item_id, unlocked_at) "
+              "VALUES (?, 'tower', ?, ?);"
+           << character_id << tower_id.get<std::string>() << timestamp;
     }
 }
 
@@ -84,14 +83,18 @@ nlohmann::json UnitUnlockCalculator::check_and_grant_milestones(
         return new_unlocks;
     }
 
-    for (const auto& milestone : unlocks_config["milestones"]) {
-        const auto& condition = milestone["condition"];
-        std::string condition_type = condition.value("type", "");
+    for (const auto& milestone : json_helpers::json_array_or_empty(unlocks_config, "milestones")) {
+        if (!milestone.is_object()) continue;
+
+        const auto condition = json_helpers::json_object_or_empty(milestone, "condition");
+        const std::string condition_type =
+            json_helpers::json_string_or_empty(condition, "type");
 
         bool met = false;
 
         if (condition_type == "levels_completed") {
-            int required = condition.value("count", 0);
+            const int required =
+                json_helpers::json_field_or_default<int>(condition, "count", 0);
             met = (completed_count >= required);
         }
 
@@ -114,16 +117,15 @@ nlohmann::json UnitUnlockCalculator::check_and_grant_milestones(
             }
         };
 
-        if (milestone["reward"].contains("units")) {
-            for (const auto& unit_id : milestone["reward"]["units"]) {
-                check_item("unit", unit_id.get<std::string>());
-            }
+        const auto reward = json_helpers::json_object_or_empty(milestone, "reward");
+        for (const auto& unit_id : json_helpers::json_array_or_empty(reward, "units")) {
+            if (!unit_id.is_string()) continue;
+            check_item("unit", unit_id.get<std::string>());
         }
 
-        if (milestone["reward"].contains("towers")) {
-            for (const auto& tower_id : milestone["reward"]["towers"]) {
-                check_item("tower", tower_id.get<std::string>());
-            }
+        for (const auto& tower_id : json_helpers::json_array_or_empty(reward, "towers")) {
+            if (!tower_id.is_string()) continue;
+            check_item("tower", tower_id.get<std::string>());
         }
 
         // Grant any newly discovered items

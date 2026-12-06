@@ -48,6 +48,7 @@ server/
 ├── main.cpp                  # routes, handlers, startup/shutdown
 ├── init_db.cpp               # schema bootstrap (PostgreSQL baseline)
 ├── Database.hpp              # four logical DB handles
+├── JsonHelpers.hpp           # null-safe nlohmann::json field helpers
 ├── db/
 │   ├── Database.hpp          # value/error/result/row concepts + transaction
 │   ├── PostgresConnection.*  # libpq implementation of connection_like

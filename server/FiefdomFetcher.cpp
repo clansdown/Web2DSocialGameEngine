@@ -1,5 +1,6 @@
 #include "FiefdomFetcher.hpp"
 #include "Database.hpp"
+#include "JsonHelpers.hpp"
 #include <iostream>
 #include <cctype>
 #include <algorithm>
@@ -49,10 +50,9 @@ std::optional<FiefdomData> fetchFiefdomById(
         fiefdom.morale = morale;
         fiefdom.last_update_time = last_update_time;
         fiefdom.manor_level = manor_level;
-        try { fiefdom.import_settings = nlohmann::json::parse(import_settings_str); }
-        catch (...) { fiefdom.import_settings = nlohmann::json::object(); }
-        try { fiefdom.reserves = nlohmann::json::parse(reserves_str); }
-        catch (...) { fiefdom.reserves = nlohmann::json::object(); }
+        fiefdom.import_settings =
+            json_helpers::parse_json_object_or_empty(import_settings_str);
+        fiefdom.reserves = json_helpers::parse_json_object_or_empty(reserves_str);
         found = true;
     };
     
@@ -117,8 +117,8 @@ std::vector<BuildingData> fetchFiefdomBuildings(int fiefdom_id) {
            building.action_start_ts = action_start_ts;
            building.action_tag = action_tag;
            building.pond_type = pond_type;
-           try { building.output_rates = nlohmann::json::parse(output_rates_str); }
-           catch (...) { building.output_rates = nlohmann::json::object(); }
+           building.output_rates =
+               json_helpers::parse_json_object_or_empty(output_rates_str);
            buildings.push_back(building);
        };
 

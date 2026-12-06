@@ -1,4 +1,5 @@
 #include "CombatMatch.hpp"
+#include "JsonHelpers.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -298,7 +299,7 @@ void combat_match::inject_scripted_for_tick() {
            scripted_commands_.front().value("tick", (int64_t)-1) <= t) {
         combat_command cmd;
         cmd.player_id = scripted_commands_.front().value("player_id", (int64_t)0);
-        cmd.type = scripted_commands_.front().value("type", std::string());
+        cmd.type = json_helpers::json_string_or_empty(scripted_commands_.front(), "type");
         cmd.payload = scripted_commands_.front().value("payload", nlohmann::json::object());
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -959,7 +960,8 @@ bool combat_match::try_start_construct(const combat_command& cmd) {
     if (!config_.structures.contains("structures") || !config_.structures["structures"].is_object()) {
         return false;
     }
-    const std::string type = cmd.payload.value("structure_type", "");
+    const std::string type =
+        json_helpers::json_string_or_empty(cmd.payload, "structure_type");
     if (type.empty()) return false;
     const auto& defs = config_.structures["structures"];
     if (!defs.contains(type) || !defs[type].is_object()) return false;
@@ -970,8 +972,8 @@ bool combat_match::try_start_construct(const combat_command& cmd) {
             if (id.is_number_integer()) unit_ids.push_back(id.get<int64_t>());
         }
     }
-    double x = cmd.payload.value("x", -1.0);
-    double y = cmd.payload.value("y", -1.0);
+    double x = json_helpers::json_field_or_default<double>(cmd.payload, "x", -1.0);
+    double y = json_helpers::json_field_or_default<double>(cmd.payload, "y", -1.0);
     if (unit_ids.empty() || x < 0.0 || y < 0.0) return false;
     x = std::clamp(x, 0.0, 1.0);
     y = std::clamp(y, 0.0, 1.0);
@@ -1252,8 +1254,10 @@ std::pair<double, double> combat_match::formation_offset(const std::string& form
 
 void combat_match::apply_formation_command(const combat_command& cmd) {
     std::lock_guard<std::mutex> lock(units_mutex_);
-    const std::string id = cmd.payload.value("formation_id", "");
-    const double rotation = cmd.payload.value("rotation", 0.0);
+    const std::string id =
+        json_helpers::json_string_or_empty(cmd.payload, "formation_id");
+    const double rotation =
+        json_helpers::json_field_or_default<double>(cmd.payload, "rotation", 0.0);
     if (id.empty() || id == "none") {
         active_formations_.erase(cmd.player_id);
     } else {
@@ -1277,12 +1281,15 @@ void combat_match::apply_command(combat_command cmd) {
         return ids;
     };
 
-    const bool queued = cmd.payload.value("queued", false);
+    const bool queued =
+        json_helpers::json_field_or_default<bool>(cmd.payload, "queued", false);
 
     if (cmd.type == "move" || cmd.type == "attack_move" || cmd.type == "patrol") {
         const auto unit_ids = parse_ids();
-        double tx = cmd.payload.value("target_x", -1.0);
-        double ty = cmd.payload.value("target_y", -1.0);
+        double tx =
+            json_helpers::json_field_or_default<double>(cmd.payload, "target_x", -1.0);
+        double ty =
+            json_helpers::json_field_or_default<double>(cmd.payload, "target_y", -1.0);
         if (unit_ids.empty() || tx < 0.0 || ty < 0.0) return;
         tx = std::clamp(tx, 0.0, 1.0);
         ty = std::clamp(ty, 0.0, 1.0);
@@ -1346,7 +1353,8 @@ void combat_match::apply_command(combat_command cmd) {
         apply_formation_command(cmd);
     } else if (cmd.type == "attack") {
         const auto unit_ids = parse_ids();
-        const int64_t target_unit_id = cmd.payload.value("target_unit_id", static_cast<int64_t>(0));
+        const int64_t target_unit_id =
+            json_helpers::json_field_or_default<int64_t>(cmd.payload, "target_unit_id", 0);
         const bool has_ground = cmd.payload.contains("ground_x") && cmd.payload.contains("ground_y");
         std::lock_guard<std::mutex> lock(units_mutex_);
         for (int64_t id : unit_ids) {
@@ -1358,15 +1366,19 @@ void combat_match::apply_command(combat_command cmd) {
             combat_order order;
             if (has_ground && u.stats.is_aoe) {
                 order.type = combat_order_type::attack_ground;   // Lob (M5)
-                order.target_x = cmd.payload.value("ground_x", 0.5);
-                order.target_y = cmd.payload.value("ground_y", 0.5);
+                order.target_x =
+                    json_helpers::json_field_or_default<double>(cmd.payload, "ground_x", 0.5);
+                order.target_y =
+                    json_helpers::json_field_or_default<double>(cmd.payload, "ground_y", 0.5);
             } else if (target_unit_id != 0) {
                 order.type = combat_order_type::attack_unit;
                 order.target_unit_id = target_unit_id;
             } else {
                 order.type = combat_order_type::attack_move;
-                order.target_x = cmd.payload.value("target_x", 0.5);
-                order.target_y = cmd.payload.value("target_y", 0.5);
+                order.target_x =
+                    json_helpers::json_field_or_default<double>(cmd.payload, "target_x", 0.5);
+                order.target_y =
+                    json_helpers::json_field_or_default<double>(cmd.payload, "target_y", 0.5);
             }
             order.queued = queued;
             issue_order(u, order);
@@ -1401,7 +1413,8 @@ void combat_match::apply_command(combat_command cmd) {
         }
     } else if (cmd.type == "stance") {
         const auto unit_ids = parse_ids();
-        const std::string stance = cmd.payload.value("stance", "defensive");
+        const std::string stance =
+            json_helpers::json_field_or_default<std::string>(cmd.payload, "stance", "defensive");
         if (stance != "aggressive" && stance != "defensive" && stance != "hold") return;
         std::lock_guard<std::mutex> lock(units_mutex_);
         for (int64_t id : unit_ids) {
@@ -1421,12 +1434,15 @@ void combat_match::apply_command(combat_command cmd) {
         std::lock_guard<std::mutex> lock(units_mutex_);
         if (phase_.load() != match_phase::deploy) return;
         const auto unit_ids = parse_ids();
-        double tx = cmd.payload.value("x", -1.0);
-        double ty = cmd.payload.value("y", -1.0);
+        double tx =
+            json_helpers::json_field_or_default<double>(cmd.payload, "x", -1.0);
+        double ty =
+            json_helpers::json_field_or_default<double>(cmd.payload, "y", -1.0);
         if (unit_ids.empty() || tx < 0.0 || ty < 0.0) return;
         tx = std::clamp(tx, 0.0, 1.0);
         ty = std::clamp(ty, 0.0, 1.0);
-        double facing = cmd.payload.value("facing", -999.0);   // -999 = use camp default
+        double facing =
+            json_helpers::json_field_or_default<double>(cmd.payload, "facing", -999.0);
         int team = -1;
         // Deploy spacing uses the largest body among the units being placed so
         // big units (e.g. trolls) don't stack at placement.
@@ -1515,7 +1531,7 @@ void combat_match::apply_command(combat_command cmd) {
     } else if (cmd.type == "ability") {
         std::lock_guard<std::mutex> lock(units_mutex_);
         outbox_.push_back({"ability", {{"player_id", cmd.player_id},
-                                       {"ability_id", cmd.payload.value("ability_id", "")}}});
+                                       {"ability_id", json_helpers::json_string_or_empty(cmd.payload, "ability_id")}}});
     } else if (cmd.type == "leave") {
         // Forfeit (§3.5): the player's units WITHDRAW UNWOUNDED (no casualty
         // records) and the leaver is flagged for a defeat stamp. Their
