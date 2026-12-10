@@ -205,6 +205,8 @@ hand-authored layouts:
 
 ### Campaign
 
+- Onboarding is delivered by level-scoped guided tours (`wd_first_furrow`
+  through `wd_sunn_hemp`) rather than modal intro text.
 - The Wildlands-Marche: levels 1–9, ending in the Land Patent.
 - The Great Wildlands Marche: levels 10–25, ending in the right to found a
   barony.

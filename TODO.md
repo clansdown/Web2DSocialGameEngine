@@ -13,6 +13,9 @@ and prune them once the completion is recorded in the relevant docs or commit.
 - [ ] **WD-3 — Ongoing board art review.** Verify that `map_1` reads correctly
   under non-4×4 generated boards (it has no grid lines). Add neutral or
   per-shape art only if the field does not read well.
+- [ ] **WD-4 — Assarter tour/codex translations.** Run the offline translation
+  pipeline for the new `tour_wd_*` text and the corrected plant/tool codex
+  entries.
 
 ## Chat Web Push
 

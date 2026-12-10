@@ -103,6 +103,18 @@ ApiResponse handleGetPlayerState(GameConfigCache& config_cache, const nlohmann::
                                   const std::optional<std::string>& username,
                                   const ClientInfo& client);
 
+ApiResponse handleGetTourCatalog(GameConfigCache& config_cache, const nlohmann::json& body,
+                                 const std::optional<std::string>& username,
+                                 const ClientInfo& client);
+
+ApiResponse handleGetTourProgress(GameConfigCache& config_cache, const nlohmann::json& body,
+                                  const std::optional<std::string>& username,
+                                  const ClientInfo& client);
+
+ApiResponse handleUpdateTourProgress(GameConfigCache& config_cache, const nlohmann::json& body,
+                                     const std::optional<std::string>& username,
+                                     const ClientInfo& client);
+
 ApiResponse handleStartMiniGame(GameConfigCache& config_cache, const nlohmann::json& body,
                                  const std::optional<std::string>& username,
                                  const ClientInfo& client);
@@ -394,6 +406,9 @@ inline std::unordered_map<std::string, ApiHandler> getEndpointHandlers(GameConfi
     add("updateCharacterProfile", [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleUpdateCharacterProfile(c, b, u, cl); });
     add("getGameInfo",            [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleGetGameInfo(c, b, u, cl); });
     add("getPlayerState",         [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleGetPlayerState(c, b, u, cl); });
+    add("getTourCatalog",         [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleGetTourCatalog(c, b, u, cl); });
+    add("getTourProgress",        [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleGetTourProgress(c, b, u, cl); });
+    add("updateTourProgress",     [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleUpdateTourProgress(c, b, u, cl); });
     add("startMiniGame",          [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleStartMiniGame(c, b, u, cl); });
     add("endMiniGame",            [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleEndMiniGame(c, b, u, cl); });
     add("getMiniGameConfig",      [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleGetMiniGameConfig(c, b, u, cl); });

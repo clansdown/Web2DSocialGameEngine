@@ -132,6 +132,7 @@ config_handle config_snapshot::getHeroes() const { return get("heroes.json"); }
 config_handle config_snapshot::getFiefdomOfficials() const { return get("fiefdom_officials.json"); }
 config_handle config_snapshot::getWallConfig() const { return get("wall_config.json"); }
 config_handle config_snapshot::getMiniGames() const { return get("mini_games.json"); }
+config_handle config_snapshot::getTours() const { return get("tours.json"); }
 config_handle config_snapshot::getTowerDefenseMobs() const { return get("tower_defense/mobs.json"); }
 config_handle config_snapshot::getTowerDefenseTowers() const { return get("tower_defense/towers.json"); }
 config_handle config_snapshot::getTowerDefenseUnits() const { return get("tower_defense/units.json"); }
@@ -334,6 +335,7 @@ bool GameConfigCache::initialize(const std::string& config_dir) {
         "fiefdom_officials.json",
         "wall_config.json",
         "mini_games.json",
+        "tours.json",
         "tower_defense/mobs.json",
         "tower_defense/towers.json",
         "tower_defense/units.json",

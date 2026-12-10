@@ -1,0 +1,262 @@
+# Guided Tours
+
+Ravenest builds guided tours on top of SimpleGame's tour primitive. SimpleGame
+receives live objects and rectangles; Ravenest owns the catalog, target IDs,
+text loading, progress, and auto-start policy.
+
+## Layering
+
+- **SimpleGame** — `startTour`, `TourOverlay`, target/card/camera rendering.
+- **Ravenest client tour engine** — target-ID registry, catalog/progress loading,
+  config-to-`TourStep` translation, auto-start/replay.
+- **Game data** — `game/config/tours.json` and `game/text/<lang>/tour_*.txt`.
+- **Server** — serves the catalog and stores per-character progress.
+
+No SimpleGame files are modified.
+
+## Catalog
+
+The catalog lives at `game/config/tours.json` and is loaded by
+`GameConfigCache` as `tours.json`. It participates in SIGHUP reloads and is not
+included in `getAllConfigs`; it is served by `getTourCatalog`.
+
+```json
+{
+  "tours": [
+    {
+      "id": "td_first_steps",
+      "game": "tower_defense",
+      "version": 2,
+      "priority": 100,
+      "auto_start": true,
+      "pause": false,
+      "close_on_escape": false,
+      "controls": {
+        "skip": false,
+        "labels": {
+          "back": "ui_tour_back",
+          "next": "ui_tour_next",
+          "finish": "ui_tour_finish"
+        }
+      },
+      "theme": { "accent_color": "#d8b46a" },
+      "steps": [
+        {
+          "id": "intro",
+          "text_id": "tour_td_first_steps_intro",
+          "placement": "center",
+          "interaction": "blocked",
+          "keyboard": "tour"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Fields:
+
+- `id` — lowercase snake_case, globally unique.
+- `game` — owning game ID.
+- `version` — positive integer; bumping it re-arms auto-start.
+- `priority` — higher starts first when more than one tour is eligible.
+- `auto_start` — whether the tour may start without a click.
+- `level_ids` — optional positive level IDs. When present, the tour is eligible
+  only on those levels; absent means every level of the game. The client filters
+  before auto-start and manual replay, so level mapping stays in game data.
+- `pause` — passed to SimpleGame.
+- `close_on_escape` — passed to SimpleGame; defaults true. All current tours
+  disable it so there is no hidden skip path.
+- `controls` — optional SimpleGame control visibility and button labels. Label
+  values are text IDs resolved through the text system; `skip: false` removes
+  the Skip button.
+- `theme`, `camera` — optional game-data settings.
+- `steps` — non-empty authored step array.
+
+Step fields:
+
+- `id`, `text_id`
+- `target`
+- `placement`, `interaction`, `keyboard`, `target_bounds`
+- `advance_on_target_press`, `advance_on_camera_settled`
+- `highlight`, `pointer`, `dim`, `camera`
+- `controls` — optional per-step control overrides (including label text IDs)
+
+Target descriptors:
+
+```json
+{ "kind": "target_id", "id": "td.wave_button" }
+{ "kind": "board_rect", "rect": { "x": 0, "y": 0, "width": 100, "height": 100 } }
+{ "kind": "screen_rect", "rect": { "x": 0, "y": 0, "width": 100, "height": 100 } }
+```
+
+Prefer `board_rect` for game areas. `screen_rect` is canvas-size-dependent and
+is intended only for special host geometry.
+
+## Target IDs
+
+The Ravenest client engine owns target IDs because it creates the buttons and
+widgets. Game data references those IDs; SimpleGame never sees them.
+
+Grammar:
+
+```text
+game.category[:instance]
+```
+
+Tower Defense IDs:
+
+```text
+td.board
+td.spawn_area
+td.destination_area
+td.wave_button
+td.help_button
+td.menu_button
+td.forfeit_button
+td.copper_readout
+td.lives_readout
+td.unit_picker
+td.tower_picker
+td.unit:<unit_id>
+td.tower:<tower_id>
+```
+
+Weeding IDs:
+
+```text
+wd.board
+wd.entry_edge
+wd.round_status
+wd.actions_status
+wd.forfeit_button
+wd.finish_button
+wd.tour_button
+wd.first_weed
+wd.tool:<tool_id>
+wd.crop:<crop_id>
+wd.cell:<x>_<y>
+```
+
+Static IDs are registered directly. Composite families are registered with
+`register_family`; the suffix is a game-content ID from the Weeding tool/crop
+catalog or a cell coordinate pair. The registry is per game instance and is
+cleared on teardown.
+
+The client preflights every `target_id` before auto-starting. A missing text ID
+or target ID blocks auto-start and logs the content error.
+
+## Progress
+
+`character_tour_progress` stores one row per character/tour. See
+`server/tables/character_tour_progress.md`.
+
+Status precedence:
+
+```text
+started < skipped < completed
+```
+
+`tour_version` is monotonic. A new version re-arms auto-start; a terminal row
+does not get downgraded by replay.
+
+Client policy:
+
+- mark `started` when the tour opens;
+- mark `completed`/`skipped` at terminal callbacks;
+- auto-start when no row exists, the row version is older, or the row is a
+  same-version `started` row;
+- reloading or reopening the game during a tour re-arms auto-start and restarts
+  the tour from step 1; there is no mid-tour resume;
+- only `completed`/`skipped` rows suppress auto-start for the current version;
+- always allow manual replay;
+- progress writes are best-effort and never block gameplay.
+
+## Server API
+
+- `getTourCatalog` — public catalog (optional `game` filter).
+- `getTourProgress` — authenticated per-character rows.
+- `updateTourProgress` — authenticated, catalog-validated status/version update.
+
+The server validates character ownership, status, catalog tour ID, catalog
+version bound, and step index. It cannot validate that a target ID is registered
+in a client game instance; that is the client preflight's job.
+
+## Client files
+
+```text
+client/src/lib/tours/tour_types.ts
+client/src/lib/tours/tour_catalog.ts
+client/src/lib/tours/tour_auto_start.ts
+client/src/lib/tours/tour_progress.ts
+client/src/lib/tours/tour_targets.ts
+client/src/lib/tours/tour_engine.ts
+client/src/components/GuidedTourHost.svelte
+client/src/minigames/tower_defense/td_tour_targets.ts
+client/src/minigames/weeding/wd_tour_targets.ts
+```
+
+`GuidedTourHost` is generic. It mounts `TourOverlay`, loads catalog/progress,
+filters by `level_id`, runs auto-start, exposes `start_tour()` for game replay
+controls, and exposes `has_tour_for_level()` for showing/hiding the replay
+button.
+
+## Tower Defense
+
+The TD canvas and tour overlay are wrapped in a canvas-sized relative container.
+`register_td_tour_targets` binds the TD HUD/pickers and piece families after the
+HUD is created. The host becomes ready after engine setup. Auto-start is allowed
+only while the game is in the placement phase (`!roundStarted`).
+
+`td_first_steps` disables the Skip button and Escape skip, and uses
+`ui_tour_back` / `ui_tour_next` / `ui_tour_finish` for localized control labels.
+Its step order is intro → spawn approach → path exit/failure warning → copper
+and the per-wave bounty cap → unit picker → placement → wave button → Help.
+
+The spawn and destination highlights are semantic targets, not hardcoded
+coordinates: `td.spawn_area` covers the primary spawn and first path segment,
+and `td.destination_area` covers the primary end point and final path segment.
+Both are derived from the active map's normalized metadata, padded by
+`PATH_BUFFER_RADIUS`, and clamped to the board. This keeps the tour correct on
+every TD map, including level 1 (`map_10`).
+
+The old OPFS `td_intro_seen` gate is removed for TD. The first tour now owns
+first-time onboarding.
+
+## Assarter / Weeding
+
+The Weeding canvas is wrapped in a canvas-sized relative container. After the
+board, toolbar, HUD, and live targets are created, `register_wd_tour_targets`
+binds the board, entry edge, status readouts, Forfeit/Finish button, Tour
+button, tool/crop families, cell family, and the dynamic `wd.first_weed`
+resolver. `GuidedTourHost` is then marked ready.
+
+There are nine level-scoped tours, `wd_first_furrow` through `wd_sunn_hemp`.
+Each uses `level_ids: [N]`; levels 10–25 have no tour. Skip is disabled and
+Escape does not skip on every Assarter tour. Level 1 contains the only
+interactive step: it blocks all prior input, highlights `wd.first_weed`, and
+advances when the player cuts that bindweed. The remaining steps are read-only.
+
+The Tour button replays the current level's tour and is hidden when no eligible
+tour exists. The global OPFS `wd_intro_seen` gate and the per-level
+`text_intro` modal are removed from Wildlands levels; `wd_intro_*` and
+`wd_weeding_intro` are retired legacy text and are no longer referenced by
+gameplay.
+
+The Assarter codex text must stay aligned with `plants.json` and `tools.json`;
+the tool/weed descriptions were corrected alongside the tours.
+
+## Validation
+
+- `tools/check_configs.py` validates `tours.json`, including `level_ids`, target
+  ID syntax, step text IDs, control-label text IDs, text-file existence, rect
+  values, enums, and duplicate IDs.
+- `tools/check_text_meta.py` validates step text context.
+- `tools/tours_smoke.sh` covers catalog/progress API behavior.
+- `tools/tour_auto_start_test.mjs` (wired into `npm run check`) covers the
+  no-row/version/started/terminal auto-start matrix.
+- `tools/tour_areas_test.mjs` (wired into `npm run check`) covers the TD
+  spawn/destination bounds, padding, board-edge clamping, and missing-map
+  fallbacks.
+- Manual checks cover target resolution, board rectangles, auto-start, reload
+  re-arm, replay, version re-arm, mid-wave resume, resize, and teardown.

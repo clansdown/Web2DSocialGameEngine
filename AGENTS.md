@@ -80,6 +80,7 @@ The `server/tables/` directory contains detailed schema documentation for each S
 - `server/tables/character_letters.md` - in-game letters
 - `server/tables/character_milestones.md` - per-character progression milestones
 - `server/tables/character_counters.md` - generic per-character counters
+- `server/tables/character_tour_progress.md` - per-character guided-tour progress/version state
 - `server/tables/character_mission_completions.md` - completed one-shot PvE offerings
 - `server/tables/combat_mission_attempts.md` - finished combat attempts + warband state
 - `server/tables/game_sessions.md` - TD wave state (`round_gold_limit`, placements snapshot)
@@ -363,6 +364,9 @@ HttpOnly-cookie-only. Full contract: `server/docs/api_contract.md`.
 - See `api/getTexts.md` for `/api/getTexts` documentation
 - See `api/getCharacterTexts.md` for `/api/getCharacterTexts` documentation
 - See `api/getUITextures.md` for `/api/getUITextures` documentation
+- See `api/getTourCatalog.md` for `/api/getTourCatalog` documentation
+- See `api/getTourProgress.md` for `/api/getTourProgress` documentation
+- See `api/updateTourProgress.md` for `/api/updateTourProgress` documentation
 - See `api/setFiefdomReserve.md` for `/api/setFiefdomReserve` documentation
 - See `api/setBuildingOutputRate.md` for `/api/setBuildingOutputRate` documentation
 - See `api/combatCreate.md` for `/api/combatCreate` documentation
@@ -418,6 +422,9 @@ HttpOnly-cookie-only. Full contract: `server/docs/api_contract.md`.
 - **/api/getInvitationStatus**: Player invitation allowance + own codes
 - **/api/createInvitationCode**: Player generates a single-use invitation code (config-limited)
 - **/api/getCharacter**: Retrieve character information
+- **/api/getTourCatalog**: Public guided-tour catalog from `game/config/tours.json`
+- **/api/getTourProgress**: Per-character guided-tour seen/version/status rows
+- **/api/updateTourProgress**: Record a tour start/complete/skip with version/status precedence
 - **/api/updateUserProfile**: Update non-age account settings; adult status is rejected here (CS/DC only via `staffSetAdultStatus`)
 - **/api/updateCharacterProfile**: Update custom/safe display names from Profile (`display_name`, `clear_display_name`, `word1` + `word2`; adult-only custom names, `name_locked` respected)
 - **/api/Build**: Building construction/management (actions: `build`/`create`, `demolish`, `move`, `upgrade`, `upgrade_pond_type`; buildings may never overlap river cells)
@@ -677,8 +684,16 @@ bash tools/dev_postgres.sh up|status|down|reset
 bash tools/test_postgres.sh up|status|down|reset
 ```
 
-See `DIRECTORIES.md` for every runtime directory and its owner. Smoke tests
-require a host `psql` client (`postgresql-client`).
+See `DIRECTORIES.md` for every runtime directory and its owner. Smoke tests and
+local reset/test scripts require a host `psql` client (`postgresql-client`).
+
+Local reset/test scripts resolve the game DB URL from an explicit argument,
+then `RAVENEST_GAME_DB_URL`, then `dev_run/dev_postgres.env`, so they work after
+`run_server.sh` without exporting it. `reset_tower_defense_for_testing.sh`
+resets all Wolf Warden progress and the `td_first_steps` tour;
+`reset_weeding_for_testing.sh` (alias `reset_assarter_for_testing.sh`) resets
+all Assarter progress and the `wd_*` tours; `tools/reset_character.sh` resets
+one character, including all of that character's guided-tour progress.
 
 ### Testing the Server
 
@@ -755,6 +770,20 @@ repository root).
 token errors are refreshable while ordinary domain errors are not. Wired into
 `npm run check`.
 
+**Guided-tour auto-start test** (`tools/tour_auto_start_test.mjs`): bundles
+`client/src/lib/tours/tour_auto_start.ts` and asserts no-row/older-version
+re-arm, same-version `started` reload re-arm, terminal `completed`/`skipped`
+suppression, and newer-row suppression. Run from `client/` with
+`npm run test:tour-auto-start` or `node tools/tour_auto_start_test.mjs` from the
+repository root. Wired into `npm run check`.
+
+**Tower Defense tour-area test** (`tools/tour_areas_test.mjs`): bundles
+`client/src/minigames/tower_defense/tour_areas.ts` and asserts active-map
+spawn/destination bounds, path padding, board-edge clamping, primary-spawn
+selection, and missing-map fallbacks. Run from `client/` with
+`npm run test:tour-areas` or `node tools/tour_areas_test.mjs` from the
+repository root. Wired into `npm run check`.
+
 **JSON helper tests** (`tools/json_helpers_test.sh`): runs the pure
 `json_helpers_test` executable covering missing/null/wrong-type/correct-type
 values, non-object receivers, object/array helpers, safe object iteration, and
@@ -763,6 +792,13 @@ parse fallbacks. No database or network.
 **TD gold diff test** (`tools/td_gold_calculator_test.sh`): runs the pure
 `td_gold_calculator_test` executable covering `"becomes": null`, same-config
 placements, and null/non-object placement entries. No database or network.
+
+**Guided-tour smoke** (`tools/tours_smoke.sh [PORT]`): creates an account and
+character, fetches the `td_first_steps` catalog and the nine level-scoped
+weeding tours, verifies their `level_ids`/no-skip contract, checks empty
+progress, then checks start/completed/skipped precedence, replay
+non-downgrade, unknown-tour, future-version, invalid-step-index, and ownership
+rejections. Exits 0 on pass, 2 on failure; isolated per-port scratch DB.
 
 **TD completion idempotency smoke** (`tools/td_idempotency_smoke.sh [PORT]`):
 starts a scratch server, reports one TD wave twice with the same `request_id`,
@@ -845,15 +881,18 @@ Use `tools/set_march_progress.sh` to set a character's march progress to an exac
 ./tools/set_march_progress.sh <target> <mini_game> <next_level>        # Set progress
 ./tools/set_march_progress.sh 12 tower_defense 5                       # Wolf marche, level 5 next
 ./tools/set_march_progress.sh player_one weeding 10                    # Wildlands marche, all 9 done
+./tools/set_march_progress.sh --reset-tours 12 tower_defense 5         # Also re-arm td_first_steps
 ```
 
 - `<target>`: numeric character id, username (exact), or display/safe name (substring). Ambiguous matches list matching rows and exit.
-- `<mini_game>`: `tower_defense`/`wolf_marche`/`wolf` or `weeding`/`wildlands_marche`/`assarter`
+- `<mini_game>`: `tower_defense`/`wolf_marche`/`wolf`/`td` or `weeding`/`wildlands_marche`/`assarter`/`wd`
 - `<next_level>`: the next level the player will play, relative to the current marche; levels `1..next_level-1` of that marche are marked completed
+- `<db_url>`: optional fourth argument; otherwise the script uses `RAVENEST_GAME_DB_URL`, then `dev_run/dev_postgres.env`
+- `--reset-tours`: also delete the matching guided-tour progress row (`tower_defense` → `td_first_steps`; `weeding` levels 1–9 → that level’s `wd_*` tour). `weeding` barony levels 10–25 have no tour, so it is a no-op there. Default behavior is unchanged.
 - Track is derived from the character's current `game_phase`:
   - `initial_mission` → levels 1–9 (`next_level` 1–10; 10 = all 9 done, server auto-advances to `land_patent`)
   - `baron_track` → levels 10–25 (`next_level` 1–17 relative to the barony marche: 1 = its first level [absolute 10], 17 = all 16 done; levels 1–9 also filled)
-- The script only touches `mini_game_progress` — never `game_phase`, sessions, or unlocks.
+- By default the script only touches `mini_game_progress`; with `--reset-tours` it also touches `character_tour_progress` for the matching game. It never changes `game_phase`, sessions, or unlocks. Onboarding tours are server-side; use `--reset-tours` to re-arm the relevant one.
 
 ### Deployment Notes
 
@@ -1122,6 +1161,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/enemy_combatants.json` - Enemy unit definitions (includes the boss-tier `ettin`, source of the `ettin_slain` milestone); the same level curve, plus optional `requires: [{unit_class, count}]` prerequisites that warband assembly rolls up recursively
 - `game/config/progression.json` - Progression gates: `mesne_lord.requirements` (`manor_level` + `milestones`), counter-based `milestones` (`{id, counter, min}`; `slain.<class>` cross-checked against `enemy_combatants.json`), `barony.join_cooldown_days`, and `intro_campaign_switch` (`mode` switch/abandon, `repeatable`)
 - `game/config/mini_games.json` - Campaign level grids/maps/rewards plus Tower Defense starting gold, per-wave bounty cap, and picker suffix: `tower_defense.starting_gold` (optional non-negative integer, normal-play default), `tower_defense.round_gold_limit` (optional non-negative integer, default `1000`), optional per-level `levels[].starting_gold` / `baron_levels[].starting_gold`, optional per-level `round_gold_limit`, and `tower_defense.cost_suffix` (required non-empty display string); gold resolution is level override → mini-game default → `100`, bounty resolution is level override → mini-game default → `1000`
+- `game/config/tours.json` - Guided-tour catalog: unique snake_case tour IDs, `game`, positive `version`, `priority`, `auto_start`, `pause`, optional `level_ids` (positive level IDs that scope the tour; absent applies to every level of the game), optional `controls` (`back`/`next`/`skip`/`progress` visibility and label text IDs), theme/camera, and non-empty steps. Steps carry `id`, `text_id`, optional target (`target_id` or `board_rect`/`screen_rect`), placement/interaction/keyboard enums, camera/highlight/pointer config, target bounds, and optional per-step `controls`. Target IDs use `game.category[:instance]`; composite IDs such as `td.unit:swordsman` use a game-config ID suffix. Step and control-label text files must exist at `game/text/en/<text_id>.txt`; rect dimensions must be finite and positive. Validated by `validate_tours` in `tools/check_configs.py`.
 - `game/config/registration.json` - Registration gate: `mode` (`off`/`global_code`/`invite_only`), shared `global_code`, player-generation flag + UTC daily/lifetime limits, and the bounded in-memory `create_account_rate_limit` block (IPv6 prefix, max entries, prune interval). Server-only: never included in `getGameInfo`/`getAllConfigs`.
 - `game/config/reeve.json` - Server-only Reeve advisor config: `default_style`, `hard_limits` (`max_road_link`, `max_site_scan_radius`), `tracked_resources`, `breadth_target`, `thresholds`, `producer_chains` (resource → building stage chain), and `styles` (category/action weights, `road_first_weight`, `corridor_spacing`, `max_road_link`, style text ids). Producer chains are cross-checked against `fiefdom_building_types.json`. Never included in `getGameInfo`/`getAllConfigs`.
 - `game/config/fiefdom_building_types.json` - Building type definitions
@@ -1312,6 +1352,24 @@ Build the full game progression and content system with a working tower defense 
   combat command fields, and WS auth payload were included. Trusted
   linter-validated config, generated JSON, and typed codec structures were left
   unchanged. Docs: `server/docs/json_helpers.md`.
+- **Guided tours**: SimpleGame's tour primitive is wrapped by an ID-based
+  Ravenest tour engine. `game/config/tours.json` owns tour content, optional
+  `level_ids` scoping, and step target descriptors; the engine maps
+  `td.spawn_area`, `td.destination_area`, `td.wave_button`,
+  `wd.tool:<config_id>`, `wd.first_weed`, and board/screen rectangles to live
+  SimpleGame targets. Per-character
+  `character_tour_progress` records version/status (`started`/`completed`/
+  `skipped`); version bumps re-arm auto-start, a same-version `started` row
+  re-arms auto-start after a reload, and terminal status never downgrades.
+  `GuidedTourHost` loads catalog/text/progress, filters by level, mounts
+  `TourOverlay`, and handles auto-start/replay. Control labels resolve
+  through the text system, and all tours disable Skip and Escape skip. The
+  initial tours are `td_first_steps` for Tower Defense and nine level-scoped
+  `wd_*` tours for Assarter; the old OPFS `td_intro_seen`/`wd_intro_seen` paths
+  are removed. Docs: `server/docs/guided_tours.md`; APIs:
+  `api/getTourCatalog.md`, `api/getTourProgress.md`,
+  `api/updateTourProgress.md`; table:
+  `server/tables/character_tour_progress.md`.
 - **Wolf Marche starter swap + near-path snapping**: `unit_unlocks.json` now starts with the swordsman and grants the shortbow archer at level-1 completion; `ui_unit_shortbow_archer` text added. Optional `path_snap_distance` (board units, `0`/absent off) enables near-path placement snapping; swordsman/alchemist are set to `50`. `client/src/minigames/tower_defense/path_snap.ts` resolves the closest legal offset on the pointer's side only, with engage/release hysteresis and no opposite-side fallback. A blocked pointer-side position holds the last valid same-side snap for placed-unit drags; new placements do not snap when the pointer side is blocked. `TowerDefense.svelte` applies it to the palette ghost/release, click-to-place, native click-drag, and placed-unit drags; saved placements are not re-snapped. Optional normalized `anchor` (`{x, y}`, default bottom-centre `{0.5, 1.0}`) makes the logical placement/snap point configurable; the swordsman uses `{0.5, 0.97}` so the snap point sits between its feet. Optional `path_clearance` overrides the path-centreline distance used by both collision and snapping; the swordsman uses `34` (derived would be `36`), the alchemist stays derived. `client/src/minigames/tower_defense/piece_anchor.ts` holds the pure anchor math; `tools/check_configs.py` validates `unit_unlocks.json`, `path_snap_distance`, `anchor`, and `path_clearance`; docs: `server/docs/tower_defense_units.md`. No server/unlock-calculator change.
 - **Staff account navigation**: the staff account detail view now has an **All accounts** breadcrumb, and the route is the source of truth for list/detail: browser Back, the Accounts tab, and the breadcrumb clear `selected_account`; `#/activity/staff/accounts` always shows the list. Async account loads are sequenced so a stale response cannot reopen a detail view. `stafflist` is now recognized by route sync, so reloading it no longer falls back to Accounts. Docs: `docs/staff_console.md`.
 - **Account-first signup + character creation**: `/api/createAccount` now creates only the account and returns `characters: []`; authenticated `/api/createCharacter` creates the first character (safe-name words + sex) and initial player state. `CreateCharacterPage` is shown for authenticated accounts with no characters; it hosts the name, sex, and shared 18+ verification request before the portrait/path steps. `ProfilePanel` reuses `AdultVerificationRequest`; the explanation now explicitly covers user-supplied names and profile pictures. Existing smoke helpers create a character after account creation, and `tools/account_first_signup_smoke.sh` covers the flow.
@@ -1558,7 +1616,7 @@ Build the full game progression and content system with a working tower defense 
 - Monetization: real payment-gateway integration (replace the `purchasePlatinum`/`settlePlatinum` stub); adventure-access purchase + monthly-pass fulfilment (deferred — `rts_design.md` §18)
 
 ### Critical Context
-- **Server compiles** with `./compile_server.sh` (no arguments). Client `npm run check` passes with 0 errors (3 pre-existing a11y/self-closing-tag warnings in `RetinuePanel.svelte` and `GameBoard.svelte`).
+- **Server compiles** with `./compile_server.sh` (no arguments). Client `npm run check` passes with 0 errors (5 pre-existing a11y/self-closing-tag warnings in `RetinuePanel.svelte`, `SimpleGame/.../tour-overlay.svelte`, `TowerDefense.svelte`, and `GameBoard.svelte`).
 - **SimpleGame is never modified** — all changes in our code (`TowerDefense.svelte`). `docs/SimpleGame_changes.md` currently lists no outstanding upstream requests.
 - **Tower defense maps** live in `game/config/tower_defense/maps/` as JSON. Only `map_1.json` exists (level 1). Map metadata normalized server-side from camelCase to snake_case.
 - **`TowerDefenseMapCache`** uses POSIX `stat()` with `time_t` (not `std::filesystem::file_time_type` — broken on this Linux).
@@ -1573,6 +1631,16 @@ Build the full game progression and content system with a working tower defense 
 - **Combat maps are lenient**: `CombatMapCache` preserves unknown fields; the linter warns (not errors) on them so the format can evolve (see `docs/combat_maps.md`).
 
 ### Relevant Files
+- `game/config/tours.json` - guided-tour catalog and step target descriptors
+- `client/src/lib/tours/` - catalog/progress/auto-start/target-registry/tour-engine layer
+- `client/src/components/GuidedTourHost.svelte` - generic SimpleGame tour host + overlay
+- `tools/tour_auto_start_test.mjs` - auto-start reload/terminal regression
+- `client/src/minigames/tower_defense/td_tour_targets.ts` - TD target-ID bindings
+- `client/src/minigames/tower_defense/tour_areas.ts` - active-map spawn/destination tour geometry
+- `tools/tour_areas_test.mjs` - TD tour-area geometry regression
+- `client/src/minigames/weeding/wd_tour_targets.ts` - Assarter target-ID bindings
+- `server/TourProgress.*` / `server/tables/character_tour_progress.md` - catalog lookup + per-character progress
+- `server/docs/guided_tours.md` / `api/getTourCatalog.md` / `api/getTourProgress.md` / `api/updateTourProgress.md` - schema, API, and lifecycle reference
 - `server/JsonHelpers.hpp` - null-safe `nlohmann::json` field, collection, iteration, and loose-parse helpers
 - `server/docs/json_helpers.md` - helper semantics and migration policy
 - `server/JsonHelpersTest.cpp` / `server/TDGoldCalculatorTest.cpp` - pure helper/TD-gold regressions; wrappers `tools/json_helpers_test.sh` / `tools/td_gold_calculator_test.sh`

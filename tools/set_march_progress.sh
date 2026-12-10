@@ -11,34 +11,57 @@
 # Usage:
 #   ./tools/set_march_progress.sh                          # list characters
 #   ./tools/set_march_progress.sh <target> <mini_game> <next_level> [db_url]
+#   ./tools/set_march_progress.sh --reset-tours <target> <mini_game> <next_level> [db_url]
 #
 # <target>     numeric character id, username (exact), or display/safe name (substring).
-# <mini_game>  tower_defense|wolf_marche|wolf  OR  weeding|wildlands_marche|assarter
+# <mini_game>  tower_defense|wolf_marche|wolf|td  OR  weeding|wildlands_marche|assarter|wd
 # <next_level> the next level the player will play, relative to the current marche.
+# --reset-tours  also delete this character's guided-tour progress for the
+#                matching level (tower_defense -> td_first_steps; weeding
+#                levels 1-9 -> the level's wd_* tour).
 #
-# The database URL defaults to RAVENEST_GAME_DB_URL.
+# The database URL defaults to RAVENEST_GAME_DB_URL, then the local dev env
+# file written by tools/dev_postgres.sh.
 set -euo pipefail
 
-DB_URL="${4:-${RAVENEST_GAME_DB_URL:-}}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=tools/_game_db_common.sh
+. "$SCRIPT_DIR/_game_db_common.sh"
+
+RESET_TOURS=0
+POSITIONAL=()
+for arg in "$@"; do
+    case "$arg" in
+        --reset-tours) RESET_TOURS=1 ;;
+        -*) echo "Error: unknown option '$arg'" >&2; exit 1 ;;
+        *) POSITIONAL+=("$arg") ;;
+    esac
+done
+if [ "${#POSITIONAL[@]}" -gt 0 ]; then
+    set -- "${POSITIONAL[@]}"
+else
+    set --
+fi
+
 TARGET="${1:-}"
 MINI_GAME_ARG="${2:-}"
 NEXT_LEVEL_ARG="${3:-}"
 
-if ! command -v psql >/dev/null 2>&1; then
-    echo "Error: psql is required (install postgresql-client)" >&2
+if [ "$RESET_TOURS" -eq 1 ] &&
+   { [ -z "$TARGET" ] || [ -z "$MINI_GAME_ARG" ] || [ -z "$NEXT_LEVEL_ARG" ]; }; then
+    echo "Error: --reset-tours requires <target> <mini_game> <next_level>" >&2
     exit 1
 fi
-if [ -z "$DB_URL" ]; then
-    echo "Error: set RAVENEST_GAME_DB_URL or pass the database URL as the fourth argument" >&2
-    exit 1
-fi
+
+DB_URL="$(resolve_game_db_url "${4:-}")" || exit 1
+game_db_common_require_psql || exit 1
 
 case "$MINI_GAME_ARG" in
     tower_defense|wolf|wolf_marche|td) MINI_GAME="tower_defense" ;;
     weeding|wildlands|wildlands_marche|assarter|wd) MINI_GAME="weeding" ;;
     "") MINI_GAME="" ;;
     *) echo "Error: unknown mini_game '$MINI_GAME_ARG'"
-       echo "Use tower_defense|wolf_marche|wolf  or  weeding|wildlands_marche|assarter"
+       echo "Use tower_defense|wolf_marche|wolf|td  or  weeding|wildlands_marche|assarter|wd"
        exit 1 ;;
 esac
 
@@ -78,7 +101,7 @@ if ! [[ "$NEXT_LEVEL_ARG" =~ ^[0-9]+$ ]]; then
     echo "Error: next_level must be an integer, got '$NEXT_LEVEL_ARG'" >&2
     exit 1
 fi
-NEXT_LEVEL=$((NEXT_LEVEL_ARG))
+NEXT_LEVEL=$((10#$NEXT_LEVEL_ARG))
 
 if [[ "$TARGET" =~ ^[0-9]+$ ]]; then
     COUNT=$(psql_scalar "SELECT COUNT(*) FROM characters WHERE id = $TARGET;")
@@ -143,6 +166,34 @@ if [ "$NEXT_LEVEL" -lt 1 ] || [ "$NEXT_LEVEL" -gt "$MAX_NEXT" ]; then
     exit 1
 fi
 
+# Keep these tour IDs in sync with game/config/tours.json. The weeding map is
+# per level because each Wildlands level has its own onboarding tour.
+TOUR_IDS_SQL=""
+TOUR_LABEL=""
+case "$MINI_GAME" in
+    tower_defense)
+        TOUR_IDS_SQL="'td_first_steps'"
+        TOUR_LABEL="td_first_steps"
+        ;;
+    weeding)
+        if [ "$PHASE" = "initial_mission" ] &&
+           [ "$NEXT_LEVEL" -ge 1 ] && [ "$NEXT_LEVEL" -le 9 ]; then
+            case "$NEXT_LEVEL" in
+                1) TOUR_LABEL="wd_first_furrow" ;;
+                2) TOUR_LABEL="wd_two_tools" ;;
+                3) TOUR_LABEL="wd_billhook" ;;
+                4) TOUR_LABEL="wd_seed_bag" ;;
+                5) TOUR_LABEL="wd_brambles" ;;
+                6) TOUR_LABEL="wd_axe" ;;
+                7) TOUR_LABEL="wd_mattock" ;;
+                8) TOUR_LABEL="wd_briar_root" ;;
+                9) TOUR_LABEL="wd_sunn_hemp" ;;
+            esac
+            TOUR_IDS_SQL="'$TOUR_LABEL'"
+        fi
+        ;;
+esac
+
 DISPLAY_NAME=$(psql_scalar "SELECT display_name FROM characters WHERE id = $CHARACTER_ID;")
 FILL_MAX=$((NEXT_LEVEL - 1))
 TRACK_LABEL="regular marche"
@@ -156,11 +207,21 @@ echo "  Next $TRACK_LABEL level to play: $NEXT_LEVEL"
 if [ "$PHASE" = "baron_track" ]; then
     echo "  Regular marche levels 1-9 also marked completed"
 fi
+if [ "$RESET_TOURS" -eq 1 ]; then
+    if [ -n "$TOUR_IDS_SQL" ]; then
+        echo "  Guided-tour progress will be reset: $TOUR_LABEL"
+    else
+        echo "  No guided tour is mapped for $MINI_GAME at this phase/level; guided-tour progress unchanged"
+    fi
+fi
 
 NOW=$(date +%s)
 {
     echo "BEGIN;"
     echo "DELETE FROM mini_game_progress WHERE character_id = $CHARACTER_ID AND mini_game = '$MINI_GAME';"
+    if [ "$RESET_TOURS" -eq 1 ] && [ -n "$TOUR_IDS_SQL" ]; then
+        echo "DELETE FROM character_tour_progress WHERE character_id = $CHARACTER_ID AND tour_id IN ($TOUR_IDS_SQL);"
+    fi
     for ((i = 1; i <= FILL_MAX; i++)); do
         echo "INSERT INTO mini_game_progress (character_id, mini_game, level_id, completed, best_score, times_played, last_played) VALUES ($CHARACTER_ID, '$MINI_GAME', $i, 1, 0, 1, $NOW) ON CONFLICT (character_id, mini_game, level_id) DO UPDATE SET completed = 1, times_played = 1, last_played = $NOW;"
     done
@@ -173,6 +234,14 @@ psql_table "SELECT level_id, completed, best_score, times_played
             FROM mini_game_progress
             WHERE character_id = $CHARACTER_ID AND mini_game = '$MINI_GAME'
             ORDER BY level_id;"
+if [ "$RESET_TOURS" -eq 1 ] && [ -n "$TOUR_IDS_SQL" ]; then
+    echo ""
+    echo "Resulting guided-tour progress for $TOUR_LABEL:"
+    psql_table "SELECT tour_id, tour_version, status, last_step_index, first_seen_at, updated_at
+                FROM character_tour_progress
+                WHERE character_id = $CHARACTER_ID AND tour_id IN ($TOUR_IDS_SQL)
+                ORDER BY tour_id;"
+fi
 echo ""
 echo "Game phase: $PHASE"
 echo "Done."

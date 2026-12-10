@@ -1,24 +1,21 @@
 #!/usr/bin/env bash
 # Reset a character to initial state for path re-selection.
-# Clears archetype, sex, progress, sessions, unlocks, and any fiefdom/barony.
+# Clears archetype, sex, progress, sessions, unlocks, guided tours, and any
+# fiefdom/barony.
 #
 # Usage:
 #   ./tools/reset_character.sh                    # list characters
-#   ./tools/reset_character.sh <character_id>     # reset (RAVENEST_GAME_DB_URL)
+#   ./tools/reset_character.sh <character_id>     # reset (local dev or env URL)
 #   ./tools/reset_character.sh <id> <db_url>      # custom PostgreSQL URL
 set -euo pipefail
 
-DB_URL="${2:-${RAVENEST_GAME_DB_URL:-}}"
-CHARACTER_ID="${1:-}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=tools/_game_db_common.sh
+. "$SCRIPT_DIR/_game_db_common.sh"
 
-if ! command -v psql >/dev/null 2>&1; then
-    echo "Error: psql is required (install postgresql-client)" >&2
-    exit 1
-fi
-if [ -z "$DB_URL" ]; then
-    echo "Error: set RAVENEST_GAME_DB_URL or pass the database URL" >&2
-    exit 1
-fi
+CHARACTER_ID="${1:-}"
+DB_URL="$(resolve_game_db_url "${2:-}")" || exit 1
+game_db_common_require_psql || exit 1
 
 if [ -z "$CHARACTER_ID" ]; then
     echo "Characters:"
@@ -55,6 +52,7 @@ DELETE FROM mini_game_progress WHERE character_id = $CHARACTER_ID;
 DELETE FROM game_sessions WHERE character_id = $CHARACTER_ID;
 DELETE FROM weeding_sessions WHERE character_id = $CHARACTER_ID;
 DELETE FROM td_player_unlocks WHERE character_id = $CHARACTER_ID;
+DELETE FROM character_tour_progress WHERE character_id = $CHARACTER_ID;
 DELETE FROM retinue_members WHERE character_id = $CHARACTER_ID;
 DELETE FROM fiefdom_armory WHERE fiefdom_id IN (SELECT id FROM fiefdoms WHERE owner_id = $CHARACTER_ID);
 DELETE FROM fiefdom_storage WHERE fiefdom_id IN (SELECT id FROM fiefdoms WHERE owner_id = $CHARACTER_ID);

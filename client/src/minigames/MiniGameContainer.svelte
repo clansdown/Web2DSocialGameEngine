@@ -15,7 +15,6 @@
   import { loadTexts, loadText, apply_text_tokens } from '../lib/text';
   import { asset_url } from '../lib/public_urls';
   import type { StartMiniGameResponse, EndMiniGameResponse, UnlockItem } from '../lib/api';
-  import * as storage from '../lib/storage';
 
   interface QueueItem {
     id: string;
@@ -196,14 +195,6 @@
   // For weeding
   let weedingStarted = $state(false);
 
-  // TD intro overlay state
-  let showTDIntro = $state(false);
-  let tdIntroText = $state('');
-
-  // Weeding intro overlay state
-  let showWeedingIntro = $state(false);
-  let weedingIntroText = $state('');
-
   // King's message overlay state
   let showKingsMessage = $state(false);
   let unlockQueue: QueueItem[] = $state([]);
@@ -220,32 +211,12 @@
    */
   async function initializeGame() {
     if (miniGame === 'tower_defense') {
-      const introSeen = await storage.getConfigBoolean('td_intro_seen', false);
-      if (!introSeen && levelId === 1) {
-        const texts = await loadTexts(['td_intro']);
-        tdIntroText = texts['td_intro'] || '';
-        if (tdIntroText) {
-          showTDIntro = true;
-          loading = false;
-          return;
-        }
-      }
       tdStarted = true;
       loading = false;
       return;
     }
 
     if (miniGame === 'weeding') {
-      const introSeen = await storage.getConfigBoolean('wd_intro_seen', false);
-      if (!introSeen && levelId === 1) {
-        const texts = await loadTexts(['wd_weeding_intro']);
-        weedingIntroText = texts['wd_weeding_intro'] || '';
-        if (weedingIntroText) {
-          showWeedingIntro = true;
-          loading = false;
-          return;
-        }
-      }
       weedingStarted = true;
       loading = false;
       return;
@@ -269,24 +240,6 @@
     } finally {
       loading = false;
     }
-  }
-
-  /**
-   * Dismisses the TD intro overlay and starts the game.
-   */
-  function dismissTDIntro() {
-    showTDIntro = false;
-    tdStarted = true;
-    storage.setConfig('td_intro_seen', true);
-  }
-
-  /**
-   * Dismisses the weeding intro overlay and starts the game.
-   */
-  function dismissWeedingIntro() {
-    showWeedingIntro = false;
-    weedingStarted = true;
-    storage.setConfig('wd_intro_seen', true);
   }
 
   /**
@@ -566,10 +519,6 @@
         </div>
       </div>
     </div>
-  {:else if showTDIntro}
-    <GameText overlay on_dismiss={dismissTDIntro} text={tdIntroText} />
-  {:else if showWeedingIntro}
-    <GameText overlay on_dismiss={dismissWeedingIntro} text={weedingIntroText} />
   {:else if tdStarted && !gameFinished && $currentCharacter}
     <TowerDefense
       characterId={$currentCharacter.id}

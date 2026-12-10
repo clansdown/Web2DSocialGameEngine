@@ -49,6 +49,7 @@ server/
 ├── init_db.cpp               # schema bootstrap (PostgreSQL baseline)
 ├── Database.hpp              # four logical DB handles
 ├── JsonHelpers.hpp           # null-safe nlohmann::json field helpers
+├── TourProgress.*            # guided-tour catalog lookup + per-character progress
 ├── db/
 │   ├── Database.hpp          # value/error/result/row concepts + transaction
 │   ├── PostgresConnection.*  # libpq implementation of connection_like

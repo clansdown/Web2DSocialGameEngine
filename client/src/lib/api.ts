@@ -5,6 +5,7 @@ import { language } from './stores';
 import { connection_state } from './connection_state';
 import { is_auth_rejection } from './auth_retry';
 import type { td_ui_theme } from './tower_defense_types';
+import type { tour_definition, tour_progress, tour_status } from './tours/tour_types';
 
 export interface api_session {
   access_token: string;
@@ -856,6 +857,69 @@ export interface PlayerGameState {
     daily_remaining: number;
     lifetime_remaining: number;
   };
+}
+
+export interface TourCatalogResponse {
+  tours: tour_definition[];
+}
+
+export interface TourProgressResponse {
+  tours: tour_progress[];
+}
+
+export interface UpdateTourProgressResponse {
+  tour: tour_progress;
+}
+
+/**
+ * Fetches the public guided-tour catalog, optionally filtered by game.
+ *
+ * @param game - Optional game ID such as `tower_defense`
+ * @returns Promise<TourCatalogResponse> - Authored tour definitions
+ */
+export async function getTourCatalogRequest(game?: string): Promise<TourCatalogResponse> {
+  return await authenticatedPost<TourCatalogResponse>(
+    'getTourCatalog',
+    game ? { game } : {}
+  );
+}
+
+/**
+ * Fetches one character's guided-tour progress rows.
+ *
+ * @param characterId - Character whose progress is read
+ * @returns Promise<TourProgressResponse> - Stored tour progress
+ */
+export async function getTourProgressRequest(characterId: number): Promise<TourProgressResponse> {
+  return await authenticatedPost<TourProgressResponse>('getTourProgress', {
+    character_id: characterId
+  });
+}
+
+/**
+ * Records a guided-tour lifecycle status.
+ *
+ * @param characterId - Character whose progress is updated
+ * @param tourId - Catalog tour ID
+ * @param tourVersion - Tour definition version
+ * @param status - started, completed, or skipped
+ * @param lastStepIndex - Last authored step index
+ * @returns Promise<UpdateTourProgressResponse> - Stored row after precedence merge
+ */
+export async function updateTourProgressRequest(
+  characterId: number,
+  tourId: string,
+  tourVersion: number,
+  status: tour_status,
+  lastStepIndex: number
+): Promise<UpdateTourProgressResponse> {
+  return await authenticatedPost<UpdateTourProgressResponse>('updateTourProgress', {
+    character_id: characterId,
+    tour_id: tourId,
+    tour_version: tourVersion,
+    status,
+    last_step_index: lastStepIndex
+  });
 }
 
 export interface MiniGameLevelConfig {

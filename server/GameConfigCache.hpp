@@ -138,6 +138,7 @@ public:
     config_handle getFiefdomOfficials() const;
     config_handle getWallConfig() const;
     config_handle getMiniGames() const;
+    config_handle getTours() const;
     config_handle getTowerDefenseMobs() const;
     config_handle getTowerDefenseTowers() const;
     config_handle getTowerDefenseUnits() const;
@@ -250,6 +251,7 @@ public:
     config_handle getFiefdomOfficials() const { return snapshot().getFiefdomOfficials(); }
     config_handle getWallConfig() const { return snapshot().getWallConfig(); }
     config_handle getMiniGames() const { return snapshot().getMiniGames(); }
+    config_handle getTours() const { return snapshot().getTours(); }
     config_handle getTowerDefenseMobs() const { return snapshot().getTowerDefenseMobs(); }
     config_handle getTowerDefenseTowers() const { return snapshot().getTowerDefenseTowers(); }
     config_handle getTowerDefenseUnits() const { return snapshot().getTowerDefenseUnits(); }

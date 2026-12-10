@@ -13,6 +13,9 @@
   import { getConfig, deleteConfig } from '../../lib/storage';
   import { asset_url, rewrite_asset_urls } from '../../lib/public_urls';
   import { marked } from 'marked';
+  import GuidedTourHost from '../../components/GuidedTourHost.svelte';
+  import { create_tour_target_registry } from '../../lib/tours/tour_targets';
+  import { register_wd_tour_targets } from './wd_tour_targets';
 
   import {
     initEngine, setBoardSize, afterDraw, getMousePosition,
@@ -27,6 +30,7 @@
   import { ButtonClass } from '../../../SimpleGame/ui/src/lib/button';
   import type { Button } from '../../../SimpleGame/ui/src/lib/button';
   import { Column, LayoutJustify } from '../../../SimpleGame/ui/src/lib/layout';
+  import type { TourRect } from '../../../SimpleGame/ui/src/lib/tour/tour-types';
 
   interface Props {
     characterId: number;
@@ -55,7 +59,7 @@
     'ui_wd_actions_status',
     'ui_wd_forfeit',
     'ui_wd_finished',
-    'ui_wd_begin',
+    'ui_wd_tour',
     'ui_wd_loading',
     'ui_wd_board_aria_label',
     'ui_wd_error_start',
@@ -79,8 +83,6 @@
   let won = $state(false);
   let message = $state('');
   let cannotUseText = $state('');
-  let introText: string | null = $state(null);
-  let showIntro = $state(false);
   let outroText: string | null = $state(null);
   let outroTextId: string | null = $state(null);
   let isToolAnimating = $state(false);
@@ -99,10 +101,21 @@
 
   let weedingCells: WeedingCellObj[] = [];
   let toolButtons: Button[] = [];
+  let toolButtonMap: Map<string, Button> = new Map();
+  let cropButtonMap: Map<string, Button> = new Map();
   let roundText: Text | null = null;
   let actionsText: Text | null = null;
   let messageText: Text | null = null;
   let forfeitButton: Button | null = null;
+  let tourButton: Button | null = null;
+
+  let canvas_ready = $state(false);
+  let tour_ready = $state(false);
+  const tour_registry = create_tour_target_registry();
+  let guided_tour_host = $state<{
+    start_tour: (tour_id?: string) => Promise<boolean>;
+    has_tour_for_level: () => Promise<boolean>;
+  } | null>(null);
 
   const spriteCache: Map<string, HTMLImageElement> = new Map();
   let engineInited = false;
@@ -446,6 +459,71 @@
     }
   }
 
+  /**
+   * Builds the live board rectangle for the generated grid.
+   *
+   * @returns Board-space rectangle covering every cell
+   */
+  function build_grid_rect(): TourRect {
+    const gb = mapMeta ? mapMeta.grid_bounds : { x: 0.18, y: 0.18, width: 0.59, height: 0.73 };
+    const bx = gb.x * BW;
+    const by = gb.y * BH;
+    const bw = gb.width * BW;
+    const bh = gb.height * BH;
+    const totalW = cellSize * gridCols;
+    const totalH = cellSize * gridRows;
+    return {
+      x: bx + (bw - totalW) / 2,
+      y: by + (bh - totalH) / 2,
+      width: totalW,
+      height: totalH
+    };
+  }
+
+  /**
+   * Builds the bottom-entry edge rectangle for the generated grid.
+   *
+   * @returns Board-space rectangle covering the bottom row
+   */
+  function build_entry_rect(): TourRect {
+    const grid = build_grid_rect();
+    return {
+      x: grid.x,
+      y: grid.y + Math.max(0, gridRows - 1) * cellSize,
+      width: grid.width,
+      height: cellSize
+    };
+  }
+
+  /**
+   * Registers live Weeding targets for the current level.
+   */
+  function register_tour_targets(): void {
+    register_wd_tour_targets(tour_registry, {
+      board_width: BW,
+      board_height: BH,
+      grid_rect: build_grid_rect(),
+      entry_rect: build_entry_rect(),
+      round_text: roundText,
+      actions_text: actionsText,
+      forfeit_button: forfeitButton,
+      tour_button: tourButton,
+      tool_buttons: toolButtonMap,
+      crop_buttons: cropButtonMap,
+      cells: weedingCells
+    });
+    tour_ready = true;
+  }
+
+  /**
+   * Shows or hides the Tour button based on the current level's catalog.
+   */
+  async function update_tour_button_visibility(): Promise<void> {
+    if (!guided_tour_host) return;
+    const available = await guided_tour_host.has_tour_for_level();
+    if (tourButton) tourButton.visible = available;
+  }
+
   function setupWeedingGame(): void {
     // Weeding renders to a fixed virtual canvas that is scaled with CSS.
     // Keep the engine from replacing its backing size with the CSS size.
@@ -484,6 +562,7 @@
     createHUD();
     updateHUD();
     updateButtonHighlights();
+    register_tour_targets();
 
     afterDraw(drawWeedingOverlay);
   }
@@ -555,6 +634,8 @@
 
     const btnClass = new ButtonClass('tool_btn', null);
     toolButtons.length = 0;
+    toolButtonMap.clear();
+    cropButtonMap.clear();
 
     function iconSize(imgKey: string): { iw: number, ih: number } {
       const img = spriteCache.get(imgKey);
@@ -607,6 +688,7 @@
       });
       col.addChild(btn);
       toolButtons.push(btn);
+      toolButtonMap.set(tool.id, btn);
     }
 
     // Smother crop buttons (after tools)
@@ -648,6 +730,7 @@
       });
       col.addChild(btn);
       toolButtons.push(btn);
+      cropButtonMap.set(plant.id, btn);
     }
 
     col.setJustify(LayoutJustify.START);
@@ -691,6 +774,20 @@
     forfeitButton.setOnClick(() => {
       if (turnPending || won) return;
       handleForfeit();
+    });
+
+    const tourBtnClass = new ButtonClass('tour_btn', null);
+    tourButton = tourBtnClass.spawn(hudX + 55, 92, text('ui_wd_tour'), null, {
+      width: 110,
+      height: 32,
+      color: '#4a5a3a',
+      backgroundOpacity: 0.85,
+      cornerRadius: 6
+    });
+    tourButton.zIndex = 100;
+    tourButton.visible = false;
+    tourButton.setOnClick(() => {
+      void guided_tour_host?.start_tour();
     });
   }
 
@@ -1327,16 +1424,7 @@
         mapMeta = state.map_metadata;
       }
 
-      if (state.text_intro_id) {
-        outroTextId = state.text_outro_id || null;
-        try {
-          const texts = await loadTexts([state.text_intro_id]);
-          introText = texts[state.text_intro_id] || null;
-          if (introText) showIntro = true;
-        } catch {
-          introText = null;
-        }
-      }
+      outroTextId = state.text_outro_id || null;
     } catch (e) {
       const msg = await localized_error('ui_wd_error_start');
       error = msg;
@@ -1363,6 +1451,15 @@
     return install_rotated_input_transform(canvas, shell_element);
   });
 
+  $effect(() => {
+    canvas_ready = canvas !== null;
+  });
+
+  $effect(() => {
+    if (!tour_ready || !guided_tour_host) return;
+    void update_tour_button_visibility();
+  });
+
   onMount(() => {
     const doInit = async () => {
       await load_wd_texts();
@@ -1384,6 +1481,8 @@
   });
 
   onDestroy(() => {
+    tour_registry.clear();
+    tour_ready = false;
     if (engineInited) {
       try {
         destroyEngine();
@@ -1411,21 +1510,24 @@
     </div>
   {:else}
     <div class="flex-grow-1 position-relative d-flex justify-content-center align-items-center" style="min-height: 0; overflow: hidden; background: #000;">
-      <canvas
-        bind:this={canvas}
-        style="display: block; cursor: pointer; touch-action: none;"
-        aria-label={text('ui_wd_board_aria_label')}
-      ></canvas>
-      {#if showIntro}
-        <div class="position-absolute top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-center" style="z-index: 1000; background: rgba(0,0,0,0.75); overflow-y: auto;">
-          <div class="card bg-dark border-secondary mx-3 my-3" style="max-width: 600px; max-height: calc(100% - 2rem); overflow-y: auto;">
-            <div class="card-body text-center">
-              <p class="card-text text-light fs-5 mb-4 intro-text">{@html rewrite_asset_urls(marked.parse(introText ?? '') as string)}</p>
-              <button class="btn btn-primary px-4" onclick={() => showIntro = false}>{text('ui_wd_begin')}</button>
-            </div>
-          </div>
-        </div>
-      {/if}
+      <div style="position: relative; display: inline-block; line-height: 0;">
+        <canvas
+          bind:this={canvas}
+          style="display: block; cursor: pointer; touch-action: none;"
+          aria-label={text('ui_wd_board_aria_label')}
+        ></canvas>
+        {#if canvas_ready}
+          <GuidedTourHost
+            bind:this={guided_tour_host}
+            canvas={canvas ?? undefined}
+            character_id={characterId}
+            game="weeding"
+            target_registry={tour_registry}
+            level_id={levelId}
+            ready={tour_ready}
+          />
+        {/if}
+      </div>
       {#if won && outroText}
         <div class="position-absolute start-50 translate-middle-x bg-dark bg-opacity-90 border border-secondary rounded p-2" style="z-index: 999; top: 8px; max-width: 500px;">
           <p class="text-light mb-0 text-center intro-text" style="font-size: 0.9rem;">{@html rewrite_asset_urls(marked.parse(outroText ?? '') as string)}</p>

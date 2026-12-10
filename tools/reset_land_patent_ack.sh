@@ -3,13 +3,14 @@
 # Usage: ./tools/reset_land_patent_ack.sh <character_id> [db_url]
 set -euo pipefail
 
-DB_URL="${2:-${RAVENEST_GAME_DB_URL:-}}"
-CHARACTER_ID="${1:-}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=tools/_game_db_common.sh
+. "$SCRIPT_DIR/_game_db_common.sh"
 
-if [ -z "$DB_URL" ]; then
-    echo "Error: set RAVENEST_GAME_DB_URL or pass the database URL" >&2
-    exit 1
-fi
+CHARACTER_ID="${1:-}"
+DB_URL="$(resolve_game_db_url "${2:-}")" || exit 1
+game_db_common_require_psql || exit 1
+
 if [ -z "$CHARACTER_ID" ]; then
     psql "$DB_URL" -v ON_ERROR_STOP=1 -c \
         "SELECT id, display_name, COALESCE(archetype, '(none)') AS archetype

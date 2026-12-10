@@ -37,6 +37,7 @@
   } from './ui_theme';
   import { loadMap } from '../../lib/tower_defense_map';
   import type { BoardMapData, BoardMapExclusionZone } from '../../lib/tower_defense_map';
+  import { compute_destination_area, compute_spawn_area } from './tour_areas';
   import {
     probe_path_side,
     resolve_path_snap,
@@ -62,6 +63,9 @@
     type wave_gold_state
   } from './wave_gold';
   import GameText from '../../components/GameText.svelte';
+  import GuidedTourHost from '../../components/GuidedTourHost.svelte';
+  import { create_tour_target_registry } from '../../lib/tours/tour_targets';
+  import { register_td_tour_targets } from './td_tour_targets';
 
   import {
     initEngine, setCameraFollowsPlayer, setBoardSize, setButtonDebugLevel,
@@ -174,7 +178,7 @@
   let activeCombatants: PlayerCombatant[] = [];
   let spawnQueue: { enemyId: string; remaining: number; intervalMs: number; initialDelayMs: number; spawnTimer: number; initialDone: boolean; spawnPointId?: string }[] = [];
   let allSpawned = false;
-  let roundStarted = false;
+  let roundStarted = $state(false);
   let gameState: 'idle' | 'battle' | 'won' | 'lost' = 'idle';
   let currentGold = 100;
   let roundStartGold = 0;
@@ -219,6 +223,7 @@
   let menu_button: Button | null = null;
   let fbtn: Button | null = null;
   let help_button: Button | null = null;
+  let tour_button: Button | null = null;
   let sidebar_separator_text: Text | null = null;
   let ringButtons: Button[] = [];
   let showingTargetingPicker = false;
@@ -256,6 +261,9 @@
   let unitColumn: Column | null = null;
   let sidebar_visible = true;
   let help_open = $state(false);
+  let tour_ready = $state(false);
+  const tour_registry = create_tour_target_registry();
+  let guided_tour_host = $state<{ start_tour: (tour_id?: string) => Promise<boolean> } | null>(null);
 
   /**
    * Shows or hides the picker/forfeit controls directly.
@@ -271,6 +279,7 @@
     if (unitColumn) unitColumn.setVisible(visible);
     if (fbtn) fbtn.visible = visible;
     if (help_button) help_button.visible = visible;
+    if (tour_button) tour_button.visible = visible;
   }
 
   /**
@@ -388,6 +397,7 @@
     'ui_td_round_start',
     'ui_td_help',
     'ui_td_help_close',
+    'ui_td_tour',
     'ui_pause',
     'ui_resume',
     'ui_td_lives',
@@ -815,6 +825,34 @@
   }
 
   /**
+   * Anchors the tour replay button immediately left of Help.
+   *
+   * Rare canvas-size pass only. The button mirrors Help's current legibility
+   * size and hides when the sidebar has no room for a second control.
+   */
+  function position_tour_button_for_canvas_size(): void {
+    if (!tour_button || !help_button) return;
+
+    tour_button.width = help_button.width;
+    tour_button.height = help_button.height;
+    tour_button.hitboxWidth = help_button.hitboxWidth;
+    tour_button.hitboxHeight = help_button.hitboxHeight;
+    tour_button.y = help_button.y;
+
+    const sidebar_left = BW - SIDEBAR_W;
+    const desired_x =
+      help_button.x - help_button.width / 2 - HELP_BUTTON_GAP_UNITS -
+      tour_button.width / 2;
+    const min_x = sidebar_left + tour_button.width / 2;
+    if (desired_x < min_x) {
+      tour_button.visible = false;
+      return;
+    }
+    tour_button.x = desired_x;
+    tour_button.visible = sidebar_visible;
+  }
+
+  /**
    * Applies canvas-size legibility minimums and reflows the HUD.
    *
    * This is the only rare legibility pass. Call it at initial HUD setup and
@@ -831,6 +869,7 @@
     apply_help_button_legibility_minimums();
     position_top_hud_for_canvas_size();
     position_help_button_for_canvas_size();
+    position_tour_button_for_canvas_size();
   }
 
   /**
@@ -2148,8 +2187,9 @@
       // OPFS is missing but the session still has its wave-start placements.
       pendingRestore = (data.placements ?? []).map(server_placement_to_saved);
     }
-    mapMetadata = loadMap(data.map_metadata, BW, BH);
-    exclusionZones = mapMetadata.exclusionZones;
+    const loaded_map = loadMap(data.map_metadata, BW, BH);
+    mapMetadata = loaded_map;
+    exclusionZones = loaded_map.exclusionZones;
 
     // Path buffers — buffer radius as fraction of board width
     pathBuffers = [];
@@ -2469,6 +2509,32 @@
     help_button.setOnClick(() => open_help());
     help_button.visible = sidebar_visible;
 
+    // Tour replay control, to the left of Help. It does not clear progress.
+    const tourBtnCls = new ButtonClass('sb_tour');
+    tour_button = tourBtnCls.spawn(
+      sX + 20,
+      35,
+      text('ui_td_tour'),
+      null,
+      {
+        width: HELP_BUTTON_BASE_WIDTH_UNITS,
+        height: HELP_BUTTON_BASE_HEIGHT_UNITS,
+        color: HELP_BUTTON_COLOR,
+        backgroundOpacity: HELP_BUTTON_BACKGROUND_OPACITY,
+        cornerRadius: 6
+      }
+    );
+    apply_td_button_ink(
+      tour_button,
+      resolve_td_ink(td_hud_theme, 'help_button')
+    );
+    tour_button.zIndex = 100;
+    tour_button.hud = true;
+    tour_button.setOnClick(() => {
+      void guided_tour_host?.start_tour('td_first_steps');
+    });
+    tour_button.visible = sidebar_visible;
+
     // Build the measured top HUD row and place the picker columns below it.
     build_top_hud_hierarchy();
     apply_canvas_size_layout();
@@ -2628,9 +2694,44 @@
     // Periodic save interval
     saveInterval = setInterval(() => savePlacements(), 10000);
 
+    const spawn_area = compute_spawn_area(
+      loaded_map,
+      BW,
+      BH,
+      PATH_BUFFER_RADIUS
+    );
+    const destination_area = compute_destination_area(
+      loaded_map,
+      BW,
+      BH,
+      PATH_BUFFER_RADIUS
+    );
+    register_td_tour_targets(tour_registry, {
+      board_width: BW,
+      board_height: BH,
+      spawn_area,
+      destination_area,
+      wave_button: rpButton,
+      help_button,
+      menu_button,
+      forfeit_button: fbtn,
+      copper_readout: resourceText,
+      lives_readout: livesText,
+      unit_picker: unitColumn,
+      tower_picker: towerColumn,
+      piece_buttons: unitButtons
+    });
+
     // Loading timeout
-    const loadTimer = setTimeout(() => { loading = false; }, 5000);
-    whenLoaded(() => { clearTimeout(loadTimer); loading = false; });
+    const loadTimer = setTimeout(() => {
+      loading = false;
+      tour_ready = true;
+    }, 5000);
+    whenLoaded(() => {
+      clearTimeout(loadTimer);
+      loading = false;
+      tour_ready = true;
+    });
   }
 
   function setSelectedTower(val: { obj: GameObject; configId: string } | null) {
@@ -3715,13 +3816,18 @@
     return install_rotated_input_transform(canvasEl, shell_element);
   });
 
-  onMount(() => { init(); });
+  onMount(() => {
+    canvas_ready = true;
+    init();
+  });
 
   onDestroy(() => {
     if (saveInterval) clearInterval(saveInterval);
     savePlacements();
     native_placement_cleanup?.();
     native_placement_cleanup = null;
+    tour_registry.clear();
+    tour_ready = false;
     try { destroyEngine(); } catch (_e) { /* ignore */ }
   });
 </script>
@@ -3742,12 +3848,26 @@
       <div class="alert alert-danger">{errorMsg}</div>
     </div>
   {/if}
-  <canvas
-    bind:this={canvasEl}
-    tabindex="0"
-    aria-label={text('ui_td_board_aria_label')}
-    style="display: block; touch-action: none;"
-  ></canvas>
+  <div style="position: relative; display: inline-block; line-height: 0;">
+    <canvas
+      bind:this={canvasEl}
+      tabindex="0"
+      aria-label={text('ui_td_board_aria_label')}
+      style="display: block; touch-action: none;"
+    ></canvas>
+    {#if canvas_ready}
+      <GuidedTourHost
+        bind:this={guided_tour_host}
+        canvas={canvasEl}
+        character_id={characterId}
+        game="tower_defense"
+        target_registry={tour_registry}
+        definition_id="td_first_steps"
+        ready={tour_ready}
+        can_auto_start={!roundStarted}
+      />
+    {/if}
+  </div>
   <div bind:this={debugEl} style="display: none;"></div>
   {#if help_open}
     <GameText

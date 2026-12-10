@@ -42,6 +42,7 @@
 #include "WaterNetwork.hpp"
 #include "game_logic.hpp"
 #include "PlayerStateDB.hpp"
+#include "TourProgress.hpp"
 #include "Letters.hpp"
 #include "Progression.hpp"
 #include "TowerDefenseMapCache.hpp"
@@ -4817,6 +4818,166 @@ ApiResponse handleWeedingTurn(GameConfigCache& config_cache, const json& body,
         response.error = std::string("Failed to process weeding turn: ") + e.what();
     }
 
+    return response;
+}
+
+ApiResponse handleGetTourCatalog(GameConfigCache& config_cache, const json& body,
+                                 const std::optional<std::string>& username,
+                                 const ClientInfo& client)
+{
+    (void)username;
+    (void)client;
+    ApiResponse response;
+    try {
+        const auto tours_config = config_cache.snapshot().getTours();
+        const std::string game_filter =
+            json_helpers::json_string_or_empty(body, "game");
+        json tours = json::array();
+        for (const auto& entry : json_helpers::json_array_or_empty(*tours_config, "tours")) {
+            if (!entry.is_object()) continue;
+            if (!game_filter.empty() &&
+                json_helpers::json_string_or_empty(entry, "game") != game_filter) {
+                continue;
+            }
+            tours.push_back(entry);
+        }
+        response.data["tours"] = std::move(tours);
+    } catch (const std::exception& e) {
+        log_error("handleGetTourCatalog", e.what());
+        response.error = std::string("Failed to load tour catalog: ") + e.what();
+    }
+    return response;
+}
+
+ApiResponse handleGetTourProgress(GameConfigCache& config_cache, const json& body,
+                                  const std::optional<std::string>& username,
+                                  const ClientInfo& client)
+{
+    (void)config_cache;
+    (void)client;
+    ApiResponse response;
+    if (!username) {
+        response.needs_auth = true;
+        return response;
+    }
+
+    const auto character_id_opt =
+        json_helpers::try_json_field<int64_t>(body, "character_id");
+    if (!character_id_opt || *character_id_opt <= 0) {
+        response.error = "character_id required";
+        return response;
+    }
+
+    try {
+        auto& db = Database::getInstance().gameDB();
+        int64_t character_id = *character_id_opt;
+        std::string ownership_error;
+        if (!character_owned_by(db, username, character_id, ownership_error)) {
+            response.error = ownership_error;
+            return response;
+        }
+
+        json tours = json::array();
+        for (const auto& row : tour_progress::list_tour_progress(db, character_id)) {
+            tours.push_back(row.to_json());
+        }
+        response.data["tours"] = std::move(tours);
+    } catch (const std::exception& e) {
+        log_error("handleGetTourProgress", e.what());
+        response.error = std::string("Failed to load tour progress: ") + e.what();
+    }
+    return response;
+}
+
+ApiResponse handleUpdateTourProgress(GameConfigCache& config_cache, const json& body,
+                                     const std::optional<std::string>& username,
+                                     const ClientInfo& client)
+{
+    (void)client;
+    ApiResponse response;
+    if (!username) {
+        response.needs_auth = true;
+        return response;
+    }
+
+    const auto character_id_opt =
+        json_helpers::try_json_field<int64_t>(body, "character_id");
+    const auto tour_id_opt =
+        json_helpers::try_json_field<std::string>(body, "tour_id");
+    const auto tour_version_opt =
+        json_helpers::try_json_field<int>(body, "tour_version");
+    const auto status_opt =
+        json_helpers::try_json_field<std::string>(body, "status");
+    if (!character_id_opt || *character_id_opt <= 0 || !tour_id_opt ||
+        tour_id_opt->empty() || !tour_version_opt || *tour_version_opt <= 0 ||
+        !status_opt) {
+        response.error =
+            "character_id, tour_id, tour_version, and status required";
+        return response;
+    }
+
+    const std::string& status = *status_opt;
+    if (status != "started" && status != "completed" && status != "skipped") {
+        response.error = "invalid_tour_status";
+        return response;
+    }
+
+    const auto last_step_index_opt =
+        json_helpers::try_json_field<int>(body, "last_step_index");
+    if (body.contains("last_step_index") && !last_step_index_opt) {
+        response.error = "invalid_step_index";
+        return response;
+    }
+    const int last_step_index = last_step_index_opt.value_or(0);
+
+    try {
+        auto& db = Database::getInstance().gameDB();
+        int64_t character_id = *character_id_opt;
+        std::string ownership_error;
+        if (!character_owned_by(db, username, character_id, ownership_error)) {
+            response.error = ownership_error;
+            return response;
+        }
+
+        const auto tours_config = config_cache.snapshot().getTours();
+        const auto definition = tour_progress::find_tour_definition(
+            *tours_config, *tour_id_opt);
+        if (!definition) {
+            response.error = "unknown_tour";
+            return response;
+        }
+        const int current_version =
+            tour_progress::tour_definition_version(*definition);
+        if (current_version <= 0) {
+            response.error = "invalid_tour_catalog";
+            return response;
+        }
+        if (*tour_version_opt > current_version) {
+            response.error = "tour_version_mismatch";
+            return response;
+        }
+
+        const int step_count = tour_progress::tour_step_count(*definition);
+        if (step_count <= 0 || last_step_index < 0 ||
+            last_step_index >= step_count) {
+            response.error = "invalid_step_index";
+            return response;
+        }
+
+        const auto now = std::chrono::system_clock::to_time_t(
+            std::chrono::system_clock::now());
+        const auto row = tour_progress::upsert_tour_progress(
+            db, character_id, *tour_id_opt, *tour_version_opt, status,
+            last_step_index, now);
+        if (!row) {
+            response.error = "Failed to update tour progress";
+            return response;
+        }
+        response.data["tour"] = row->to_json();
+    } catch (const std::exception& e) {
+        log_error("handleUpdateTourProgress", e.what());
+        response.error = std::string("Failed to update tour progress: ") + e.what();
+    }
     return response;
 }
 

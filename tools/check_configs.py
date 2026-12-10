@@ -2629,6 +2629,230 @@ class ConfigValidator:
 
         return valid
 
+    def validate_tours(self, file: Path, content: str) -> bool:
+        """Validate tours.json (guided-tour catalog and target descriptors)."""
+        data: JsonDataType = self._validate_json(content, file)
+        if data is None:
+            return False
+        if not isinstance(data, dict):
+            self._add_issue(file, 1, None, "Expected an object", Severity.ERROR)
+            return False
+        tours = data.get("tours")
+        if not isinstance(tours, list) or not tours:
+            self._add_issue(file, 1, None, "'tours' must be a non-empty array", Severity.ERROR)
+            return False
+
+        valid: bool = True
+        tour_ids: set[str] = set()
+        id_pattern = re.compile(r"^[a-z][a-z0-9_]*$")
+        target_pattern = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+(?::[a-z0-9_]+)?$")
+        allowed_placement = {"auto", "top", "bottom", "left", "right", "center"}
+        allowed_interaction = {"blocked", "target", "passthrough"}
+        allowed_keyboard = {"auto", "tour", "game", "none"}
+        allowed_target_bounds = {"visual", "hitbox"}
+        text_dir = file.parent.parent / "text" / "en"
+
+        def validate_controls(controls: object, context: str) -> None:
+            """Validate one tour/step controls block and label text IDs."""
+            nonlocal valid
+            if controls is False:
+                return
+            if not isinstance(controls, dict):
+                self._add_issue(file, 1, None, f"{context} controls must be false or an object", Severity.ERROR)
+                valid = False
+                return
+            for bool_key in ("back", "next", "skip", "progress"):
+                if bool_key in controls and not isinstance(controls[bool_key], bool):
+                    self._add_issue(file, 1, None, f"{context} controls.{bool_key} must be boolean", Severity.ERROR)
+                    valid = False
+            labels = controls.get("labels")
+            if labels is None:
+                return
+            if not isinstance(labels, dict):
+                self._add_issue(file, 1, None, f"{context} controls.labels must be an object", Severity.ERROR)
+                valid = False
+                return
+            for label_key in ("back", "next", "finish", "skip"):
+                if label_key not in labels:
+                    continue
+                label_text_id = labels[label_key]
+                if not isinstance(label_text_id, str) or not id_pattern.fullmatch(label_text_id):
+                    self._add_issue(file, 1, None, f"{context} controls.labels.{label_key} must be a lowercase snake_case text ID", Severity.ERROR)
+                    valid = False
+                elif not (text_dir / f"{label_text_id}.txt").exists():
+                    self._add_issue(file, 1, None, f"Tour control text file not found: game/text/en/{label_text_id}.txt", Severity.ERROR)
+                    valid = False
+
+        for tour_index, tour in enumerate(tours):
+            if not isinstance(tour, dict):
+                self._add_issue(file, 1, None, f"'tours'[{tour_index}] must be an object", Severity.ERROR)
+                valid = False
+                continue
+            tour_id = tour.get("id")
+            if not isinstance(tour_id, str) or not id_pattern.fullmatch(tour_id):
+                self._add_issue(file, 1, None, f"'tours'[{tour_index}].id must be lowercase snake_case", Severity.ERROR)
+                valid = False
+            elif tour_id in tour_ids:
+                self._add_issue(file, 1, None, f"Duplicate tour id '{tour_id}'", Severity.ERROR)
+                valid = False
+            else:
+                tour_ids.add(tour_id)
+
+            game = tour.get("game")
+            if not isinstance(game, str) or not id_pattern.fullmatch(game):
+                self._add_issue(file, 1, None, f"Tour '{tour_id}' has invalid 'game'", Severity.ERROR)
+                valid = False
+            version = tour.get("version")
+            if not isinstance(version, int) or isinstance(version, bool) or version <= 0:
+                self._add_issue(file, 1, None, f"Tour '{tour_id}' version must be a positive integer", Severity.ERROR)
+                valid = False
+            priority = tour.get("priority", 0)
+            if not isinstance(priority, int) or isinstance(priority, bool):
+                self._add_issue(file, 1, None, f"Tour '{tour_id}' priority must be an integer", Severity.ERROR)
+                valid = False
+            level_ids = tour.get("level_ids")
+            if level_ids is not None:
+                if not isinstance(level_ids, list) or not level_ids:
+                    self._add_issue(
+                        file, 1, None,
+                        f"Tour '{tour_id}' level_ids must be a non-empty array when present",
+                        Severity.ERROR,
+                    )
+                    valid = False
+                else:
+                    seen_level_ids: set[int] = set()
+                    for level_id in level_ids:
+                        if (
+                            isinstance(level_id, bool)
+                            or not isinstance(level_id, int)
+                            or level_id <= 0
+                        ):
+                            self._add_issue(
+                                file, 1, None,
+                                f"Tour '{tour_id}' level_ids entries must be positive integers",
+                                Severity.ERROR,
+                            )
+                            valid = False
+                            continue
+                        if level_id in seen_level_ids:
+                            self._add_issue(
+                                file, 1, None,
+                                f"Tour '{tour_id}' has duplicate level ID {level_id}",
+                                Severity.ERROR,
+                            )
+                            valid = False
+                        seen_level_ids.add(level_id)
+            for bool_key in ("auto_start", "pause", "close_on_escape"):
+                if bool_key in tour and not isinstance(tour[bool_key], bool):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' {bool_key} must be boolean", Severity.ERROR)
+                    valid = False
+            if "theme" in tour and not isinstance(tour["theme"], dict):
+                self._add_issue(file, 1, None, f"Tour '{tour_id}' theme must be an object", Severity.ERROR)
+                valid = False
+            if "camera" in tour and not isinstance(tour["camera"], dict):
+                self._add_issue(file, 1, None, f"Tour '{tour_id}' camera must be an object", Severity.ERROR)
+                valid = False
+            if "controls" in tour:
+                validate_controls(tour["controls"], f"Tour '{tour_id}'")
+
+            steps = tour.get("steps")
+            if not isinstance(steps, list) or not steps:
+                self._add_issue(file, 1, None, f"Tour '{tour_id}' must have a non-empty steps array", Severity.ERROR)
+                valid = False
+                continue
+            step_ids: set[str] = set()
+            for step_index, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step {step_index} must be an object", Severity.ERROR)
+                    valid = False
+                    continue
+                step_id = step.get("id")
+                if not isinstance(step_id, str) or not id_pattern.fullmatch(step_id):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step {step_index} id must be lowercase snake_case", Severity.ERROR)
+                    valid = False
+                elif step_id in step_ids:
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' has duplicate step id '{step_id}'", Severity.ERROR)
+                    valid = False
+                else:
+                    step_ids.add(step_id)
+
+                text_id = step.get("text_id")
+                if not isinstance(text_id, str) or not id_pattern.fullmatch(text_id):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' text_id must be lowercase snake_case", Severity.ERROR)
+                    valid = False
+                elif not (text_dir / f"{text_id}.txt").exists():
+                    self._add_issue(file, 1, None, f"Tour text file not found: game/text/en/{text_id}.txt", Severity.ERROR)
+                    valid = False
+
+                placement = step.get("placement")
+                if placement is not None and placement not in allowed_placement:
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' has invalid placement", Severity.ERROR)
+                    valid = False
+                interaction = step.get("interaction")
+                if interaction is not None and interaction not in allowed_interaction:
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' has invalid interaction", Severity.ERROR)
+                    valid = False
+                keyboard = step.get("keyboard")
+                if keyboard is not None and keyboard not in allowed_keyboard:
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' has invalid keyboard", Severity.ERROR)
+                    valid = False
+                target_bounds = step.get("target_bounds")
+                if target_bounds is not None and target_bounds not in allowed_target_bounds:
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' has invalid target_bounds", Severity.ERROR)
+                    valid = False
+                for bool_key in ("advance_on_target_press", "advance_on_camera_settled", "dim"):
+                    if bool_key in step and not isinstance(step[bool_key], bool):
+                        self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' {bool_key} must be boolean", Severity.ERROR)
+                        valid = False
+                if "controls" in step:
+                    validate_controls(step["controls"], f"Tour '{tour_id}' step '{step_id}'")
+                if "highlight" in step and step["highlight"] is not False and not isinstance(step["highlight"], dict):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' highlight must be false or an object", Severity.ERROR)
+                    valid = False
+                if "pointer" in step and step["pointer"] is not False and not isinstance(step["pointer"], dict):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' pointer must be false or an object", Severity.ERROR)
+                    valid = False
+                if "camera" in step and not isinstance(step["camera"], dict):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' camera must be an object", Severity.ERROR)
+                    valid = False
+
+                target = step.get("target")
+                if target is None:
+                    continue
+                if not isinstance(target, dict):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' target must be an object", Severity.ERROR)
+                    valid = False
+                    continue
+                kind = target.get("kind")
+                if kind == "target_id":
+                    target_id = target.get("id")
+                    if not isinstance(target_id, str) or not target_pattern.fullmatch(target_id):
+                        self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' has invalid target ID", Severity.ERROR)
+                        valid = False
+                elif kind in ("board_rect", "screen_rect"):
+                    rect = target.get("rect")
+                    if not isinstance(rect, dict):
+                        self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' rect target must have a rect object", Severity.ERROR)
+                        valid = False
+                        continue
+                    for axis in ("x", "y", "width", "height"):
+                        value = rect.get(axis)
+                        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+                            self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' rect.{axis} must be a finite number", Severity.ERROR)
+                            valid = False
+                    width = rect.get("width")
+                    height = rect.get("height")
+                    if isinstance(width, (int, float)) and width <= 0:
+                        self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' rect.width must be positive", Severity.ERROR)
+                        valid = False
+                    if isinstance(height, (int, float)) and height <= 0:
+                        self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' rect.height must be positive", Severity.ERROR)
+                        valid = False
+                else:
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' has invalid target kind", Severity.ERROR)
+                    valid = False
+        return valid
+
     def _validate_ui_book(self, file: Path, book: object) -> bool:
         """Validate the geometry used by the shared bestiary Book component."""
         if not isinstance(book, dict):
@@ -8021,6 +8245,15 @@ class ConfigValidator:
                 self.validate_manor_ui(manor_ui_file, manor_ui_content, buildings_file)
             except Exception as e:
                 self._add_issue(manor_ui_file, 1, None, f"Failed to read file: {e}", Severity.ERROR)
+
+        # Validate tours.json (guided-tour catalog).
+        tours_file: Path = config_dir / "tours.json"
+        if tours_file.exists():
+            try:
+                tours_content: str = tours_file.read_text(encoding="utf-8")
+                self.validate_tours(tours_file, tours_content)
+            except Exception as e:
+                self._add_issue(tours_file, 1, None, f"Failed to read file: {e}", Severity.ERROR)
 
         # Validate manor_river.json (river templates)
         manor_river_file: Path = config_dir / "manor_river.json"

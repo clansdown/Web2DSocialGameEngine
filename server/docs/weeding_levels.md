@@ -79,6 +79,10 @@ Every campaign level requires `map` and `difficulty`. Optional generation fields
 | `rocks` | `[{x,y}]` | Authored rocks. When present, procedural rocks are not generated. |
 | `initial_plants` | `[{x,y,plant}]` | Authored starting plants. Other non-rock cells use random eligible weeds. |
 
+Wildlands levels 1–9 no longer set `text_intro`; their first-time onboarding is
+provided by the level-scoped `tour_wd_*` guided tours. `text_outro` is still
+served after a win. `text_intro` remains supported by the API for other content.
+
 If `board` is omitted, `campaign_board` is used. Campaign shape is chosen
 deterministically from the level id, so a level keeps its shape between plays.
 
