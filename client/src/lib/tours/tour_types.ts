@@ -4,6 +4,7 @@ import type {
   TourInteractionMode,
   TourKeyboardMode,
   TourPlacement,
+  TourPointerMotion,
   TourPointerStyle,
   TourRect,
   TourTargetBoundsMode,
@@ -44,8 +45,11 @@ export type tour_theme_config = {
   heading_font_family?: string;
   ring_color?: string;
   ring_width?: number;
+  read_only_highlight?: tour_highlight_config;
   pointer_color?: string;
   pointer_size?: number;
+  pointer_motion?: TourPointerMotion;
+  pointer_motion_duration_ms?: number;
   motion_duration_ms?: number;
 };
 
@@ -76,6 +80,8 @@ export type tour_pointer_config = {
   color?: string;
   width?: number;
   size?: number;
+  motion?: TourPointerMotion;
+  motion_duration_ms?: number;
 };
 
 /** Text IDs for the tour navigation buttons. */
@@ -107,8 +113,9 @@ export type tour_step_definition = {
   advance_on_camera_settled?: boolean;
   target_bounds?: TourTargetBoundsMode;
   highlight?: false | tour_highlight_config;
-  pointer?: false | tour_pointer_config;
+  pointer?: boolean | tour_pointer_config;
   dim?: boolean;
+  dim_color?: string;
   controls?: false | tour_controls_config;
   camera?: tour_camera_config;
 };

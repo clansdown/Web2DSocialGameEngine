@@ -177,6 +177,8 @@ challenge choice.
 Rocks are generated at level-start time, not authored into the map.
 
 - Global default rock probability; per-level/ongoing override.
+- Procedural rocks debut at Wildlands level 8. Levels 1–7 explicitly disable
+  them so the tutorial sequence can introduce tools, weeds, and crops first.
 - Rocks are permanent, non-targetable, non-plantable, and block spread.
 - Rocks may appear on the bottom row, but generation must leave the configured
   minimum number of bottom-entry cells open.
@@ -210,7 +212,8 @@ hand-authored layouts:
 - The Wildlands-Marche: levels 1–9, ending in the Land Patent.
 - The Great Wildlands Marche: levels 10–25, ending in the right to found a
   barony.
-- Campaign shape is fixed per level. Rocks and plants vary per play.
+- Campaign shape is fixed per level. Rocks (from level 8) and plants vary per
+  play.
 - The initial campaign keeps 4×4 through level 7, opens to 5×4 at level 8, and
   finishes at 5×5 at level 9. Later campaign levels default to 4×4.
 - Campaign rewards are configured in the quest files; currently zeroed.

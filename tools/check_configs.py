@@ -2647,9 +2647,12 @@ class ConfigValidator:
         id_pattern = re.compile(r"^[a-z][a-z0-9_]*$")
         target_pattern = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+(?::[a-z0-9_]+)?$")
         allowed_placement = {"auto", "top", "bottom", "left", "right", "center"}
-        allowed_interaction = {"blocked", "target", "passthrough"}
+        allowed_interaction = {"blocked", "blocked-target", "target", "passthrough"}
         allowed_keyboard = {"auto", "tour", "game", "none"}
         allowed_target_bounds = {"visual", "hitbox"}
+        allowed_pointer_style = {"arrow", "line", "chevron"}
+        allowed_pointer_motion = {"none", "pulse", "travel", "bounce"}
+        allowed_highlight_shape = {"roundedRect", "rect", "circle", "ellipse"}
         text_dir = file.parent.parent / "text" / "en"
 
         def validate_controls(controls: object, context: str) -> None:
@@ -2681,6 +2684,80 @@ class ConfigValidator:
                     valid = False
                 elif not (text_dir / f"{label_text_id}.txt").exists():
                     self._add_issue(file, 1, None, f"Tour control text file not found: game/text/en/{label_text_id}.txt", Severity.ERROR)
+                    valid = False
+
+        def validate_highlight_options(highlight: object, context: str) -> None:
+            """Validate a tour highlight options object."""
+            nonlocal valid
+            if not isinstance(highlight, dict):
+                self._add_issue(file, 1, None, f"{context} must be an object", Severity.ERROR)
+                valid = False
+                return
+            shape = highlight.get("shape")
+            if shape is not None and shape not in allowed_highlight_shape:
+                self._add_issue(file, 1, None, f"{context}.shape has invalid value", Severity.ERROR)
+                valid = False
+            for numeric_key in ("padding", "radius", "width"):
+                value = highlight.get(numeric_key)
+                if value is None:
+                    continue
+                if (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not math.isfinite(value)
+                    or value < 0
+                ):
+                    self._add_issue(file, 1, None, f"{context}.{numeric_key} must be a non-negative finite number", Severity.ERROR)
+                    valid = False
+            for bool_key in ("glow", "pulse"):
+                if bool_key in highlight and not isinstance(highlight[bool_key], bool):
+                    self._add_issue(file, 1, None, f"{context}.{bool_key} must be boolean", Severity.ERROR)
+                    valid = False
+            color = highlight.get("color")
+            if color is not None and (not isinstance(color, str) or not color):
+                self._add_issue(file, 1, None, f"{context}.color must be a non-empty string", Severity.ERROR)
+                valid = False
+
+        def validate_pointer_options(pointer: object, context: str) -> None:
+            """Validate a tour pointer options object."""
+            nonlocal valid
+            if not isinstance(pointer, dict):
+                self._add_issue(file, 1, None, f"{context} must be an object", Severity.ERROR)
+                valid = False
+                return
+            style = pointer.get("style")
+            if style is not None and style not in allowed_pointer_style:
+                self._add_issue(file, 1, None, f"{context}.style has invalid value", Severity.ERROR)
+                valid = False
+            motion = pointer.get("motion")
+            if motion is not None and motion not in allowed_pointer_motion:
+                self._add_issue(file, 1, None, f"{context}.motion has invalid value", Severity.ERROR)
+                valid = False
+            motion_duration = pointer.get("motion_duration_ms")
+            if motion_duration is not None:
+                if (
+                    not isinstance(motion_duration, (int, float))
+                    or isinstance(motion_duration, bool)
+                    or not math.isfinite(motion_duration)
+                    or motion_duration <= 0
+                ):
+                    self._add_issue(file, 1, None, f"{context}.motion_duration_ms must be a positive finite number", Severity.ERROR)
+                    valid = False
+            color = pointer.get("color")
+            if color is not None and (not isinstance(color, str) or not color):
+                self._add_issue(file, 1, None, f"{context}.color must be a non-empty string", Severity.ERROR)
+                valid = False
+            for numeric_key in ("width", "size"):
+                value = pointer.get(numeric_key)
+                if value is None:
+                    continue
+                if (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not math.isfinite(value)
+                    or value < 0
+                ):
+                    self._add_issue(file, 1, None, f"{context}.{numeric_key} must be a non-negative finite number", Severity.ERROR)
                     valid = False
 
         for tour_index, tour in enumerate(tours):
@@ -2746,9 +2823,36 @@ class ConfigValidator:
                 if bool_key in tour and not isinstance(tour[bool_key], bool):
                     self._add_issue(file, 1, None, f"Tour '{tour_id}' {bool_key} must be boolean", Severity.ERROR)
                     valid = False
-            if "theme" in tour and not isinstance(tour["theme"], dict):
-                self._add_issue(file, 1, None, f"Tour '{tour_id}' theme must be an object", Severity.ERROR)
-                valid = False
+            theme = tour.get("theme")
+            if theme is not None:
+                if not isinstance(theme, dict):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' theme must be an object", Severity.ERROR)
+                    valid = False
+                else:
+                    dim_color = theme.get("dim_color")
+                    if dim_color is not None and (not isinstance(dim_color, str) or not dim_color):
+                        self._add_issue(file, 1, None, f"Tour '{tour_id}' theme.dim_color must be a non-empty string", Severity.ERROR)
+                        valid = False
+                    read_only_highlight = theme.get("read_only_highlight")
+                    if read_only_highlight is not None:
+                        validate_highlight_options(
+                            read_only_highlight,
+                            f"Tour '{tour_id}' theme.read_only_highlight",
+                        )
+                    pointer_motion = theme.get("pointer_motion")
+                    if pointer_motion is not None and pointer_motion not in allowed_pointer_motion:
+                        self._add_issue(file, 1, None, f"Tour '{tour_id}' theme.pointer_motion has invalid value", Severity.ERROR)
+                        valid = False
+                    pointer_motion_duration = theme.get("pointer_motion_duration_ms")
+                    if pointer_motion_duration is not None:
+                        if (
+                            not isinstance(pointer_motion_duration, (int, float))
+                            or isinstance(pointer_motion_duration, bool)
+                            or not math.isfinite(pointer_motion_duration)
+                            or pointer_motion_duration <= 0
+                        ):
+                            self._add_issue(file, 1, None, f"Tour '{tour_id}' theme.pointer_motion_duration_ms must be a positive finite number", Severity.ERROR)
+                            valid = False
             if "camera" in tour and not isinstance(tour["camera"], dict):
                 self._add_issue(file, 1, None, f"Tour '{tour_id}' camera must be an object", Severity.ERROR)
                 valid = False
@@ -2806,17 +2910,32 @@ class ConfigValidator:
                         valid = False
                 if "controls" in step:
                     validate_controls(step["controls"], f"Tour '{tour_id}' step '{step_id}'")
-                if "highlight" in step and step["highlight"] is not False and not isinstance(step["highlight"], dict):
-                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' highlight must be false or an object", Severity.ERROR)
+                dim_color = step.get("dim_color")
+                if dim_color is not None and (not isinstance(dim_color, str) or not dim_color):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' dim_color must be a non-empty string", Severity.ERROR)
                     valid = False
-                if "pointer" in step and step["pointer"] is not False and not isinstance(step["pointer"], dict):
-                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' pointer must be false or an object", Severity.ERROR)
+                if "highlight" in step and step["highlight"] is not False:
+                    validate_highlight_options(
+                        step["highlight"],
+                        f"Tour '{tour_id}' step '{step_id}' highlight",
+                    )
+                pointer = step.get("pointer")
+                if "pointer" in step and not isinstance(pointer, bool) and not isinstance(pointer, dict):
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' pointer must be boolean or an object", Severity.ERROR)
                     valid = False
+                elif isinstance(pointer, dict):
+                    validate_pointer_options(
+                        pointer,
+                        f"Tour '{tour_id}' step '{step_id}' pointer",
+                    )
                 if "camera" in step and not isinstance(step["camera"], dict):
                     self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' camera must be an object", Severity.ERROR)
                     valid = False
 
                 target = step.get("target")
+                if interaction == "blocked-target" and target is None:
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' interaction 'blocked-target' requires a target", Severity.ERROR)
+                    valid = False
                 if target is None:
                     continue
                 if not isinstance(target, dict):

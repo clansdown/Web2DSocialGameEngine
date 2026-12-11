@@ -52,8 +52,11 @@ function map_theme(config: tour_theme_config | undefined): TourTheme | undefined
     headingFontFamily: config.heading_font_family,
     ringColor: config.ring_color,
     ringWidth: config.ring_width,
+    readOnlyHighlight: map_highlight_options(config.read_only_highlight),
     pointerColor: config.pointer_color,
     pointerSize: config.pointer_size,
+    pointerMotion: config.pointer_motion,
+    pointerMotionDurationMs: config.pointer_motion_duration_ms,
     motionDurationMs: config.motion_duration_ms
   };
 }
@@ -97,15 +100,15 @@ function map_step_camera(
 }
 
 /**
- * Maps authored highlight fields to SimpleGame camelCase.
+ * Maps authored highlight options to SimpleGame camelCase.
  *
- * @param config - Highlight config or false
- * @returns Highlight options, false, or undefined
+ * @param config - Highlight config or undefined
+ * @returns Highlight options or undefined
  */
-function map_highlight(
-  config: false | tour_highlight_config | undefined
-): false | TourHighlightOptions | undefined {
-  if (config === undefined || config === false) return config;
+function map_highlight_options(
+  config: tour_highlight_config | undefined
+): TourHighlightOptions | undefined {
+  if (!config) return undefined;
   return {
     shape: config.shape,
     padding: config.padding,
@@ -118,20 +121,37 @@ function map_highlight(
 }
 
 /**
+ * Maps authored highlight fields to SimpleGame camelCase.
+ *
+ * @param config - Highlight config or false
+ * @returns Highlight options, false, or undefined
+ */
+function map_highlight(
+  config: false | tour_highlight_config | undefined
+): false | TourHighlightOptions | undefined {
+  if (config === undefined || config === false) return config;
+  return map_highlight_options(config);
+}
+
+/**
  * Maps authored pointer fields to SimpleGame camelCase.
  *
- * @param config - Pointer config or false
- * @returns Pointer options, false, or undefined
+ * @param config - Pointer config, boolean, or undefined
+ * @returns Pointer options, boolean, or undefined
  */
 function map_pointer(
-  config: false | tour_pointer_config | undefined
-): false | TourPointerOptions | undefined {
-  if (config === undefined || config === false) return config;
+  config: boolean | tour_pointer_config | undefined
+): boolean | TourPointerOptions | undefined {
+  if (config === undefined || config === true || config === false) {
+    return config;
+  }
   return {
     style: config.style,
     color: config.color,
     width: config.width,
-    size: config.size
+    size: config.size,
+    motion: config.motion,
+    motionDurationMs: config.motion_duration_ms
   };
 }
 
@@ -297,6 +317,7 @@ export function build_tour_options(
       highlight: map_highlight(step.highlight),
       pointer: map_pointer(step.pointer),
       dim: step.dim,
+      dimColor: step.dim_color,
       controls: map_controls(step.controls, texts),
       keyboard: step.keyboard,
       camera: map_step_camera(step.camera),

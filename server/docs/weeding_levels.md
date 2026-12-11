@@ -21,6 +21,11 @@ The initial campaign keeps the default 4×4 board through level 7, uses 5×4 at
 level 8, and 5×5 at level 9. Later campaign levels default to 4×4. Ongoing mode
 uses `map_1.json` unless `ongoing.json` specifies another `map`.
 
+Procedural rocks debut at Wildlands level 8. Levels 1–7 explicitly set
+`"rock_probability": 0`; level 8 is the first level to use the board default
+(`0.08`). This keeps the tutorial levels focused on the tools, weeds, and crop
+mechanics introduced through level 7.
+
 ## Map
 
 ```json
@@ -100,6 +105,10 @@ deterministically from the level id, so a level keeps its shape between plays.
 Authored rocks are strict: an invalid authored layout is rejected rather than
 silently repaired. Rocks are permanent, non-targetable, non-plantable, and block
 spread.
+
+Wildlands levels 1–7 set `rock_probability: 0`, so no procedural rocks are
+generated there. A level override is resolved before the board default, so
+existing sessions are unaffected; only fresh sessions use the new rule.
 
 ## Ongoing board options
 

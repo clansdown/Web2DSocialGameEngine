@@ -39,7 +39,10 @@ included in `getAllConfigs`; it is served by `getTourCatalog`.
           "finish": "ui_tour_finish"
         }
       },
-      "theme": { "accent_color": "#d8b46a" },
+      "theme": {
+        "accent_color": "#d8b46a",
+        "dim_color": "rgba(8, 10, 14, 0.45)"
+      },
       "steps": [
         {
           "id": "intro",
@@ -70,7 +73,9 @@ Fields:
 - `controls` — optional SimpleGame control visibility and button labels. Label
   values are text IDs resolved through the text system; `skip: false` removes
   the Skip button.
-- `theme`, `camera` — optional game-data settings.
+- `theme` — optional game-data settings: colors, card styling,
+  `dim_color`, `read_only_highlight`, and pointer motion defaults.
+- `camera` — optional camera defaults.
 - `steps` — non-empty authored step array.
 
 Step fields:
@@ -79,8 +84,25 @@ Step fields:
 - `target`
 - `placement`, `interaction`, `keyboard`, `target_bounds`
 - `advance_on_target_press`, `advance_on_camera_settled`
-- `highlight`, `pointer`, `dim`, `camera`
+- `highlight`, `pointer`, `dim`, `dim_color`, `camera`
 - `controls` — optional per-step control overrides (including label text IDs)
+
+`pointer` is opt-in: omit it or set it to `false` for no pointer, use `true` for
+the theme defaults, or supply an object with `style`, `color`, `width`, `size`,
+`motion`, and `motion_duration_ms`.
+
+`interaction` values:
+
+| Value | Spotlight hole | Canvas input | Card input | Target press advances |
+|---|---|---|---|---|
+| `blocked` | no | blocked | yes | no |
+| `blocked-target` | yes | blocked, including the hole | yes | no |
+| `target` | yes | target is click-through; rest blocked | yes | yes by default |
+| `passthrough` | yes | game remains interactive | yes | yes by default |
+
+`blocked-target` requires a target; without one it falls back to `blocked`.
+Use it for read-only highlights. Use `target` only when the player must click
+the highlighted object.
 
 Target descriptors:
 
@@ -92,6 +114,30 @@ Target descriptors:
 
 Prefer `board_rect` for game areas. `screen_rect` is canvas-size-dependent and
 is intended only for special host geometry.
+
+## Contrast and read-only styling
+
+All Ravenest tours use:
+
+```json
+"dim_color": "rgba(8, 10, 14, 0.45)"
+```
+
+The lighter dim keeps the board, path, and HUD context visible while the
+spotlight hole and ring preserve the focus. The tour card has its own opaque
+surface, so card readability does not depend on the dim opacity.
+
+SimpleGame's read-only ring defaults are muted, thin, and unanimated. Ravenest
+does not override `theme.read_only_highlight`; the derived color comes from the
+theme's `card_muted_text_color` (`#b8ad9b`).
+
+Pointers are opt-in. Ravenest enables them only on steps where the player is
+meant to act on the highlighted object:
+
+- Tower Defense: `picker`, `placement_area`, `wave_button`, `help`.
+- Assarter: `first_cut`.
+
+Informational targets and all read-only Assarter targets have no pointer.
 
 ## Target IDs
 
@@ -212,6 +258,9 @@ only while the game is in the placement phase (`!roundStarted`).
 `ui_tour_back` / `ui_tour_next` / `ui_tour_finish` for localized control labels.
 Its step order is intro → spawn approach → path exit/failure warning → copper
 and the per-wave bounty cap → unit picker → placement → wave button → Help.
+The target steps use `passthrough` because the HUD and placement area remain
+usable. Pointers are enabled only on the unit picker, placement area, wave
+button, and Help; the spawn, destination, and copper steps are informational.
 
 The spawn and destination highlights are semantic targets, not hardcoded
 coordinates: `td.spawn_area` covers the primary spawn and first path segment,
@@ -234,8 +283,11 @@ resolver. `GuidedTourHost` is then marked ready.
 There are nine level-scoped tours, `wd_first_furrow` through `wd_sunn_hemp`.
 Each uses `level_ids: [N]`; levels 10–25 have no tour. Skip is disabled and
 Escape does not skip on every Assarter tour. Level 1 contains the only
-interactive step: it blocks all prior input, highlights `wd.first_weed`, and
-advances when the player cuts that bindweed. The remaining steps are read-only.
+interactive step: `first_cut` uses `target`, opts into a pointer, highlights
+`wd.first_weed`, and advances when the player cuts that bindweed. The remaining
+target steps use `blocked-target`: the spotlight hole is visible, but all canvas
+input, including the hole, is blocked. Intro steps use `blocked` and have no
+target.
 
 The Tour button replays the current level's tour and is hidden when no eligible
 tour exists. The global OPFS `wd_intro_seen` gate and the per-level
@@ -250,7 +302,8 @@ the tool/weed descriptions were corrected alongside the tours.
 
 - `tools/check_configs.py` validates `tours.json`, including `level_ids`, target
   ID syntax, step text IDs, control-label text IDs, text-file existence, rect
-  values, enums, and duplicate IDs.
+  values, enums, `blocked-target` targets, pointer motion, dim colors, read-only
+  highlight options, and duplicate IDs.
 - `tools/check_text_meta.py` validates step text context.
 - `tools/tours_smoke.sh` covers catalog/progress API behavior.
 - `tools/tour_auto_start_test.mjs` (wired into `npm run check`) covers the
@@ -258,5 +311,8 @@ the tool/weed descriptions were corrected alongside the tours.
 - `tools/tour_areas_test.mjs` (wired into `npm run check`) covers the TD
   spawn/destination bounds, padding, board-edge clamping, and missing-map
   fallbacks.
+- `tools/tour_config_test.mjs` (wired into `npm run check`) covers the
+  read-only Assarter interaction policy, pointer opt-ins, the `0.45` tour dim,
+  and the Wildlands rock debut level.
 - Manual checks cover target resolution, board rectangles, auto-start, reload
   re-arm, replay, version re-arm, mid-wave resume, resize, and teardown.
