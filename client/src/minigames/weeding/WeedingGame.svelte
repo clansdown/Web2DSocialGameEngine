@@ -16,6 +16,7 @@
   import GuidedTourHost from '../../components/GuidedTourHost.svelte';
   import { create_tour_target_registry } from '../../lib/tours/tour_targets';
   import { register_wd_tour_targets } from './wd_tour_targets';
+  import { finishTour, getActiveTourController } from '../../../SimpleGame/ui/src/lib/tour/tour-session';
 
   import {
     initEngine, setBoardSize, afterDraw, getMousePosition,
@@ -115,6 +116,9 @@
   let guided_tour_host = $state<{
     start_tour: (tour_id?: string) => Promise<boolean>;
     has_tour_for_level: () => Promise<boolean>;
+    complete_action: (action_id: string) => boolean;
+    begin_action: (action_id: string) => boolean;
+    start_tour_once: (tour_id: string) => Promise<boolean>;
   } | null>(null);
 
   const spriteCache: Map<string, HTMLImageElement> = new Map();
@@ -123,6 +127,45 @@
   const BW = 1600;
   const BH = 900;
   const TOOL_ANIM_REFERENCE_CELL_SIZE = 173.25;
+  /** Action ID a guided tour step can wait on before showing the next card. */
+  const TOOL_ACTION_COMPLETE = 'tool_action_complete';
+
+  /**
+   * True while a click must be ignored: a batch is in flight, the board is won,
+   * or a tool animation is playing.
+   *
+   * The tour overlay normally shields the board, but it is suspended while an
+   * action plays, so every canvas control (cells, tool/crop buttons, forfeit,
+   * tour) must gate on this.
+   *
+   * @returns True when input is locked
+   */
+  function is_input_locked(): boolean {
+    return turnPending || won || isToolAnimating;
+  }
+
+  /**
+   * Opens the guided-tour action window before a tool action animates.
+   *
+   * @param action_id - Action identifier the tour step is waiting on
+   * @returns void
+   */
+  function notify_tour_action_start(action_id: string): void {
+    guided_tour_host?.begin_action(action_id);
+  }
+
+  /**
+   * Notifies the guided tour that a board action finished animating.
+   *
+   * The `first_cut` step defers its advance until this signal so the next card
+   * does not cover the swing and the board update has already been applied.
+   *
+   * @param action_id - Action identifier the tour step is waiting on
+   * @returns void
+   */
+  function notify_tour_action_complete(action_id: string): void {
+    guided_tour_host?.complete_action(action_id);
+  }
 
   /**
    * Returns a localized assarter text value.
@@ -592,7 +635,7 @@
         const cell = new WeedingCellObj(cellClass, cx, cy, x, y, boardData[y][x]);
         cell.onClick(0, () => {
           console.log(`[Weeding] cell.onClick fired`, { gx: cell.gridX, gy: cell.gridY, turnPending, won, accessible: cell.isAccessible, plantType: cell.plantType, isSmother: cell.isSmotherCrop, tool: equippedToolId, actionsRemaining });
-          if (turnPending || won) return;
+          if (is_input_locked()) return;
           handleCellClick(cell);
         });
         gameObjects.add(cell);
@@ -613,7 +656,7 @@
           plantObj.velocity = 0;
           plantObj.standardMovement = false;
           plantObj.onClick(0, () => {
-            if (turnPending || won) return;
+            if (is_input_locked()) return;
             handleCellClick(cell);
           });
           gameObjects.add(plantObj);
@@ -672,7 +715,7 @@
       btn.zIndex = 100;
       btn.var = { toolId: tool.id, buttonType: 'tool' };
       btn.setOnClick(() => {
-        if (turnPending || won) return;
+        if (is_input_locked()) return;
         if (tool.id === equippedToolId) return;
         selectedCrop = null;
         pendingActions.push({ action_type: 'switch_tool', tool_id: tool.id });
@@ -713,7 +756,7 @@
       btn.zIndex = 100;
       btn.var = { toolId: 'seed_bag', cropId: plant.id, buttonType: 'crop' };
       btn.setOnClick(() => {
-        if (turnPending || won) return;
+        if (is_input_locked()) return;
         if ('seed_bag' === equippedToolId && selectedCrop === plant.id) return;
         selectedCrop = plant.id;
         pendingActions.push({ action_type: 'switch_tool', tool_id: 'seed_bag' });
@@ -772,7 +815,7 @@
     });
     forfeitButton.zIndex = 100;
     forfeitButton.setOnClick(() => {
-      if (turnPending || won) return;
+      if (is_input_locked()) return;
       handleForfeit();
     });
 
@@ -787,6 +830,7 @@
     tourButton.zIndex = 100;
     tourButton.visible = false;
     tourButton.setOnClick(() => {
+      if (is_input_locked()) return;
       void guided_tour_host?.start_tour();
     });
   }
@@ -846,12 +890,30 @@
     });
   }
 
+  /**
+   * Applies the authored sprite frame and alignment mode to a tool animation object.
+   *
+   * The tool frame is authored in image space: `forward_vector` is the direction
+   * the raw art faces and `sprite_up_vector` is the raw art's up direction.
+   * Tools are rigid bodies, so alignment is pure rotation — the engine's
+   * reflective `head-up` mode mirrors a swung tool mid-arc and sends the blade
+   * backwards along its swing.
+   *
+   * @param obj - Tool animation game object
+   * @param tool_cfg - Raw tool config carrying the `sprite` block
+   */
+  function apply_tool_sprite_frame(obj: GameObject, tool_cfg: RawToolConfig): void {
+    obj.spriteForwardVector = tool_cfg.sprite.forward_vector ?? [0, -1];
+    obj.spriteUpVector = tool_cfg.sprite.sprite_up_vector ?? [-1, 0];
+    obj.spriteAlignmentMode = 'rotate';
+  }
+
   function spawnToolAnim(cell: { x: number; y: number }, onComplete?: () => void): void {
     isToolAnimating = true;
     const toolCfg = findTool(equippedToolId);
     const img = spriteCache.get(`tool_${equippedToolId}`);
     console.log('[Weeding] spawnToolAnim', { toolId: equippedToolId, hasAnim: !!toolCfg?.animation, hasImg: !!img, cellX: cell.x, cellY: cell.y });
-    if (!toolCfg?.animation) { isToolAnimating = false; return; }
+    if (!toolCfg?.animation) { isToolAnimating = false; onComplete?.(); return; }
 
     const wrappedComplete = () => { isToolAnimating = false; onComplete?.(); };
 
@@ -863,8 +925,7 @@
       cls.loaded = true;
     }
     const obj = new GameObject(cls, cell.x, cell.y);
-    obj.spriteForwardVector = (toolCfg.sprite as any)?.animation_forward_vector || (toolCfg.sprite as any)?.forward_vector || [0, -1];
-    obj.spriteUpVector = (toolCfg.sprite as any)?.sprite_up_vector || [-1, 0];
+    apply_tool_sprite_frame(obj, toolCfg);
     if (img) {
       const toolSize = cellSize * 0.6;
       const aspect = img.naturalWidth / img.naturalHeight;
@@ -915,7 +976,7 @@
       cls.loaded = true;
     }
     const obj = new GameObject(cls, clickedX, clickedY);
-    obj.spriteForwardVector = (toolCfg.sprite as any)?.animation_forward_vector || (toolCfg.sprite as any)?.forward_vector || [0, -1];
+    apply_tool_sprite_frame(obj, toolCfg);
     if (img) {
       const toolSize = cellSize * 0.6;
       const aspect = img.naturalWidth / img.naturalHeight;
@@ -1004,7 +1065,7 @@
 
   async function handleCellClick(cell: WeedingCellObj): Promise<void> {
     console.log(`[Weeding] handleCellClick`, { gx: cell.gridX, gy: cell.gridY, turnPending, won, accessible: cell.isAccessible, blocked: cell.isBlocked, plantType: cell.plantType, isSmother: cell.isSmotherCrop, tool: equippedToolId, actionsRemaining });
-    if (turnPending || won) return;
+    if (is_input_locked()) return;
     if (!cell.isAccessible) return;
     if (cell.isBlocked) return;
     const cost = 1;
@@ -1019,6 +1080,7 @@
         lastActionWasSwitch = false;
         updateButtonHighlights();
         updateHUD();
+        notify_tour_action_start(TOOL_ACTION_COMPLETE);
         spawnToolAnim({ x: cell.x, y: cell.y }, () => {
           console.log('[Weeding] plant onComplete', { cellGX: cell.gridX, cellGY: cell.gridY, selectedCrop, plantCropId: toolObj.plant_crop_id });
           const cropType = selectedCrop || toolObj.plant_crop_id || 'rye';
@@ -1032,6 +1094,7 @@
           updateHUD();
           checkLocalWin();
           if (actionsRemaining <= 0) submitBatchWithDelay();
+          notify_tour_action_complete(TOOL_ACTION_COMPLETE);
         });
       }
       return;
@@ -1046,6 +1109,7 @@
     lastActionWasSwitch = false;
     updateButtonHighlights();
     updateHUD();
+    notify_tour_action_start(TOOL_ACTION_COMPLETE);
 
     const newProgress = cell.progress + toolEff.damage;
     const isDead = newProgress >= (plantCfg?.hp ?? 100);
@@ -1071,6 +1135,7 @@
         }
         for (const c of clearedCells) clearCell(c);
         finishAction();
+        notify_tour_action_complete(TOOL_ACTION_COMPLETE);
       });
     } else {
       spawnToolAnim({ x: cell.x, y: cell.y }, () => {
@@ -1080,6 +1145,7 @@
         }
         if (isDead) clearCell(cell);
         finishAction();
+        notify_tour_action_complete(TOOL_ACTION_COMPLETE);
       });
     }
   }
@@ -1152,7 +1218,7 @@
       p.velocity = 0;
       p.standardMovement = false;
       p.fadeInMillis = 400;
-      p.onClick(0, () => { if (turnPending || won) return; handleCellClick(cell); });
+      p.onClick(0, () => { if (is_input_locked()) return; handleCellClick(cell); });
       p.hitpoints = Math.max(0, maxHp - cell.progress);
       gameObjects.add(p);
       cell.plantObj = p;
@@ -1230,7 +1296,7 @@
     forfeitButton.text = text('ui_wd_finished');
     forfeitButton.color = '#5a8a3a';
     forfeitButton.setOnClick(() => {
-      if (turnPending) return;
+      if (turnPending || isToolAnimating) return;
       handleGameWon();
     });
   }
@@ -1286,7 +1352,7 @@
   }
 
   async function handleForfeit(): Promise<void> {
-    if (turnPending || won) return;
+    if (is_input_locked()) return;
     turnPending = true;
     if (forfeitButton) forfeitButton.setDisabled(true);
     for (const btn of toolButtons) btn.setDisabled(true);
@@ -1320,6 +1386,8 @@
       autoFillSmotherCrops();
       transformFinishedButton();
       fetchOutroText();
+      if (getActiveTourController()) finishTour();
+      void guided_tour_host?.start_tour_once('wd_first_harvest');
     }
     await set_message_id(resp.message_id);
     updateHUD(); updateButtonHighlights();
@@ -1327,6 +1395,8 @@
 
   function handleGameWon(): void {
     if (!lastTurnResponse) return;
+    // Record the win-screen tour before navigation unmounts the game.
+    if (getActiveTourController()) finishTour();
     const resp = lastTurnResponse;
     const results: EndMiniGameResponse = {
       completed: resp.completed ?? true,

@@ -15,7 +15,16 @@ and prune them once the completion is recorded in the relevant docs or commit.
   per-shape art only if the field does not read well.
 - [ ] **WD-4 — Assarter tour/codex translations.** Run the offline translation
   pipeline for the new `tour_wd_*` text and the corrected plant/tool codex
-  entries.
+  entries. The English retone (combat vocabulary removed, per-file `.meta`
+  context added) makes every touched English file stale.
+- [ ] **WD-5 — Baron-level rock policy.** Wildlands levels 10–25
+  (`great_wildlands_marche.json`) set no `rock_probability`, so they inherit the
+  board default `0.08`. Decide whether baron levels should keep that default or
+  author per-level values.
+- [ ] **WD-6 — Sickle chirality after mirror removal.** Tool sprites now rotate
+  instead of mirroring. Verify in-game that the sickle, scythe, billhook, axe,
+  and mattock read correctly from both sides of a cell; fix the art or the arc
+  `facing` if a tool looks back-handed.
 
 ## Chat Web Push
 

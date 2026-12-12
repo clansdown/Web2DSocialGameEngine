@@ -112,6 +112,16 @@ int open_bottom_cell_count(
     const nlohmann::json& board,
     const dimensions& dims);
 
+/**
+ * Counts rock cells (`is_blocked`) on a generated board.
+ *
+ * Used for kickoff diagnostics and by tests that assert a level produced no
+ * rocks, without inferring it from the configured probability.
+ */
+int count_blocked_cells(
+    const nlohmann::json& board,
+    const dimensions& dims);
+
 /** True when every non-rock cell is reachable from a non-rock bottom cell. */
 bool all_non_rock_cells_reachable(
     const nlohmann::json& board,

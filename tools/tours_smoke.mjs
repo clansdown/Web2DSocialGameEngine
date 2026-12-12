@@ -70,7 +70,7 @@ expect(tour, 'catalog missing td_first_steps');
 const weeding_catalog = await post('getTourCatalog', { game: 'weeding' }, auth(account_token));
 expect(!weeding_catalog.error, `weeding getTourCatalog: ${JSON.stringify(weeding_catalog)}`);
 const weeding_tours = weeding_catalog.data?.tours ?? [];
-expect(weeding_tours.length === 9, `expected nine weeding tours, got ${weeding_tours.length}`);
+expect(weeding_tours.length === 10, `expected ten weeding tours, got ${weeding_tours.length}`);
 const weeding_ids = [
   'wd_first_furrow',
   'wd_two_tools',
@@ -98,6 +98,22 @@ for (let level = 1; level <= 9; level++) {
   expect(Array.isArray(level_tour.steps) && level_tour.steps.length > 0,
     `${level_tour.id} has no steps`);
 }
+
+const harvest_tour = weeding_tours.find((entry) => entry.id === 'wd_first_harvest');
+expect(harvest_tour, 'catalog missing wd_first_harvest');
+expect(harvest_tour.auto_start === false, 'wd_first_harvest must not auto-start');
+expect(
+  Array.isArray(harvest_tour.level_ids) &&
+    harvest_tour.level_ids.length === 1 &&
+    harvest_tour.level_ids[0] === 1,
+  'wd_first_harvest must target only level 1'
+);
+expect(harvest_tour.steps?.length === 1, 'wd_first_harvest must have one step');
+expect(
+  harvest_tour.steps[0]?.target?.id === 'wd.finish_button',
+  'wd_first_harvest must target the Finished button'
+);
+
 expect(Number.isInteger(tour.version) && tour.version > 0,
   `expected a positive td_first_steps version, got ${tour.version}`);
 const tour_version = tour.version;

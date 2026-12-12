@@ -62,8 +62,12 @@ Fields:
 - `id` — lowercase snake_case, globally unique.
 - `game` — owning game ID.
 - `version` — positive integer; bumping it re-arms auto-start.
-- `priority` — higher starts first when more than one tour is eligible.
-- `auto_start` — whether the tour may start without a click.
+- `priority` — higher starts first when more than one tour is eligible, and it
+  is the replay order for the Tour button (highest wins).
+- `auto_start` — whether the tour may start without a click. `false` marks a
+  tour the game starts itself; it never auto-starts, and
+  `GuidedTourHost.start_tour_once()` suppresses it once its current version has
+  a terminal progress row (`completed`/`skipped`).
 - `level_ids` — optional positive level IDs. When present, the tour is eligible
   only on those levels; absent means every level of the game. The client filters
   before auto-start and manual replay, so level mapping stays in game data.
@@ -83,7 +87,8 @@ Step fields:
 - `id`, `text_id`
 - `target`
 - `placement`, `interaction`, `keyboard`, `target_bounds`
-- `advance_on_target_press`, `advance_on_camera_settled`
+- `advance_on_target_press`, `advance_on_camera_settled`, `advance_on_action`
+  (mapped to SimpleGame's `completion: "host"`)
 - `highlight`, `pointer`, `dim`, `dim_color`, `camera`
 - `controls` — optional per-step control overrides (including label text IDs)
 
@@ -126,6 +131,11 @@ All Ravenest tours use:
 The lighter dim keeps the board, path, and HUD context visible while the
 spotlight hole and ring preserve the focus. The tour card has its own opaque
 surface, so card readability does not depend on the dim opacity.
+
+`dim` is visual only: it does not select an interaction mode. Setting
+`dim: false` removes the dimmer (and therefore the spotlight hole) while an
+explicit `interaction` still blocks input. Suspending a tour removes the entire
+surface, dim included.
 
 SimpleGame's read-only ring defaults are muted, thin, and unanimated. Ravenest
 does not override `theme.read_only_highlight`; the derived color comes from the
@@ -191,6 +201,9 @@ cleared on teardown.
 
 The client preflights every `target_id` before auto-starting. A missing text ID
 or target ID blocks auto-start and logs the content error.
+
+`wd.finish_button` is used by the win-screen tour. `wd.forfeit_button` maps to
+the same button and remains a valid target ID, though no current tour uses it.
 
 ## Progress
 
@@ -281,13 +294,51 @@ button, tool/crop families, cell family, and the dynamic `wd.first_weed`
 resolver. `GuidedTourHost` is then marked ready.
 
 There are nine level-scoped tours, `wd_first_furrow` through `wd_sunn_hemp`.
-Each uses `level_ids: [N]`; levels 10–25 have no tour. Skip is disabled and
+Each uses `level_ids: [N]`; levels 10–25 have no tour. `wd_first_furrow` closes
+on the `par` card, which explains par and notes that clearing the last weed
+seeds the field with a cover crop. Skip is disabled and
 Escape does not skip on every Assarter tour. Level 1 contains the only
-interactive step: `first_cut` uses `target`, opts into a pointer, highlights
-`wd.first_weed`, and advances when the player cuts that bindweed. The remaining
-target steps use `blocked-target`: the spotlight hole is visible, but all canvas
-input, including the hole, is blocked. Intro steps use `blocked` and have no
-target.
+interactive step: `first_cut` uses `target`, opts into a pointer, and highlights
+`wd.first_weed`. It does not advance on the press that starts the cut; it sets
+`advance_on_action: "tool_action_complete"`, which the tour engine maps to
+SimpleGame's `completion: "host"`. The step keeps its Next control as a manual
+escape, so a rejected completion cannot dead-end the tour, and uses a lighter
+per-step `dim_color` so the spotlight hole and ring still cue the target before
+the press. The remaining target steps use `blocked-target`: the spotlight hole is
+visible, but all canvas input, including the hole, is blocked. Intro steps use
+`blocked` and have no target.
+
+`first_cut` also has an **action window**. `WeedingGame` calls the host's
+`begin_action()` immediately before the tool animation, which suspends the whole
+overlay (`suspendTour(true)`), and `complete_action()` when the animation and
+board update finish, which resumes the overlay and completes the host step with
+`completeTourStep(stepKey)`. Suspension removes the dimmer, card, controls, input
+shield, and pointer, so the swing and the cleared line are fully unobstructed.
+Because suspension releases canvas input, the game gates cells, tool and crop
+buttons, Forfeit, and the Tour button on one `is_input_locked()` predicate
+(`turnPending || won || isToolAnimating`). A rejected completion leaves the step
+in place with Next available and logs one warning; there is no retry.
+
+`advance_on_action` is host-driven and mutually exclusive with
+`advance_on_target_press`; it requires a target. A host step that also hides the
+Next control has no automatic or manual advance path, which the config linter
+reports as a warning.
+
+### Win-screen tour
+
+`wd_first_harvest` is a separate, non-auto, single-step tour
+(`auto_start: false`, `priority: 50`, `level_ids: [1]`). `WeedingGame` starts it
+from the level-1 win branch with `GuidedTourHost.start_tour_once()`, after
+ending any active tour. The step highlights `wd.finish_button` with
+`interaction: "target"` and `target_bounds: "hitbox"`, so the player can press
+the Finished button through the spotlight; pressing it both claims the hyde and
+completes the tour. `handleGameWon()` also finishes the tour before navigation,
+so completion is recorded even if the page unmounts first. The tour appears once
+per version: a terminal progress row suppresses it, a `started` row re-arms it.
+
+Because the win screen also shows the outro card, the harvest step uses
+`placement: "left"` so the tour card does not collide with the top-centre
+outro.
 
 The Tour button replays the current level's tour and is hidden when no eligible
 tour exists. The global OPFS `wd_intro_seen` gate and the per-level
@@ -305,14 +356,20 @@ the tool/weed descriptions were corrected alongside the tours.
   values, enums, `blocked-target` targets, pointer motion, dim colors, read-only
   highlight options, and duplicate IDs.
 - `tools/check_text_meta.py` validates step text context.
-- `tools/tours_smoke.sh` covers catalog/progress API behavior.
+- `tools/tours_smoke.sh` covers catalog/progress API behavior, including the
+  non-auto `wd_first_harvest` entry.
 - `tools/tour_auto_start_test.mjs` (wired into `npm run check`) covers the
-  no-row/version/started/terminal auto-start matrix.
+  no-row/version/started/terminal auto-start matrix and the
+  `should_show_tour_once` matrix for event-started tours.
 - `tools/tour_areas_test.mjs` (wired into `npm run check`) covers the TD
   spawn/destination bounds, padding, board-edge clamping, and missing-map
   fallbacks.
 - `tools/tour_config_test.mjs` (wired into `npm run check`) covers the
   read-only Assarter interaction policy, pointer opt-ins, the `0.45` tour dim,
-  and the Wildlands rock debut level.
+  the deferred `first_cut` advance and its light dim, the `par` closing card,
+  the win-screen `wd_first_harvest` shape, and the Wildlands rock debut level.
+- `tools/assarter_text_test.mjs` (wired into `npm run check`) rejects combat
+  and weapon vocabulary in `wd_*` and `tour_wd_*` English text, and asserts the
+  sickle and par cards carry their mechanic lines.
 - Manual checks cover target resolution, board rectangles, auto-start, reload
   re-arm, replay, version re-arm, mid-wave resume, resize, and teardown.

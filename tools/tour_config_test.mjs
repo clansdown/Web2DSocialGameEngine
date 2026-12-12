@@ -58,7 +58,7 @@ function find_step(tour, step_id) {
 const tours = read_json('game/config/tours.json');
 const wildlands = read_json('game/config/weeding/wildlands_marche.json');
 
-assert.equal(tours.tours.length, 10, 'expected 10 guided tours');
+assert.equal(tours.tours.length, 11, 'expected 11 guided tours');
 
 for (const tour of tours.tours) {
   assert.equal(
@@ -75,7 +75,7 @@ for (const tour of tours.tours) {
 }
 
 const expected_blocked_target_steps = {
-  wd_first_furrow: ['entry', 'sickle', 'actions', 'spread', 'par', 'finish'],
+  wd_first_furrow: ['entry', 'sickle', 'actions', 'spread', 'par'],
   wd_two_tools: ['scythe', 'switching', 'spread'],
   wd_billhook: ['billhook', 'patience'],
   wd_seed_bag: ['seed_bag', 'hold', 'action'],
@@ -99,8 +99,31 @@ for (const [tour_id, step_ids] of Object.entries(expected_blocked_target_steps))
     : null;
   if (first_cut) {
     assert.equal(first_cut.interaction, 'target', 'first_cut must stay interactive');
-    assert.equal(first_cut.advance_on_target_press, true, 'first_cut must advance on target press');
+    assert.equal(
+      first_cut.advance_on_action,
+      'tool_action_complete',
+      'first_cut must wait for the tool action to finish'
+    );
+    assert.equal(
+      first_cut.advance_on_target_press,
+      undefined,
+      'first_cut must not advance on the press that starts the cut'
+    );
+    assert.notEqual(
+      first_cut.controls?.next,
+      false,
+      'first_cut must keep a manual escape so a rejected action cannot dead-end'
+    );
     assert.equal(first_cut.pointer, true, 'first_cut must opt into a pointer');
+    assert.notEqual(
+      first_cut.dim,
+      false,
+      'first_cut must keep the dim so its spotlight hole and ring still cue the target'
+    );
+    assert.ok(
+      typeof first_cut.dim_color === 'string' && first_cut.dim_color.length > 0,
+      'first_cut must keep a light dim color'
+    );
   }
 
   for (const step_id of step_ids) {
@@ -119,7 +142,57 @@ for (const [tour_id, step_ids] of Object.entries(expected_blocked_target_steps))
     blocked_target_count++;
   }
 }
-assert.equal(blocked_target_count, 25, 'expected 25 read-only Assarter target steps');
+assert.equal(blocked_target_count, 24, 'expected 24 read-only Assarter target steps');
+
+const first_furrow = find_tour(tours, 'wd_first_furrow');
+const first_furrow_last = first_furrow.steps[first_furrow.steps.length - 1];
+assert.equal(
+  first_furrow_last.id,
+  'par',
+  'wd_first_furrow must close on the par card'
+);
+
+const first_harvest = find_tour(tours, 'wd_first_harvest');
+assert.equal(
+  first_harvest.auto_start,
+  false,
+  'wd_first_harvest must be started by the game, never auto-started'
+);
+assert.deepEqual(
+  first_harvest.level_ids,
+  [1],
+  'wd_first_harvest must be scoped to level 1'
+);
+assert.ok(
+  first_harvest.priority < first_furrow.priority,
+  'wd_first_harvest must sort below wd_first_furrow for replay'
+);
+assert.equal(
+  first_harvest.steps.length,
+  1,
+  'wd_first_harvest must be a single-step tour'
+);
+const harvest_step = first_harvest.steps[0];
+assert.equal(
+  harvest_step.target?.kind,
+  'target_id',
+  'wd_first_harvest must target a registered target ID'
+);
+assert.equal(
+  harvest_step.target?.id,
+  'wd.finish_button',
+  'wd_first_harvest must highlight the Finished button'
+);
+assert.equal(
+  harvest_step.interaction,
+  'target',
+  'wd_first_harvest must let the player press Finished through the spotlight'
+);
+assert.equal(
+  harvest_step.pointer,
+  true,
+  'wd_first_harvest must opt into a pointer'
+);
 
 const td = find_tour(tours, 'td_first_steps');
 const td_intro = find_step(td, 'intro');

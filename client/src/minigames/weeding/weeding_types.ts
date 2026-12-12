@@ -103,7 +103,13 @@ export interface RawPlantConfig {
 export interface RawToolConfig {
   id: string;
   display_name_key: string;
-  sprite: { image_file: string };
+  sprite: {
+    image_file: string;
+    /** Direction the raw sprite art faces, in image space. */
+    forward_vector?: [number, number];
+    /** Up direction of the raw sprite art, perpendicular to `forward_vector`. */
+    sprite_up_vector?: [number, number];
+  };
   animation: ToolAnimConfig;
   can_plant: boolean;
   plant_crop_id: string | null;

@@ -8,9 +8,9 @@
   import TourOverlay from '../../SimpleGame/ui/src/lib/tour/tour-overlay.svelte';
   import { destroyTourSession } from '../../SimpleGame/ui/src/lib/tour/tour-session';
   import { load_tour_catalog, find_tour_definition, tours_for_game, tour_matches_level } from '../lib/tours/tour_catalog';
-  import { auto_start_guided_tour, start_guided_tour } from '../lib/tours/tour_engine';
+  import { auto_start_guided_tour, begin_tour_action, complete_tour_action, reset_tour_action_state, start_guided_tour } from '../lib/tours/tour_engine';
   import { load_tour_progress } from '../lib/tours/tour_progress';
-  import { should_auto_start_tour } from '../lib/tours/tour_auto_start';
+  import { should_auto_start_tour, should_show_tour_once } from '../lib/tours/tour_auto_start';
   import type { tour_definition, tour_progress } from '../lib/tours/tour_types';
   import type { tour_target_registry } from '../lib/tours/tour_targets';
 
@@ -173,6 +173,57 @@
     return tours_for_game(catalog, game, level_id).length > 0;
   }
 
+  /**
+   * Starts a tour only when its level matches and it is not already terminal.
+   *
+   * Games call this for event-triggered tours (`auto_start: false`) that should
+   * appear at most once per tour version, such as a win-screen tour.
+   *
+   * @param tour_id - Tour to start
+   * @returns Promise resolving to true when the tour started
+   */
+  export async function start_tour_once(tour_id: string): Promise<boolean> {
+    if (!canvas || character_id === null || character_id === undefined) return false;
+    if (!(await ensure_loaded())) return false;
+
+    const definition = find_tour_definition(catalog, tour_id);
+    if (!definition) {
+      console.warn('[tour] definition not found', game, tour_id);
+      return false;
+    }
+    if (!tour_matches_level(definition, level_id)) return false;
+    if (!should_show_tour_once(definition, progress)) return false;
+
+    return await start_tour(tour_id);
+  }
+
+  /**
+   * Opens the action window when the current step is waiting on `action_id`.
+   *
+   * Games call this immediately before starting the action the step asked for,
+   * so the overlay steps out of the way while the action plays.
+   *
+   * @param action_id - Action the game is about to perform
+   * @returns True when the overlay was suspended
+   */
+  export function begin_action(action_id: string): boolean {
+    return begin_tour_action(action_id);
+  }
+
+  /**
+   * Advances the active tour when its current step is waiting on `action_id`.
+   *
+   * Games call this when an action the step asked for has finished (for example
+   * a tool animation and its board update), so the next step is not shown while
+   * the action is still playing.
+   *
+   * @param action_id - Action the game just completed
+   * @returns True when the tour advanced
+   */
+  export function complete_action(action_id: string): boolean {
+    return complete_tour_action(action_id);
+  }
+
   $effect(() => {
     if (ready && canvas && character_id !== null && character_id !== undefined) {
       void maybe_auto_start();
@@ -181,6 +232,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    reset_tour_action_state();
     destroyTourSession();
   });
 </script>

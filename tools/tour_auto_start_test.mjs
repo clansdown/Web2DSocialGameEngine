@@ -51,7 +51,7 @@ try {
     process.exit(2);
   }
 
-  const { should_auto_start_tour } = await import(pathToFileURL(bundle_path).href);
+  const { should_auto_start_tour, should_show_tour_once } = await import(pathToFileURL(bundle_path).href);
 
   const definition = {
     id: 'td_first_steps',
@@ -116,6 +116,52 @@ try {
     should_auto_start_tour(definition, { other_tour: completed }),
     true,
     'a different tour row must not affect this tour'
+  );
+
+  const event_tour = { ...definition, id: 'wd_first_harvest', auto_start: false };
+  const event_started = { ...started, tour_id: 'wd_first_harvest' };
+  const event_completed = { ...event_started, status: 'completed', last_step_index: 0 };
+
+  assert.equal(
+    should_show_tour_once(event_tour, {}),
+    true,
+    'an event tour with no row must be shown'
+  );
+  assert.equal(
+    should_show_tour_once(event_tour, { wd_first_harvest: event_started }),
+    true,
+    'an event tour with a started row must be shown again'
+  );
+  assert.equal(
+    should_show_tour_once(event_tour, { wd_first_harvest: event_completed }),
+    false,
+    'an event tour with a completed row must stay hidden'
+  );
+  assert.equal(
+    should_show_tour_once(event_tour, {
+      wd_first_harvest: { ...event_completed, status: 'skipped' }
+    }),
+    false,
+    'an event tour with a skipped row must stay hidden'
+  );
+  assert.equal(
+    should_show_tour_once(event_tour, {
+      wd_first_harvest: { ...event_completed, tour_version: 0 }
+    }),
+    true,
+    'an event tour with an older terminal row must be shown again'
+  );
+  assert.equal(
+    should_show_tour_once(event_tour, {
+      wd_first_harvest: { ...event_started, tour_version: 99 }
+    }),
+    false,
+    'an event tour with a newer row must stay hidden'
+  );
+  assert.equal(
+    should_auto_start_tour(event_tour, {}),
+    false,
+    'an event tour must never auto-start even with no row'
   );
 
   console.log('tour_auto_start_test: ok');

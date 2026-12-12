@@ -111,6 +111,7 @@ export type tour_step_definition = {
   keyboard?: TourKeyboardMode;
   advance_on_target_press?: boolean;
   advance_on_camera_settled?: boolean;
+  advance_on_action?: string;
   target_bounds?: TourTargetBoundsMode;
   highlight?: false | tour_highlight_config;
   pointer?: boolean | tour_pointer_config;

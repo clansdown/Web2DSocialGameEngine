@@ -80,7 +80,7 @@ This is why rocks are terrain, not decoration: they shape the front.
 ## 5. Tools and weeds
 
 Each tool has a damage profile against each weed. Some tools also sweep: when
-they kill a weed, they clear the longer contiguous run of that same weed type in
+they clear a weed, they clear the longer contiguous run of that same weed type in
 the row or column.
 
 The intended experience:
@@ -92,6 +92,29 @@ The intended experience:
 
 Tool switching and the weed matrix must remain legible. If the codex and the
 config disagree, the design collapses into guesswork.
+
+### Tool sprite frames
+
+Tool sprites declare their raw-art frame in `game/config/weeding/tools.json`:
+
+- `forward_vector` — the direction the raw art faces, in image space;
+- `sprite_up_vector` — the raw art's up direction, perpendicular to forward.
+
+Tool animation objects are drawn with `spriteAlignmentMode = "rotate"`. A swung
+tool is a rigid body, so only rotation is correct. SimpleGame's `head-up` mode
+mirrors a sprite mid-arc (`ctx.scale(1, -1)`) when its rotated up vector crosses
+the orbit's outward normal; for a sickle that flips which side of the blade
+leads, and the tool appears to swing backwards. Tools are never mirrored.
+
+Authored frames: sickle, scythe, axe, and mattock face `+y` with up `-x` (the
+tool lies on its side, head to the left); the billhook faces `-x` with up `-y`
+(upright, facing left). Redrawing art means updating both vectors — the config
+linter rejects a missing, zero-length, or non-perpendicular frame, and rejects
+the retired `animation_forward_vector`.
+
+Known risk: with mirroring gone, a tool drawn for one handedness can read as
+back-handed when swung from the opposite side of a cell. Fix that with the art
+or the arc's `facing`, never by re-enabling reflection.
 
 ## 6. Crops
 
@@ -264,3 +287,9 @@ hand-authored layouts:
    entry shapes without unwinnable or degenerate boards.
 8. **Generation is the default; explicit placements are exceptions.** — The
    content budget cannot support dozens of hand-authored layouts.
+9. **Rocks debut at level 8, not level 1.** — Levels 1–7 are the teaching
+   sequence; each introduces a tool, weed, or crop, and a rock can make an
+   instruction impossible to demonstrate.
+10. **Tool sprites rotate and never mirror.** — A swung tool is a rigid body.
+    Reflection flips which side of the blade leads, so the tool reads as
+    travelling backwards partway through an arc.

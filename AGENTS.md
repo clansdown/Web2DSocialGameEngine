@@ -787,8 +787,16 @@ repository root. Wired into `npm run check`.
 **Tour config policy test** (`tools/tour_config_test.mjs`): reads
 `game/config/tours.json` and `game/config/weeding/wildlands_marche.json` and
 asserts read-only Assarter `blocked-target` usage, pointer opt-ins, the `0.45`
-tour dim, and the level-8 Wildlands rock debut. Run from `client/` with
+tour dim, the deferred `first_cut` advance (with its manual escape), and the
+level-8 Wildlands rock debut. Run from `client/` with
 `npm run test:tour-config` or `node tools/tour_config_test.mjs` from the
+repository root. Wired into `npm run check`.
+
+**Assarter text policy test** (`tools/assarter_text_test.mjs`): scans
+`game/text/en/wd_*.txt` and `tour_wd_*.txt` and rejects combat and weapon
+vocabulary (kill/strike/blow/hit/aim/swing/arsenal/shatter), asserting the
+sickle card names the tool and the line-clearing result. Run from `client/` with
+`npm run test:assarter-text` or `node tools/assarter_text_test.mjs` from the
 repository root. Wired into `npm run check`.
 
 **JSON helper tests** (`tools/json_helpers_test.sh`): runs the pure
@@ -1373,7 +1381,19 @@ Build the full game progression and content system with a working tower defense 
   through the text system, and all tours disable Skip and Escape skip. Read-only
   Assarter targets use SimpleGame's `blocked-target` mode (visible spotlight
   hole, blocked canvas input); pointers are opt-in and only used on actionable
-  steps; all tours use `dim_color: rgba(8, 10, 14, 0.45)`. The initial tours are
+  steps; all tours use `dim_color: rgba(8, 10, 14, 0.45)`. A step may set
+  `advance_on_action` to defer its advance to a game signal instead of the press
+  that starts the action: the engine maps it to SimpleGame's
+  `completion: "host"`, `first_cut` waits for `tool_action_complete`, and
+  `WeedingGame` opens/closes an action window with the host's
+  `begin_action`/`complete_action`, which suspend and resume the overlay around
+  the tool animation. Suspension removes the dimmer, card, and input shield, so
+  the game gates cells and every HUD button on one `is_input_locked()` predicate.
+  A rejected completion leaves the step with Next available. `wd_first_furrow`
+  closes on `par` (par plus the cover-crop note); a separate non-auto
+  `wd_first_harvest` is started from the level-1 win branch via
+  `start_tour_once`, highlights `wd.finish_button`, and is suppressed by
+  terminal progress (`should_show_tour_once`). The initial tours are
   `td_first_steps` for Tower Defense and nine level-scoped `wd_*` tours for
   Assarter; the old OPFS `td_intro_seen`/`wd_intro_seen` paths are removed.
   Docs: `server/docs/guided_tours.md`; APIs:
@@ -1589,7 +1609,14 @@ Build the full game progression and content system with a working tower defense 
   rectangular boards, draws rocks from the configured
   `images/weeding/rocks/<rock_image_file>` with a grey-circle fallback, scales
   tool animations from cell size, rejects mid-session dimension changes, and
-  offers generated ongoing board shapes. Docs:
+  offers generated ongoing board shapes. Kickoff logs the resolved generation
+  (`[weeding] level=… rock_probability=… rocks=… min_open_bottom=…`) and warns
+  when a campaign level definition does not resolve. **Tool sprite frames**:
+  `game/config/weeding/tools.json` declares `forward_vector` (raw-art facing)
+  and `sprite_up_vector` (raw-art up, perpendicular) in image space; the client
+  draws tool objects with `spriteAlignmentMode = "rotate"` so the engine never
+  mirrors a swing mid-arc. The retired `animation_forward_vector` is a lint
+  error. Docs:
   `docs/assarter_design.md`, `server/docs/weeding_levels.md`; smoke:
   `tools/weeding_smoke.sh`.
 - **TODO backlog workflow**: root `TODO.md` is the canonical deferred-work
@@ -1628,7 +1655,7 @@ Build the full game progression and content system with a working tower defense 
 - Monetization: real payment-gateway integration (replace the `purchasePlatinum`/`settlePlatinum` stub); adventure-access purchase + monthly-pass fulfilment (deferred — `rts_design.md` §18)
 
 ### Critical Context
-- **Server compiles** with `./compile_server.sh` (no arguments). Client `npm run check` passes with 0 errors (6 pre-existing a11y/self-closing-tag warnings in `RetinuePanel.svelte`, `SimpleGame/.../tour-overlay.svelte`, `TowerDefense.svelte`, and `GameBoard.svelte`).
+- **Server compiles** with `./compile_server.sh` (no arguments). Client `npm run check` passes with 0 errors (5 pre-existing a11y/self-closing-tag warnings in `RetinuePanel.svelte`, `SimpleGame/.../tour-overlay.svelte`, `TowerDefense.svelte`, and `GameBoard.svelte`).
 - **SimpleGame is never modified** — all changes in our code (`TowerDefense.svelte`). `docs/SimpleGame_changes.md` currently lists no outstanding upstream requests.
 - **Tower defense maps** live in `game/config/tower_defense/maps/` as JSON. Only `map_1.json` exists (level 1). Map metadata normalized server-side from camelCase to snake_case.
 - **`TowerDefenseMapCache`** uses POSIX `stat()` with `time_t` (not `std::filesystem::file_time_type` — broken on this Linux).
@@ -1651,6 +1678,7 @@ Build the full game progression and content system with a working tower defense 
 - `client/src/minigames/tower_defense/tour_areas.ts` - active-map spawn/destination tour geometry
 - `tools/tour_areas_test.mjs` - TD tour-area geometry regression
 - `tools/tour_config_test.mjs` - tour interaction/pointer/dim/rock policy regression
+- `tools/assarter_text_test.mjs` - Assarter combat-vocabulary and retone regression
 - `client/src/minigames/weeding/wd_tour_targets.ts` - Assarter target-ID bindings
 - `server/TourProgress.*` / `server/tables/character_tour_progress.md` - catalog lookup + per-character progress
 - `server/docs/guided_tours.md` / `api/getTourCatalog.md` / `api/getTourProgress.md` / `api/updateTourProgress.md` - schema, API, and lifecycle reference

@@ -4345,19 +4345,22 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
         double rock_probability = board_settings.default_rock_probability;
         std::vector<std::pair<int, int>> explicit_rocks;
         std::vector<weeding_board::plant_placement> explicit_plants;
+        bool weeding_level_resolved = false;
 
         if (level_id > 0) {
             // Resolve level config file (wildlands_marche.json or great_wildlands_marche.json)
             const auto& mini_games_config = config_cache.getMiniGames();
+            std::string schedule_file;
             if (mini_games_config.contains("weeding")) {
                 const auto& weeding_config = mini_games_config["weeding"];
-                std::string sched_file = resolve_schedule_file(weeding_config, level_id);
-                if (!sched_file.empty()) {
-                    auto level_config_opt = config_cache.loadWeedingLevelConfig(sched_file);
+                schedule_file = resolve_schedule_file(weeding_config, level_id);
+                if (!schedule_file.empty()) {
+                    auto level_config_opt = config_cache.loadWeedingLevelConfig(schedule_file);
                     if (level_config_opt.has_value()) {
                         const auto& level_config = *level_config_opt;
                         std::string lid_str = std::to_string(level_id);
                         if (level_config.contains("levels") && level_config["levels"].contains(lid_str)) {
+                            weeding_level_resolved = true;
                             const auto& lvl = level_config["levels"][lid_str];
                             level_def = lvl;
                             map_filename = lvl.value("map", map_filename);
@@ -4383,6 +4386,17 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                 }
             }
             if (difficulty < 1) difficulty = 1;
+            if (!weeding_level_resolved) {
+                if (schedule_file.empty()) {
+                    std::cerr << "[weeding] level " << level_id
+                              << " has no schedule file in mini_games.json; using board defaults"
+                              << std::endl;
+                } else {
+                    std::cerr << "[weeding] level " << level_id << " missing from "
+                              << schedule_file << "; using board defaults (rock_probability="
+                              << rock_probability << ")" << std::endl;
+                }
+            }
         } else {
             // Ongoing (level 0): difficulty and board option selected by the player.
             const auto ongoing_config = resolve_ongoing_config(config_cache, "weeding");
@@ -4451,6 +4465,12 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
             rock_probability,
             board_settings.min_open_bottom_cells,
             rng);
+
+        std::cout << "[weeding] level=" << level_id
+                  << " rock_probability=" << rock_probability
+                  << " rocks=" << weeding_board::count_blocked_cells(board, dims)
+                  << " min_open_bottom=" << board_settings.min_open_bottom_cells
+                  << std::endl;
 
         // Compute par
         int par = weeding_logic::estimate_weed_clearing_rounds(board, dims, plants, difficulty);

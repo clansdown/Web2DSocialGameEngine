@@ -91,4 +91,8 @@ Target descriptors in a step are one of:
   level IDs; when absent, it applies to every level of its game. The client
   filters before auto-start and manual replay.
 - Rectangle targets are game geometry and do not use the target-ID registry.
+- A step may set `advance_on_action` (currently `"tool_action_complete"`) instead
+  of `advance_on_target_press`: the card waits for the game to signal that the
+  action finished, so the next step is not shown while an animation plays. Such
+  a step requires a target and keeps a manual Next control as an escape.
 - `game/config/tours.json` is validated by `tools/check_configs.py`.

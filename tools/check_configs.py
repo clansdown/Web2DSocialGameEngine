@@ -2653,6 +2653,7 @@ class ConfigValidator:
         allowed_pointer_style = {"arrow", "line", "chevron"}
         allowed_pointer_motion = {"none", "pulse", "travel", "bounce"}
         allowed_highlight_shape = {"roundedRect", "rect", "circle", "ellipse"}
+        allowed_tour_actions = {"tool_action_complete"}
         text_dir = file.parent.parent / "text" / "en"
 
         def validate_controls(controls: object, context: str) -> None:
@@ -2908,6 +2909,31 @@ class ConfigValidator:
                     if bool_key in step and not isinstance(step[bool_key], bool):
                         self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' {bool_key} must be boolean", Severity.ERROR)
                         valid = False
+                if "advance_on_action" in step:
+                    advance_on_action = step["advance_on_action"]
+                    if not isinstance(advance_on_action, str) or advance_on_action not in allowed_tour_actions:
+                        allowed_text = ", ".join(sorted(allowed_tour_actions))
+                        self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' advance_on_action must be one of: {allowed_text}", Severity.ERROR)
+                        valid = False
+                    if step.get("advance_on_target_press"):
+                        self._add_issue(
+                            file,
+                            1,
+                            None,
+                            f"Tour '{tour_id}' step '{step_id}' advance_on_action cannot be combined with advance_on_target_press",
+                            Severity.ERROR,
+                        )
+                        valid = False
+                    step_controls = step.get("controls")
+                    if isinstance(step_controls, dict) and step_controls.get("next") is False:
+                        self._add_issue(
+                            file,
+                            1,
+                            None,
+                            f"Tour '{tour_id}' step '{step_id}' advance_on_action with controls.next=false "
+                            f"has no automatic or manual advance path",
+                            Severity.WARN,
+                        )
                 if "controls" in step:
                     validate_controls(step["controls"], f"Tour '{tour_id}' step '{step_id}'")
                 dim_color = step.get("dim_color")
@@ -2935,6 +2961,9 @@ class ConfigValidator:
                 target = step.get("target")
                 if interaction == "blocked-target" and target is None:
                     self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' interaction 'blocked-target' requires a target", Severity.ERROR)
+                    valid = False
+                if "advance_on_action" in step and target is None:
+                    self._add_issue(file, 1, None, f"Tour '{tour_id}' step '{step_id}' advance_on_action requires a target", Severity.ERROR)
                     valid = False
                 if target is None:
                     continue
@@ -6052,30 +6081,21 @@ class ConfigValidator:
                 self._add_issue(file, 1, None, f"Tool '{tool_id}'.sprite must be an object", Severity.ERROR)
                 continue
 
-            if "forward_vector" not in sprite:
-                self._add_issue(file, 1, None, f"Tool '{tool_id}'.sprite missing required field 'forward_vector'", Severity.ERROR)
-            else:
-                fv: object = sprite["forward_vector"]
-                if not isinstance(fv, list) or len(fv) != 2:
-                    self._add_issue(file, 1, None, f"Tool '{tool_id}'.sprite.forward_vector must be a 2-element array", Severity.ERROR)
-                else:
-                    for i, val in enumerate(fv):
-                        if not isinstance(val, int) or val < -1 or val > 1:
-                            self._add_issue(file, 1, None, f"Tool '{tool_id}'.sprite.forward_vector[{i}] must be -1, 0, or 1", Severity.ERROR)
-                    if fv[0] == 0 and fv[1] == 0:
-                        self._add_issue(file, 1, None, f"Tool '{tool_id}'.sprite.forward_vector cannot be [0, 0]", Severity.ERROR)
+            if "animation_forward_vector" in sprite:
+                self._add_issue(
+                    file, 1, None,
+                    f"Tool '{tool_id}'.sprite.animation_forward_vector is not supported; "
+                    f"forward_vector is the raw-art facing (tools rotate, they never mirror)",
+                    Severity.ERROR,
+                )
 
-            # Validate sprite_up_vector if present
-            suv: object = sprite.get("sprite_up_vector")
-            if suv is not None:
-                if not isinstance(suv, list) or len(suv) != 2:
-                    self._add_issue(file, 1, None, f"Tool '{tool_id}'.sprite.sprite_up_vector must be a 2-element array", Severity.ERROR)
-                else:
-                    for i, val in enumerate(suv):
-                        if not isinstance(val, int) or val < -1 or val > 1:
-                            self._add_issue(file, 1, None, f"Tool '{tool_id}'.sprite.sprite_up_vector[{i}] must be -1, 0, or 1", Severity.ERROR)
-                    if suv[0] == 0 and suv[1] == 0:
-                        self._add_issue(file, 1, None, f"Tool '{tool_id}'.sprite.sprite_up_vector cannot be [0, 0]", Severity.ERROR)
+            self._validate_sprite_frame(
+                file,
+                f"Tool '{tool_id}'.sprite",
+                sprite.get("forward_vector"),
+                sprite.get("sprite_up_vector"),
+                require_up_vector=True,
+            )
 
     def validate_ongoing_config(self, file: Path) -> None:
         """Validate a game's ongoing.json (tower_defense/ongoing.json or weeding/ongoing.json)."""

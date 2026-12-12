@@ -3,7 +3,8 @@
 #
 # Uses a temporary content root whose level 1 board is 5x4 with one explicit
 # rock and one explicit starting plant, so the smoke test exercises NxM boards,
-# level-time rock/plant placement, resume, and forfeit.
+# level-time rock/plant placement, resume, and forfeit. Before rewriting level 1
+# it asserts the shipped campaign policy (levels 1-7 disable procedural rocks).
 #
 # Usage: ./tools/weeding_smoke.sh [PORT]
 # Exit codes: 0 = pass, 1 = server build/start failed, 2 = smoke test failed

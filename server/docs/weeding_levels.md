@@ -110,6 +110,26 @@ Wildlands levels 1–7 set `rock_probability: 0`, so no procedural rocks are
 generated there. A level override is resolved before the board default, so
 existing sessions are unaffected; only fresh sessions use the new rule.
 
+Two operational notes follow from that:
+
+- The level override is read from the config snapshot. Editing
+  `weeding/wildlands_marche.json` on disk changes nothing until the server
+  reloads (SIGHUP) or restarts.
+- A board is generated once per session and persisted. Resuming a session keeps
+  its rocks, so an early-level rock survives a config change until the session
+  ends.
+
+Baron levels (10–25) and ongoing mode set no `rock_probability` override and
+therefore inherit the board default (`0.08`). Bottom-row rocks are legal
+wherever rocks are generated; only `min_open_bottom_cells` and bottom-row
+reachability constrain them.
+
+The server logs the resolved generation for each kickoff:
+
+```
+[weeding] level=<id> rock_probability=<p> rocks=<count> min_open_bottom=<n>
+```
+
 ## Ongoing board options
 
 `ongoing.json` may define `board_generation` with the same base/delta shape as a

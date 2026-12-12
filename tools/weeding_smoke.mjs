@@ -2,9 +2,10 @@
 /**
  * Assarter/weeding smoke test.
  *
- * `--prepare-content` rewrites level 1 in a temporary content root to a 5x4
- * board with one explicit rock and one explicit starting plant. The normal run
- * then verifies:
+ * `--prepare-content` first asserts the shipped campaign policy (procedural
+ * rocks are disabled for levels 1-7), then rewrites level 1 in a temporary
+ * content root to a 5x4 board with one explicit rock and one explicit starting
+ * plant. The normal run then verifies:
  *   getMiniGameConfig → generated board_options
  *   weedingStart → 5x4 board, explicit rock, explicit plant
  *   weedingStart again → resume keeps the same session/dimensions
@@ -26,6 +27,20 @@ function prepare_content() {
   if (!contentDir) throw new Error('--content is required with --prepare-content');
   const levelPath = `${contentDir}/config/weeding/wildlands_marche.json`;
   const data = JSON.parse(readFileSync(levelPath, 'utf8'));
+
+  for (const levelId of ['1', '2', '3', '4', '5', '6', '7']) {
+    const candidate = data?.levels?.[levelId];
+    if (!candidate) throw new Error(`level ${levelId} not found in ${levelPath}`);
+    if (candidate.rock_probability !== 0) {
+      throw new Error(
+        `level ${levelId} must set rock_probability 0, got ${candidate.rock_probability}`
+      );
+    }
+    if (Array.isArray(candidate.rocks) && candidate.rocks.length > 0) {
+      throw new Error(`level ${levelId} must not author rocks`);
+    }
+  }
+
   const level = data?.levels?.['1'];
   if (!level) throw new Error(`level 1 not found in ${levelPath}`);
   level.board = { grid_cols: 5, grid_rows: 4 };
@@ -67,6 +82,16 @@ async function post(path, body) {
     body: JSON.stringify(body)
   });
   return r.json();
+}
+
+function count_blocked_cells(board) {
+  let blocked = 0;
+  for (const row of board ?? []) {
+    for (const cell of row ?? []) {
+      if (cell?.is_blocked) blocked += 1;
+    }
+  }
+  return blocked;
 }
 
 if (args.includes('--prepare-content')) {
@@ -144,6 +169,11 @@ try {
   }
   if (!state.board[1]?.[2]?.is_blocked) {
     throw new Error(`explicit rock missing at (2,1): ${JSON.stringify(state.board[1]?.[2])}`);
+  }
+  if (count_blocked_cells(state.board) !== 1) {
+    throw new Error(
+      `expected exactly the authored rock, got ${count_blocked_cells(state.board)} blocked cells`
+    );
   }
   if (state.board[3]?.[0]?.plant_type !== 'bindweed') {
     throw new Error(`explicit plant missing at (0,3): ${JSON.stringify(state.board[3]?.[0])}`);

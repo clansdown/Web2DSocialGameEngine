@@ -235,6 +235,17 @@ int open_bottom_cell_count(const nlohmann::json& board, const dimensions& dims) 
     return open;
 }
 
+int count_blocked_cells(const nlohmann::json& board, const dimensions& dims) {
+    if (dims.cols <= 0 || dims.rows <= 0) return 0;
+    int blocked = 0;
+    for (int y = 0; y < dims.rows; ++y) {
+        for (int x = 0; x < dims.cols; ++x) {
+            if (is_blocked_cell(board[y][x])) ++blocked;
+        }
+    }
+    return blocked;
+}
+
 bool all_non_rock_cells_reachable(const nlohmann::json& board, const dimensions& dims) {
     if (dims.cols <= 0 || dims.rows <= 0) return false;
 

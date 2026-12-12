@@ -1,5 +1,12 @@
+import { get, writable } from 'svelte/store';
 import { loadTexts } from '../text';
-import { startTour } from '../../../SimpleGame/ui/src/lib/tour/tour-session';
+import {
+  activeTourState,
+  completeTourStep,
+  resumeTour,
+  startTour,
+  suspendTour
+} from '../../../SimpleGame/ui/src/lib/tour/tour-session';
 import type {
   TourCameraOptions,
   TourControlLabels,
@@ -28,6 +35,76 @@ import type {
 import type { tour_target_registry } from './tour_targets';
 import { record_tour_status } from './tour_progress';
 import { should_auto_start_tour } from './tour_auto_start';
+
+/**
+ * Action ID the current step is waiting on, or null when the step advances
+ * without a game action.
+ *
+ * A step authored with `advance_on_action` is a host-owned step: it does not
+ * advance on the press that starts the action, and the game signals completion.
+ */
+export const current_step_action = writable<string | null>(null);
+
+/**
+ * True between a successful `begin_tour_action` and its `complete_tour_action`
+ * or a reset. Only a window Ravenest opened is resumed by Ravenest.
+ */
+let action_window_open = false;
+
+/**
+ * Opens the action window: suspends the overlay while the game plays the
+ * action the current step is waiting on.
+ *
+ * @param action_id - Action the game is about to perform
+ * @returns True when the overlay was suspended
+ */
+export function begin_tour_action(action_id: string): boolean {
+  if (get(current_step_action) !== action_id) return false;
+  // Freeze the camera so an in-flight reveal cannot finish behind a hidden
+  // overlay; resume re-applies it before the step advances.
+  suspendTour(true);
+  action_window_open = true;
+  return true;
+}
+
+/**
+ * Closes the action window and completes the host-owned step.
+ *
+ * A rejected completion leaves the step and the armed action in place; the
+ * tour's manual control is the fallback.
+ *
+ * @param action_id - Action the game just completed
+ * @returns True when the step completion was accepted
+ */
+export function complete_tour_action(action_id: string): boolean {
+  const was_open = action_window_open;
+  action_window_open = false;
+  if (was_open) resumeTour();
+
+  if (get(current_step_action) !== action_id) return false;
+
+  const step_key = get(activeTourState).stepKey;
+  if (!step_key) return false;
+
+  const completed = completeTourStep(step_key);
+  if (completed) {
+    current_step_action.set(null);
+  } else {
+    console.warn('[tour] host step completion rejected', action_id, step_key);
+  }
+  return completed;
+}
+
+/**
+ * Clears any armed action and open window, e.g. when the tour ends or is torn
+ * down.
+ *
+ * @returns void
+ */
+export function reset_tour_action_state(): void {
+  current_step_action.set(null);
+  action_window_open = false;
+}
 
 /**
  * Maps authored snake_case theme fields to SimpleGame's camelCase theme.
@@ -312,6 +389,7 @@ export function build_tour_options(
       markdown: texts[step.text_id] ?? '',
       placement: step.placement,
       interaction: step.interaction,
+      completion: step.advance_on_action ? 'host' : 'auto',
       advanceOnTargetPress: step.advance_on_target_press,
       advanceOnCameraSettled: step.advance_on_camera_settled,
       highlight: map_highlight(step.highlight),
@@ -321,7 +399,10 @@ export function build_tour_options(
       controls: map_controls(step.controls, texts),
       keyboard: step.keyboard,
       camera: map_step_camera(step.camera),
-      onEnter: () => { last_step.value = Math.max(0, definition.steps.indexOf(step)); }
+      onEnter: () => {
+        last_step.value = Math.max(0, definition.steps.indexOf(step));
+        current_step_action.set(step.advance_on_action ?? null);
+      }
     };
   });
 
@@ -366,10 +447,12 @@ export async function start_guided_tour(
       last_step.value = index;
     },
     onFinish: () => {
+      reset_tour_action_state();
       void record_tour_status(context.character_id, definition, 'completed', last_step.value);
       context.on_finished?.();
     },
     onSkip: () => {
+      reset_tour_action_state();
       void record_tour_status(context.character_id, definition, 'skipped', last_step.value);
       context.on_skipped?.();
     },
