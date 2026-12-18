@@ -129,6 +129,8 @@ class BuildingTypedDict(TypedDict, total=False):
     display_name: str
     descriptions: list[str]
     construction_times: list[float]
+    image: str
+    level_images: list[str | None]
     construction_image: str
     construction_images: list[str]
     idle_images: list[str]
@@ -1465,6 +1467,65 @@ class ConfigValidator:
                     Severity.ERROR
                 )
 
+    def _validate_level_images(
+        self,
+        file: Path,
+        content: str,
+        building_id: str,
+        data: dict[str, Any],
+    ) -> None:
+        """Validate optional level-indexed image paths (null = no override)."""
+        if "level_images" not in data:
+            return
+
+        array: Any = data["level_images"]
+        line: int = content[:].count('\n') + 1
+
+        if not isinstance(array, list):
+            self._add_issue(
+                file, line, None,
+                f"Building '{building_id}'.level_images must be an array",
+                Severity.ERROR
+            )
+            return
+
+        if not array:
+            self._add_issue(
+                file, line, None,
+                f"Building '{building_id}'.level_images must not be empty",
+                Severity.ERROR
+            )
+            return
+
+        max_level: Any = data.get("max_level")
+        if (
+            isinstance(max_level, int)
+            and not isinstance(max_level, bool)
+            and max_level >= 1
+            and len(array) > max_level
+        ):
+            self._add_issue(
+                file, line, None,
+                f"Building '{building_id}'.level_images has {len(array)} entries but max_level is {max_level}",
+                Severity.ERROR
+            )
+
+        for i, item in enumerate(array):
+            if item is None:
+                continue
+            if not isinstance(item, str):
+                self._add_issue(
+                    file, line, None,
+                    f"Building '{building_id}'.level_images[{i}] must be a non-empty string or null",
+                    Severity.ERROR
+                )
+            elif not item:
+                self._add_issue(
+                    file, line, None,
+                    f"Building '{building_id}'.level_images[{i}] must not be empty",
+                    Severity.ERROR
+                )
+
     def _validate_building(
         self,
         file: Path,
@@ -1525,6 +1586,17 @@ class ConfigValidator:
                     f"Building '{building_id}'.display_name must be a non-empty string",
                     Severity.ERROR
                 )
+
+        if "image" in data:
+            image_val: Any = data["image"]
+            if not isinstance(image_val, str) or not image_val:
+                self._add_issue(
+                    file, 1, None,
+                    f"Building '{building_id}'.image must be a non-empty string",
+                    Severity.ERROR
+                )
+
+        self._validate_level_images(file, content, building_id, data)
 
         if "construction_image" in data:
             val: Any = data["construction_image"]
@@ -2545,9 +2617,11 @@ class ConfigValidator:
 
                 self._validate_building(file, content, building_id, building_data)
 
-                # Buildings with explicit image field use external images (e.g. game/images/manor/)
+                # Buildings with explicit image fields use external images (e.g. game/images/manor/)
                 # and should not require server-side image directories
-                if isinstance(building_data, dict) and "image" in building_data:
+                if isinstance(building_data, dict) and (
+                    "image" in building_data or "level_images" in building_data
+                ):
                     self.external_image_building_ids.add(building_id)
 
         self._validate_building_prerequisites(file, content, data, seen_ids)
@@ -2820,7 +2894,7 @@ class ConfigValidator:
                             )
                             valid = False
                         seen_level_ids.add(level_id)
-            for bool_key in ("auto_start", "pause", "close_on_escape"):
+            for bool_key in ("auto_start", "pause", "close_on_escape", "rearm_on_version"):
                 if bool_key in tour and not isinstance(tour[bool_key], bool):
                     self._add_issue(file, 1, None, f"Tour '{tour_id}' {bool_key} must be boolean", Severity.ERROR)
                     valid = False
@@ -5417,6 +5491,25 @@ class ConfigValidator:
 
             self._validate_weeding_level_generation(file, level_key, level_data)
 
+    def _validate_sprite_box(self, file: Path, label: str, block: object) -> None:
+        """Validate an authored cell-sprite render frame block.
+
+        Every field is required: the client derives the drawn box as
+        `cell + 2 * overlap * (cell / render)` and has no per-field fallback
+        beyond the whole-block default.
+        """
+        if not isinstance(block, dict):
+            self._add_issue(file, 1, None, f"'{label}' must be an object", Severity.ERROR)
+            return
+        for field in ("render_width", "render_height", "overlap_x", "overlap_y"):
+            value: object = block.get(field)
+            if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                self._add_issue(
+                    file, 1, None,
+                    f"'{label}.{field}' must be a positive integer",
+                    Severity.ERROR,
+                )
+
     def validate_weeding_board_config(self, file: Path) -> None:
         """Validate weeding/board.json (global Assarter board settings)."""
         try:
@@ -5456,6 +5549,24 @@ class ConfigValidator:
         rock_image: object = data.get("rock_image_file")
         if rock_image is not None and not isinstance(rock_image, str):
             self._add_issue(file, 1, None, "'rock_image_file' must be a string", Severity.ERROR)
+
+        rock_sprite: object = data.get("rock_sprite")
+        if rock_sprite is not None:
+            self._validate_sprite_box(file, "rock_sprite", rock_sprite)
+
+        rock_configured: bool = isinstance(rock_image, str) and bool(rock_image)
+        if rock_configured and rock_sprite is None:
+            self._add_issue(
+                file, 1, None,
+                "'rock_sprite' is required when 'rock_image_file' is set",
+                Severity.ERROR,
+            )
+        if not rock_configured and isinstance(rock_sprite, dict):
+            self._add_issue(
+                file, 1, None,
+                "'rock_sprite' has no effect while 'rock_image_file' is empty",
+                Severity.WARN,
+            )
 
         campaign = data.get("campaign_board")
         if campaign is not None:

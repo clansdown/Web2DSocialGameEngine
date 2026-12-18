@@ -61,7 +61,12 @@ Fields:
 
 - `id` — lowercase snake_case, globally unique.
 - `game` — owning game ID.
-- `version` — positive integer; bumping it re-arms auto-start.
+- `version` — positive integer; bumping it re-arms auto-start (unless
+  `rearm_on_version` is false).
+- `rearm_on_version` — optional boolean, default `true`. When `false`, a
+  terminal progress row suppresses the tour regardless of `version`, so a
+  content bump never makes a finished player watch it again; a `started` row
+  still re-arms. Use it for true one-shot onboarding.
 - `priority` — higher starts first when more than one tour is eligible, and it
   is the replay order for the Tour button (highest wins).
 - `auto_start` — whether the tour may start without a click. `false` marks a
@@ -194,6 +199,27 @@ wd.crop:<crop_id>
 wd.cell:<x>_<y>
 ```
 
+Manor IDs:
+
+```text
+manor.board
+manor.manor_house
+manor.hud
+manor.build_palette
+manor.build_button
+manor.economy_button
+manor.production_button
+manor.retinue_button
+manor.reeve_button
+manor.main_button
+manor.building:<building_type_id>
+```
+
+The manor house and every HUD/palette object are resolved on demand, so a
+`renderBuildings()` rebuild cannot leave a stale reference in the registry.
+Manor tour steps are read-only (`blocked-target`) because the manor cannot be
+driven by a tour: panels are DOM cards and the build palette starts hidden.
+
 Static IDs are registered directly. Composite families are registered with
 `register_family`; the suffix is a game-content ID from the Weeding tool/crop
 catalog or a cell coordinate pair. The registry is per game instance and is
@@ -228,6 +254,8 @@ Client policy:
 - reloading or reopening the game during a tour re-arms auto-start and restarts
   the tour from step 1; there is no mid-tour resume;
 - only `completed`/`skipped` rows suppress auto-start for the current version;
+- a tour with `rearm_on_version: false` is suppressed by any terminal row, no
+  matter the version; only `started` re-arms it;
 - always allow manual replay;
 - progress writes are best-effort and never block gameplay.
 
@@ -253,6 +281,7 @@ client/src/lib/tours/tour_engine.ts
 client/src/components/GuidedTourHost.svelte
 client/src/minigames/tower_defense/td_tour_targets.ts
 client/src/minigames/weeding/wd_tour_targets.ts
+client/src/manor/manor_tour_targets.ts
 ```
 
 `GuidedTourHost` is generic. It mounts `TourOverlay`, loads catalog/progress,
@@ -348,6 +377,57 @@ gameplay.
 
 The Assarter codex text must stay aligned with `plants.json` and `tools.json`;
 the tool/weed descriptions were corrected alongside the tours.
+
+## Manor
+
+The manor screen (`client/src/components/ManorMenu.svelte`, hub activity
+`#/activity/manor`) is not a `MiniGameContainer` minigame, but it owns a
+SimpleGame canvas, so it mounts the same host:
+
+```svelte
+<GuidedTourHost
+  canvas={canvasEl}
+  character_id={$currentCharacter?.id ?? null}
+  game="manor"
+  target_registry={tour_registry}
+  definition_id="manor_first_steps"
+  ready={tour_ready}
+  on_tour_started={handle_tour_started}
+/>
+```
+
+`register_manor_tour_targets` (in `client/src/manor/manor_tour_targets.ts`) is
+called from `setupGame()` after the HUD columns and palette buttons exist.
+Every target is a resolver, including the manor house, because
+`renderBuildings()` destroys and recreates board objects whenever a construction
+tier changes.
+
+### Onboarding gates
+
+The manor has two sequential gates, both one-shot per character:
+
+1. **Story card.** `player_game_state.manor_intro_seen` (server), dismissed via
+   `/api/acknowledgeManorIntro`. The card body is `manor_intro` with
+   `ui_manor_intro_title` / `ui_manor_intro_begin`.
+2. **Guided tour.** `manor_first_steps`, which starts only when the story card
+   is dismissed **and** the manor house has finished building
+   (`fiefdomData.manor_level >= 1`). `tour_ready` is derived from both, so the
+   host's single auto-start attempt happens when the second gate opens — which
+   may be up to a minute after the screen opens, when the construction poll
+   reports completion.
+
+The tour sets `rearm_on_version: false`, so it is never re-shown after a
+content bump. There is no replay control; the tour is documentation-grade
+onboarding, not a reference.
+
+### Read-only by design
+
+`manor_first_steps` has seven steps: intro card, manor house, HUD column, Build,
+Economy, Production, Reeve. Every targeted step is `blocked-target` with no
+pointer. The tour cannot open a panel (panels are Bootstrap DOM cards) and the
+build palette starts hidden, so no step depends on game state the tour cannot
+guarantee. `on_tour_started` closes any open panel, clears the building card,
+and exits placement before the first card renders.
 
 ## Validation
 

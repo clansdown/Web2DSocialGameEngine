@@ -799,6 +799,30 @@ sickle card names the tool and the line-clearing result. Run from `client/` with
 `npm run test:assarter-text` or `node tools/assarter_text_test.mjs` from the
 repository root. Wired into `npm run check`.
 
+**Manor building image test** (`tools/manor_building_images_test.mjs`): bundles
+`client/src/manor/manor_building_images.ts` and asserts level-indexed completed
+art lookup, kept-row-level target resolution under construction (0 → 1,
+1 → 2), clamping/fallbacks, and URL/state cache-key changes. Run from `client/`
+with `npm run test:manor-building-images` or `node
+tools/manor_building_images_test.mjs` from the repository root. Wired into
+`npm run check`.
+
+**Building image convention test** (`tools/building_images_test.sh`): runs the
+pure `building_images_test` executable covering ordered `level_images`
+fallback, explicit `construction_image` baseline vs per-level derived
+`<stem>-construction.<ext>` detection (extension-independent, same-extension
+first then fixed priority), degenerate configs, and safe `/images/...` path
+mapping. No database or network.
+
+**Manor tour target test** (`tools/manor_tour_targets_test.mjs`): bundles
+`manor_tour_targets.ts` with the shared registry, registers the manor IDs
+against sentinel objects, and asserts every `target_id` authored for
+`manor_first_steps` in `game/config/tours.json` resolves (and that the
+`manor.building` family rejects an unknown type). Catches a config/registry
+rename before a player reaches the manor. Run from `client/` with
+`npm run test:manor-tour-targets` or `node tools/manor_tour_targets_test.mjs`
+from the repository root. Wired into `npm run check`.
+
 **JSON helper tests** (`tools/json_helpers_test.sh`): runs the pure
 `json_helpers_test` executable covering missing/null/wrong-type/correct-type
 values, non-object receivers, object/array helpers, safe object iteration, and
@@ -1148,6 +1172,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - Missing required damage types (melee, ranged, magical)
 - Money costs (`gold_cost` on buildings and walls) accept either a plain number (gold) or a `{ gold, shillings, pence }` object (non-negative, at least one key)
 - Building `silver_pence_cost` must be a non-negative number array (penny-market cost, deducted from `fiefdoms.silver_pence`)
+- Building `image` (optional) and `construction_image` (optional) must be non-empty strings; optional `level_images` must be a non-empty array no longer than `max_level` of non-empty strings or `null` (index 0 = level 1; `null`/omitted levels inherit the nearest lower image). Construction art is auto-derived from each completed path as `<stem>-construction.<ext>` (source extension first, then `.png`, `.webp`, `.jpg`, `.jpeg`, `.avif`) unless an explicit level-1 `construction_image` applies; see `server/docs/fiefdom_building_types.md`
 - Building `road_morale` must be an object with a positive `boost` (number, or a non-empty level-indexed array of positive numbers whose length equals `max_level`) and integer `distance >= 1` (road-network morale source)
 - Building `road_tiles` must be a non-empty object of tile-key → image path; `road_tiles_canonical` a non-empty object of tile-key → `n`/`e`/`s`/`w` direction array (road auto-tiling)
 - Building `water_source`/`water_powered` must be booleans; `pond_types` a non-empty array of `{id, capacity, max_level, ...}` pond type definitions; `race_tiles`/`race_tiles_canonical` follow the same tile-key → path / direction-array shape as `road_tiles` (channel auto-tiling)
@@ -1234,7 +1259,9 @@ python3 tools/check_art.py --json          # machine-readable
 ```
 
 - Covers explicit config references: `fiefdom_building_types.json`
-  (`image`, `construction_image`, `road_tiles`, `race_tiles`),
+  (`image`, `level_images`, `construction_image`, convention-derived
+  `<stem>-construction.<any supported extension>` candidates, `road_tiles`,
+  `race_tiles`),
   `portrait_frames.json`, `mini_games.json`, `ui_textures.json` (including the
   bestiary `book` images)
   (`texture_prefix`), tower-defense mobs/towers/units/projectiles (`image_file`,
@@ -1288,7 +1315,7 @@ class contexts cover the mechanical bulk.
    - Maps are loaded dynamically at runtime — no server restart needed
 6. **Image directory updates required:** If adding new combatants, buildings, heroes, or officials:
    - Combatants: optional directional art at `images/combatants/{class}/{clip}/{set}/1.png…` (frame count discovered from the directory; `idle` = the standing pose) — see `server/docs/combat_system.md` → "Combatant Art (RTS)"; legacy flat `images/combatants/{id}/idle/1.png`
-   - Buildings: Create `images/buildings/{id}/construction/`, `idle/` subdirectories
+   - Buildings: config-driven manor art lives at `images/manor/buildings/` (`image` + optional `level_images`; construction art is derived as `<stem>-construction.<ext>` independently of the completed extension); legacy directory-scanned buildings use `images/buildings/{id}/construction/`, `idle/` subdirectories
    - Heroes: Create `images/heroes/{id}/idle/`, `attack/` subdirectories and `skills/{skill_id}/` for icons
    - Officials: Create `images/portraits/{portrait_id}/` directories with portrait images
    - Add at least one image file (1.png, etc.) to each required subdirectory
@@ -1400,6 +1427,29 @@ Build the full game progression and content system with a working tower defense 
   `api/getTourCatalog.md`, `api/getTourProgress.md`,
   `api/updateTourProgress.md`; table:
   `server/tables/character_tour_progress.md`.
+- **Manor onboarding**: `ManorMenu` (hub activity `#/activity/manor`; a
+  standalone SimpleGame screen, not a `MiniGameContainer` game) now has two
+  sequential one-shot onboarding gates. The story card ("Your Manor", body
+  `manor_intro`, `ui_manor_intro_title`/`ui_manor_intro_begin`) is gated by
+  `player_game_state.manor_intro_seen`, dismissed via
+  `/api/acknowledgeManorIntro` and returned by `/api/getPlayerState` (game
+  migration 5, `game-manor-intro-seen`); the old browser-local
+  `manor_intro_seen` OPFS flag is gone, so the card shows once per character.
+  The read-only `manor_first_steps` tour (game `manor`) auto-starts only when
+  that card is dismissed **and** the manor house has finished building
+  (`manor_level >= 1`), via a derived `tour_ready` that the host may flip
+  minutes after the screen opens. Seven steps: intro card, manor house, HUD
+  column, Build, Economy, Production, Reeve. Every targeted step is
+  `blocked-target` with no pointer, and `on_tour_started` clears panels and any
+  placement ghost first. A new `rearm_on_version: false` tour field makes this a
+  true one-shot (any terminal row suppresses it, even after a version bump); it
+  has no replay control. Targets live in
+  `client/src/manor/manor_tour_targets.ts` (`manor.board`, `manor.manor_house`,
+  `manor.hud`, the HUD button ids, and the `manor.building:<type_id>` family),
+  all resolved on demand because `renderBuildings()` recreates board objects.
+  Docs: `server/docs/guided_tours.md`, `api/acknowledgeManorIntro.md`;
+  regression: `tools/manor_tour_targets_test.mjs` (config IDs resolve against
+  the registry).
 - **Wolf Marche starter swap + near-path snapping**: `unit_unlocks.json` now starts with the swordsman and grants the shortbow archer at level-1 completion; `ui_unit_shortbow_archer` text added. Optional `path_snap_distance` (board units, `0`/absent off) enables near-path placement snapping; swordsman/alchemist are set to `50`. `client/src/minigames/tower_defense/path_snap.ts` resolves the closest legal offset on the pointer's side only, with engage/release hysteresis and no opposite-side fallback. A blocked pointer-side position holds the last valid same-side snap for placed-unit drags; new placements do not snap when the pointer side is blocked. `TowerDefense.svelte` applies it to the palette ghost/release, click-to-place, native click-drag, and placed-unit drags; saved placements are not re-snapped. Optional normalized `anchor` (`{x, y}`, default bottom-centre `{0.5, 1.0}`) makes the logical placement/snap point configurable; the swordsman uses `{0.5, 0.97}` so the snap point sits between its feet. Optional `path_clearance` overrides the path-centreline distance used by both collision and snapping; the swordsman uses `34` (derived would be `36`), the alchemist stays derived. `client/src/minigames/tower_defense/piece_anchor.ts` holds the pure anchor math; `tools/check_configs.py` validates `unit_unlocks.json`, `path_snap_distance`, `anchor`, and `path_clearance`; docs: `server/docs/tower_defense_units.md`. No server/unlock-calculator change.
 - **Staff account navigation**: the staff account detail view now has an **All accounts** breadcrumb, and the route is the source of truth for list/detail: browser Back, the Accounts tab, and the breadcrumb clear `selected_account`; `#/activity/staff/accounts` always shows the list. Async account loads are sequenced so a stale response cannot reopen a detail view. `stafflist` is now recognized by route sync, so reloading it no longer falls back to Accounts. Docs: `docs/staff_console.md`.
 - **Account-first signup + character creation**: `/api/createAccount` now creates only the account and returns `characters: []`; authenticated `/api/createCharacter` creates the first character (safe-name words + sex) and initial player state. `CreateCharacterPage` is shown for authenticated accounts with no characters; it hosts the name, sex, and shared 18+ verification request before the portrait/path steps. `ProfilePanel` reuses `AdultVerificationRequest`; the explanation now explicitly covers user-supplied names and profile pictures. Existing smoke helpers create a character after account creation, and `tools/account_first_signup_smoke.sh` covers the flow.
@@ -1607,7 +1657,10 @@ Build the full game progression and content system with a working tower defense 
   `weeding_board::dimensions` through accessibility, spread, win, par, actions,
   and board diffs; sessions require `grid_cols`/`grid_rows`. The client renders
   rectangular boards, draws rocks from the configured
-  `images/weeding/rocks/<rock_image_file>` with a grey-circle fallback, scales
+  `images/weeding/rocks/<rock_image_file>` with a grey-circle fallback, sizes
+  them from `board.json` `rock_sprite` through the shared
+  `client/src/minigames/weeding/sprite_box.ts` formula (the same box plants
+  occupy, never aspect-fit), scales
   tool animations from cell size, rejects mid-session dimension changes, and
   offers generated ongoing board shapes. Kickoff logs the resolved generation
   (`[weeding] level=… rock_probability=… rocks=… min_open_bottom=…`) and warns
@@ -1679,9 +1732,15 @@ Build the full game progression and content system with a working tower defense 
 - `tools/tour_areas_test.mjs` - TD tour-area geometry regression
 - `tools/tour_config_test.mjs` - tour interaction/pointer/dim/rock policy regression
 - `tools/assarter_text_test.mjs` - Assarter combat-vocabulary and retone regression
+- `tools/manor_tour_targets_test.mjs` - manor tour target registry/config agreement
 - `client/src/minigames/weeding/wd_tour_targets.ts` - Assarter target-ID bindings
+- `client/src/manor/manor_tour_targets.ts` - Manor target-ID bindings (resolver-based, incl. the manor house)
+- `api/acknowledgeManorIntro.md` - manor story-card acknowledgement endpoint
 - `server/TourProgress.*` / `server/tables/character_tour_progress.md` - catalog lookup + per-character progress
 - `server/docs/guided_tours.md` / `api/getTourCatalog.md` / `api/getTourProgress.md` / `api/updateTourProgress.md` - schema, API, and lifecycle reference
+- `server/BuildingImages.hpp` / `.cpp` - level-image + convention-derived construction-image resolver (`prepare_client_building_config`), used by `getBuildingConfigs`/`getGameInfo`
+- `server/BuildingImagesTest.cpp` - pure resolver/path-mapping regression; wrapper `tools/building_images_test.sh`
+- `client/src/manor/manor_building_images.ts` - client level/target-level sprite + cache-key resolver; test `tools/manor_building_images_test.mjs`
 - `server/JsonHelpers.hpp` - null-safe `nlohmann::json` field, collection, iteration, and loose-parse helpers
 - `server/docs/json_helpers.md` - helper semantics and migration policy
 - `server/JsonHelpersTest.cpp` / `server/TDGoldCalculatorTest.cpp` - pure helper/TD-gold regressions; wrappers `tools/json_helpers_test.sh` / `tools/td_gold_calculator_test.sh`

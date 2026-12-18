@@ -23,6 +23,16 @@ const base = `http://127.0.0.1:${port}`;
 const contentIdx = args.indexOf('--content');
 const contentDir = contentIdx >= 0 ? args[contentIdx + 1] : null;
 
+// Deliberately non-default so the assertions prove the config block reaches the
+// client rather than matching a hardcoded default.
+const SMOKE_ROCK_IMAGE = 'smoke_rock.webp';
+const SMOKE_ROCK_SPRITE = {
+  render_width: 128,
+  render_height: 160,
+  overlap_x: 24,
+  overlap_y: 40
+};
+
 function prepare_content() {
   if (!contentDir) throw new Error('--content is required with --prepare-content');
   const levelPath = `${contentDir}/config/weeding/wildlands_marche.json`;
@@ -48,6 +58,12 @@ function prepare_content() {
   level.initial_plants = [{ x: 0, y: 3, plant: 'bindweed' }];
   level.rock_probability = 0;
   writeFileSync(levelPath, `${JSON.stringify(data, null, 4)}\n`);
+
+  const boardPath = `${contentDir}/config/weeding/board.json`;
+  const board = JSON.parse(readFileSync(boardPath, 'utf8'));
+  board.rock_image_file = SMOKE_ROCK_IMAGE;
+  board.rock_sprite = { ...SMOKE_ROCK_SPRITE };
+  writeFileSync(boardPath, `${JSON.stringify(board, null, 4)}\n`);
 
   const registrationPath = `${contentDir}/config/registration.json`;
   const registration = {
@@ -92,6 +108,24 @@ function count_blocked_cells(board) {
     }
   }
   return blocked;
+}
+
+/**
+ * Compares a `rock_sprite` payload field by field.
+ *
+ * The server serializes JSON objects in key order (`nlohmann::json` sorts
+ * keys), so a whole-object `JSON.stringify` comparison would fail on ordering
+ * rather than on values.
+ */
+function is_expected_rock_sprite(value) {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    value.render_width === SMOKE_ROCK_SPRITE.render_width &&
+    value.render_height === SMOKE_ROCK_SPRITE.render_height &&
+    value.overlap_x === SMOKE_ROCK_SPRITE.overlap_x &&
+    value.overlap_y === SMOKE_ROCK_SPRITE.overlap_y
+  );
 }
 
 if (args.includes('--prepare-content')) {
@@ -164,6 +198,16 @@ try {
   if (!('rock_image_file' in state)) {
     throw new Error(`rock_image_file field missing: ${JSON.stringify(state)}`);
   }
+  if (state.rock_image_file !== SMOKE_ROCK_IMAGE) {
+    throw new Error(
+      `rock_image_file not taken from config: ${JSON.stringify(state.rock_image_file)}`
+    );
+  }
+  if (!is_expected_rock_sprite(state.rock_sprite)) {
+    throw new Error(
+      `rock_sprite not taken from config: ${JSON.stringify(state.rock_sprite)}`
+    );
+  }
   if (state.board?.length !== 4 || state.board[0]?.length !== 5) {
     throw new Error(`board dimensions do not match 5x4: ${JSON.stringify(state.board?.length)}`);
   }
@@ -192,6 +236,16 @@ try {
   }
   if (resumed.data?.message_id !== 'wd_session_resumed') {
     throw new Error(`resume message missing: ${JSON.stringify(resumed.data)}`);
+  }
+  if (resumed.data?.rock_image_file !== SMOKE_ROCK_IMAGE) {
+    throw new Error(
+      `resume dropped rock_image_file: ${JSON.stringify(resumed.data?.rock_image_file)}`
+    );
+  }
+  if (!is_expected_rock_sprite(resumed.data?.rock_sprite)) {
+    throw new Error(
+      `resume dropped rock_sprite: ${JSON.stringify(resumed.data?.rock_sprite)}`
+    );
   }
 
   const forfeited = await post('weedingTurn', {

@@ -87,5 +87,8 @@ authentication and character ownership.
 - A same-version `started` row is not terminal: the client re-arms auto-start
   after a reload. Only `completed` and `skipped` suppress auto-start for the
   current version.
+- The server is version/policy agnostic: a tour authored with
+  `rearm_on_version: false` is suppressed by any terminal row on the client,
+  but this endpoint still accepts and stores the newer `tour_version`.
 - Progress writes are best-effort on the client; a failure must not block the
   tour or gameplay.

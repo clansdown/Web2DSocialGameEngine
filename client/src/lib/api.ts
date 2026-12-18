@@ -164,6 +164,8 @@ const URL_FIELDS = new Set<string>([
   'image',
   'image_url',
   'construction_image',
+  'level_images',
+  'level_construction_images',
 ]);
 
 /**
@@ -851,6 +853,8 @@ export interface PlayerGameState {
   unread_notifications?: number;
   unread_support?: number;
   support_locked?: boolean;
+  /** True once the character has dismissed the manor intro card. */
+  manor_intro_seen?: boolean;
   invitations?: {
     enabled: boolean;
     can_generate: boolean;
@@ -2257,6 +2261,11 @@ export interface BuildingTypeConfig {
   display_name: string;
   image: string;
   construction_image: string;
+  /** Resolved completed image per level (index 0 = level 1), as returned by the server. */
+  level_images?: string[];
+  /** Resolved construction image per target level (index 0 = level 1), as returned by the server. */
+  level_construction_images?: string[];
+  max_level?: number;
   width: number;
   height: number;
   construction_times: number[];
@@ -2292,6 +2301,24 @@ export async function acknowledgeLandPatentRequest(
   auth: { username: string; token: string }
 ): Promise<void> {
   await apiPost('acknowledgeLandPatent', {
+    character_id: characterId
+  }, { username: auth.username, token: auth.token });
+}
+
+/**
+ * Marks the manor intro card as seen for a character.
+ *
+ * The flag is character-scoped on the server, so the story card is shown once
+ * per character rather than once per browser. Re-acknowledging is a no-op.
+ *
+ * @param characterId - Character to acknowledge for
+ * @param auth - Authentication object with username and token
+ */
+export async function acknowledgeManorIntroRequest(
+  characterId: number,
+  auth: { username: string; token: string }
+): Promise<void> {
+  await apiPost('acknowledgeManorIntro', {
     character_id: characterId
   }, { username: auth.username, token: auth.token });
 }

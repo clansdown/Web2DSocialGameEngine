@@ -404,7 +404,7 @@ server/images/
   - `heroes`: idle, attack (required), `{skill_id}/` (per skill, required icon frames)
   - `{skill_id}/activate/` (optional animation subdirectory)
   - `portraits`: no subtype, files directly under `{portrait_id}/` (required, non-empty)
-- **Files:** Numeric filenames (1, 2, 3...) with extensions: `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.webp`
+- **Files:** Numeric filenames (1, 2, 3...) with extensions: `.png`, `.jpg`, `.jpeg`, `.gif`, `.svg`, `.webp`, `.avif`
 
 ### Server Auto-Detection
 

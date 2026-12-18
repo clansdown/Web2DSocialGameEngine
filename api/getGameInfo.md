@@ -128,6 +128,16 @@ Retrieve all game configuration data including buildings, combatants, heroes, of
 | `asset_types` | array | Filter config and image data by asset types. Valid values: `damage_types`, `fiefdom_building_types`, `player_combatants`, `enemy_combatants`, `heroes`, `fiefdom_officials`, `wall_config`, `buildings`, `combatants`, `portraits`. Config types return config data; image types return image data. |
 | `asset_ids` | array | Filter image data by specific asset IDs. Example: `["farm", "barracks", "spearman", "knight_hero"]`. Returns image data only for matching assets across all asset types. |
 
+## Building Image Fields
+
+Building configs returned under `fiefdom_building_types` (filtered or unfiltered)
+carry the same server-resolved artwork fields as `/api/getBuildingConfigs`:
+`image`, `construction_image`, dense `level_images` (index 0 = level 1,
+length `max_level`), and dense `level_construction_images`. Construction paths
+are derived from completed paths by `<stem>-construction.<any supported
+extension>` when no explicit baseline override applies; see
+`api/getBuildingConfigs.md` for the full precedence rules.
+
 Both filters are optional. If neither is provided, all configs and all images are returned.
 
 ## Image Data Structure

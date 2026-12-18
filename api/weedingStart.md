@@ -59,7 +59,13 @@ rocks are generated at session start when `rocks` is omitted.
     "board": [],
     "grid_cols": 5,
     "grid_rows": 4,
-    "rock_image_file": "",
+    "rock_image_file": "rocks.webp",
+    "rock_sprite": {
+      "render_width": 192,
+      "render_height": 192,
+      "overlap_x": 30,
+      "overlap_y": 30
+    },
     "round": 1,
     "actions_remaining": 2,
     "equipped_tool": "sickle",
@@ -99,5 +105,10 @@ rocks are generated at session start when `rocks` is omitted.
 - `rock_image_file` is the configured rock sprite filename under
   `/images/weeding/rocks/`; an empty string means the client uses the
   grey-circle fallback.
+- `rock_sprite` carries the rock's authored frame
+  (`render_width`, `render_height`, `overlap_x`, `overlap_y`). The client
+  stretches the image into `cell + 2 × overlap × (cell / render)`, which is the
+  same box a plant sprite occupies; it is never aspect-fit. Always present with
+  the session so a resumed session can draw the board exactly like a fresh one.
 - A session can be resumed with `weedingStart` while one is active. Resume uses
   the persisted dimensions and never re-generates rocks or plants.

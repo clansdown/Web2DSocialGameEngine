@@ -7,6 +7,10 @@ import type { tour_definition, tour_progress } from './tour_types';
  * starts the tour itself. Only terminal progress for the current version
  * suppresses it; a `started` row re-arms so an interrupted display is not lost.
  *
+ * A tour with `rearm_on_version: false` is a true one-shot: any terminal row
+ * suppresses it no matter which version finished it, and only `started`
+ * re-arms. Version bumps then communicate changed content through other means.
+ *
  * @param definition - Authored tour definition
  * @param progress - Character progress keyed by tour ID
  * @returns True when the tour should be shown
@@ -17,6 +21,7 @@ export function should_show_tour_once(
 ): boolean {
   const row = progress[definition.id];
   if (!row) return true;
+  if (definition.rearm_on_version === false) return row.status === 'started';
   if (row.tour_version > definition.version) return false;
   if (row.tour_version < definition.version) return true;
   return row.status === 'started';

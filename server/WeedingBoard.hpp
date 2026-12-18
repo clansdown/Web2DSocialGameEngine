@@ -15,6 +15,21 @@ struct dimensions {
     int rows = 0;
 };
 
+/**
+ * Authored render frame for a cell-sized sprite.
+ *
+ * The client stretches art into `cell + 2 * overlap` rather than preserving
+ * aspect ratio, so this is what makes a board sprite overhang its cell.
+ * Plants author the same four values per plant; the rock sprite uses one
+ * shared block because every rock cell draws the same art.
+ */
+struct sprite_box {
+    int render_width = 192;
+    int render_height = 192;
+    int overlap_x = 30;
+    int overlap_y = 30;
+};
+
 struct settings {
     double aspect_ratio_tolerance = 0.30;
     int min_grid_dimension = 3;
@@ -22,6 +37,7 @@ struct settings {
     double default_rock_probability = 0.08;
     int min_open_bottom_cells = 2;
     std::string rock_image_file;
+    sprite_box rock_sprite;
 };
 
 struct shape_rule {

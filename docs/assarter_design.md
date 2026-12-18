@@ -212,7 +212,13 @@ Rocks are generated at level-start time, not authored into the map.
   regions.
 - Authored explicit rocks are strict; invalid layouts are rejected.
 
-Rocks are rendered as an optional sprite with a grey-circle fallback.
+Rocks are rendered as an optional sprite with a grey-circle fallback. The
+sprite is sized exactly like a plant: `board.json` declares a `rock_sprite`
+authored frame (`render_width`, `render_height`, `overlap_x`, `overlap_y`), and
+the client stretches the art into `cell + 2 × overlap × (cell / render)` — the
+same box a plant occupies, never aspect-fit. Art is authored trimmed to its
+alpha bounds. Plant and rock sizing share one function
+(`client/src/minigames/weeding/sprite_box.ts`) so they cannot diverge.
 
 ## 12. Explicit placements
 

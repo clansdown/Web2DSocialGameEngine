@@ -164,6 +164,55 @@ try {
     'an event tour must never auto-start even with no row'
   );
 
+  const once_definition = { ...definition, id: 'manor_first_steps', rearm_on_version: false };
+  const once_started = { ...started, tour_id: 'manor_first_steps' };
+  const once_completed = { ...once_started, status: 'completed', last_step_index: 6 };
+  const once_skipped = { ...once_started, status: 'skipped', last_step_index: 2 };
+
+  assert.equal(
+    should_auto_start_tour(once_definition, {}),
+    true,
+    'a one-shot tour with no row must auto-start'
+  );
+  assert.equal(
+    should_auto_start_tour(once_definition, { manor_first_steps: once_completed }),
+    false,
+    'a one-shot tour must stay terminal for the same version'
+  );
+  assert.equal(
+    should_auto_start_tour(once_definition, {
+      manor_first_steps: { ...once_completed, tour_version: 1 }
+    }),
+    false,
+    'a one-shot tour must stay terminal after a version bump'
+  );
+  assert.equal(
+    should_auto_start_tour(once_definition, {
+      manor_first_steps: { ...once_skipped, tour_version: 1 }
+    }),
+    false,
+    'a skipped one-shot tour must stay terminal after a version bump'
+  );
+  assert.equal(
+    should_auto_start_tour(once_definition, {
+      manor_first_steps: { ...once_started, tour_version: 1 }
+    }),
+    true,
+    'a started one-shot tour must re-arm after an interrupted run'
+  );
+  assert.equal(
+    should_auto_start_tour(once_definition, {
+      manor_first_steps: { ...once_completed, tour_version: 9 }
+    }),
+    false,
+    'a newer one-shot row must stay terminal'
+  );
+  assert.equal(
+    should_show_tour_once(once_definition, { manor_first_steps: once_completed }),
+    false,
+    'should_show_tour_once must follow the one-shot terminal rule'
+  );
+
   console.log('tour_auto_start_test: ok');
 } finally {
   rmSync(work_dir, { recursive: true, force: true });

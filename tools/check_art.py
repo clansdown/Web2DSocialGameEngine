@@ -96,6 +96,8 @@ from typing import Any
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 
 ALLOWED_IMAGE_EXTENSIONS: set[str] = {".png", ".jpg", ".jpeg", ".webp", ".avif"}
+# Mirrors server/BuildingImages.hpp: same-extension first, then this priority.
+CONSTRUCTION_IMAGE_EXTENSIONS: tuple[str, ...] = (".png", ".webp", ".jpg", ".jpeg", ".avif")
 MAX_ITEMS_PER_CATEGORY: int = 15
 NAME_COLUMN_WIDTH: int = 36
 
@@ -126,6 +128,8 @@ class art_expectation:
     path: Path
     source: str = ""
     prefix: str = ""
+    # For convention-derived construction images: any of these is accepted too.
+    alternatives: tuple[Path, ...] = ()
 
 
 @dataclass
@@ -254,6 +258,26 @@ def served_path_to_disk(served_path: str, images_dir: Path) -> Path:
     if served_path.startswith("/images/"):
         return images_dir / served_path[len("/images/"):]
     return images_dir / served_path.lstrip("/")
+
+
+def construction_image_candidates(completed_disk_path: Path) -> list[Path]:
+    """Derived <stem>-construction paths for a completed image.
+
+    Matches server/BuildingImages.cpp: the completed image's own extension is
+    tried first, then the fixed priority, independently of the source extension.
+    """
+    stem, extension = split_extension(completed_disk_path.name)
+    extensions: list[str] = []
+    if extension:
+        extensions.append(extension)
+    for candidate_extension in CONSTRUCTION_IMAGE_EXTENSIONS:
+        if extension and candidate_extension.lower() == extension.lower():
+            continue
+        extensions.append(candidate_extension)
+    return [
+        completed_disk_path.parent / f"{stem}-construction{candidate}"
+        for candidate in extensions
+    ]
 
 
 def load_json(path: Path) -> Any | None:
@@ -439,9 +463,12 @@ class art_collector:
         return self.expectations
 
     def _add(self, category_id: str, name: str, kind: str, path: Path,
-             source: str = "", prefix: str = "") -> None:
+             source: str = "", prefix: str = "",
+             alternatives: tuple[Path, ...] = ()) -> None:
         self.expectations.append(
-            art_expectation(category_id, name, kind, path, source, prefix)
+            art_expectation(
+                category_id, name, kind, path, source, prefix, alternatives
+            )
         )
 
     def _collect_buildings(self) -> None:
@@ -474,21 +501,100 @@ class art_collector:
             self.building_ids.append(building_id)
             label: str = str(building.get("display_name") or pretty_label(building_id))
 
-            image: Any = building.get("image")
-            if isinstance(image, str) and image:
+            raw_image: Any = building.get("image")
+            baseline_image: str = raw_image if isinstance(raw_image, str) else ""
+            max_level_raw: Any = building.get("max_level")
+            max_level: int = (
+                max_level_raw
+                if isinstance(max_level_raw, int)
+                and not isinstance(max_level_raw, bool)
+                and max_level_raw >= 1
+                else 1
+            )
+            raw_level_images: Any = building.get("level_images")
+            authored_levels: list[str | None] = []
+            if isinstance(raw_level_images, list):
+                for index in range(min(len(raw_level_images), max_level)):
+                    entry: Any = raw_level_images[index]
+                    authored_levels.append(
+                        entry if isinstance(entry, str) and entry else None
+                    )
+            while len(authored_levels) < max_level:
+                authored_levels.append(None)
+
+            completed_levels: list[str] = []
+            last_completed: str = baseline_image
+            for index in range(max_level):
+                explicit: str | None = authored_levels[index]
+                if explicit is not None:
+                    last_completed = explicit
+                elif index == 0:
+                    last_completed = baseline_image
+                completed_levels.append(last_completed)
+
+            if baseline_image or any(completed_levels):
                 self.external_image_building_ids.add(building_id)
+
+            seen_sprite_paths: set[Path] = set()
+            for index, completed_path in enumerate(completed_levels):
+                if not completed_path:
+                    continue
+                sprite_path: Path = served_path_to_disk(completed_path, self.images_dir)
+                if sprite_path in seen_sprite_paths:
+                    continue
+                seen_sprite_paths.add(sprite_path)
+                if index == 0:
+                    sprite_name: str = label
+                    sprite_source: str = f"fiefdom_building_types.json: {building_id}.image"
+                else:
+                    sprite_name = f"{label} — Level {index + 1}"
+                    sprite_source = (
+                        f"fiefdom_building_types.json: {building_id}.level_images[{index}]"
+                    )
                 self._add(
-                    "manor_sprites", label, "file",
-                    served_path_to_disk(image, self.images_dir),
-                    f"fiefdom_building_types.json: {building_id}.image",
+                    "manor_sprites", sprite_name, "file", sprite_path, sprite_source,
                 )
 
             construction_image: Any = building.get("construction_image")
-            if isinstance(construction_image, str) and construction_image:
+            explicit_construction: str = (
+                construction_image if isinstance(construction_image, str) else ""
+            )
+
+            if explicit_construction:
                 self._add(
                     "manor_construction", f"{label} construction", "file",
-                    served_path_to_disk(construction_image, self.images_dir),
+                    served_path_to_disk(explicit_construction, self.images_dir),
                     f"fiefdom_building_types.json: {building_id}.construction_image",
+                )
+
+            for index, completed_path in enumerate(completed_levels):
+                if not completed_path:
+                    continue
+                if index == 0 and explicit_construction:
+                    continue
+                if index > 0 and completed_path == completed_levels[index - 1]:
+                    continue
+                candidates: list[Path] = construction_image_candidates(
+                    served_path_to_disk(completed_path, self.images_dir)
+                )
+                if not candidates:
+                    continue
+                if index == 0:
+                    construction_name: str = f"{label} construction"
+                    construction_source: str = (
+                        f"fiefdom_building_types.json: {building_id}.image"
+                        " (derived <stem>-construction.{ext})"
+                    )
+                else:
+                    construction_name = f"{label} construction — Level {index + 1}"
+                    construction_source = (
+                        f"fiefdom_building_types.json: {building_id}.level_images[{index}]"
+                        " (derived <stem>-construction.{ext})"
+                    )
+                self._add(
+                    "manor_construction", construction_name, "file",
+                    candidates[0], construction_source,
+                    alternatives=tuple(candidates[1:]),
                 )
 
             self._collect_tile_set(building, building_id, label,
@@ -850,7 +956,10 @@ def evaluate(expectation: art_expectation) -> art_check:
     """Check one expectation against the filesystem."""
     path: Path = expectation.path
     if expectation.kind == "file":
-        return art_check(expectation, path.is_file(), path.exists(), 0)
+        candidates: tuple[Path, ...] = (path, *expectation.alternatives)
+        present: bool = any(candidate.is_file() for candidate in candidates)
+        existed: bool = any(candidate.exists() for candidate in candidates)
+        return art_check(expectation, present, existed, 0)
     if expectation.kind == "dir":
         count: int = count_image_files(path)
         return art_check(expectation, count > 0, path.is_dir(), count)

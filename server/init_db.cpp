@@ -36,6 +36,10 @@ void apply_game_migrations(sqlite::database& db) {
                              db::k_game_migration_4, error)) {
         throw std::runtime_error("schema migration failed for game: " + error);
     }
+    if (!db::apply_migration(db.conninfo(), 5, "game-manor-intro-seen",
+                             db::k_game_migration_5, error)) {
+        throw std::runtime_error("schema migration failed for game: " + error);
+    }
 }
 
 void apply_chat_migrations(sqlite::database& db) {

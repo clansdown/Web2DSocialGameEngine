@@ -58,7 +58,7 @@ function find_step(tour, step_id) {
 const tours = read_json('game/config/tours.json');
 const wildlands = read_json('game/config/weeding/wildlands_marche.json');
 
-assert.equal(tours.tours.length, 11, 'expected 11 guided tours');
+assert.equal(tours.tours.length, 12, 'expected 12 guided tours');
 
 for (const tour of tours.tours) {
   assert.equal(
@@ -212,6 +212,52 @@ for (const step of td.steps) {
     step.pointer,
     expected_td_pointers.has(step.id) ? true : undefined,
     `td_first_steps.${step.id} pointer policy`
+  );
+}
+
+const manor = find_tour(tours, 'manor_first_steps');
+assert.equal(manor.game, 'manor', 'manor_first_steps must own the manor game id');
+assert.equal(manor.auto_start, true, 'manor_first_steps must auto-start');
+assert.equal(manor.pause, false, 'manor_first_steps must not pause the manor');
+assert.equal(manor.close_on_escape, false, 'manor_first_steps must not close on escape');
+assert.equal(
+  manor.rearm_on_version,
+  false,
+  'manor_first_steps must never re-arm on a version bump'
+);
+assert.equal(manor.level_ids, undefined, 'manor_first_steps must not be level scoped');
+assert.equal(manor.steps.length, 7, 'manor_first_steps must stay short');
+
+const manor_intro = find_step(manor, 'intro');
+assert.equal(manor_intro.target, undefined, 'manor_first_steps.intro must have no target');
+assert.equal(manor_intro.interaction, 'blocked', 'manor_first_steps.intro must be blocked');
+
+const expected_manor_targets = {
+  manor: 'manor.manor_house',
+  hud: 'manor.hud',
+  build: 'manor.build_button',
+  economy: 'manor.economy_button',
+  production: 'manor.production_button',
+  reeve: 'manor.reeve_button'
+};
+for (const [step_id, target_id] of Object.entries(expected_manor_targets)) {
+  const step = find_step(manor, step_id);
+  assert.equal(step.target?.kind, 'target_id', `manor_first_steps.${step_id} target kind`);
+  assert.equal(step.target?.id, target_id, `manor_first_steps.${step_id} target id`);
+  assert.equal(
+    step.interaction,
+    'blocked-target',
+    `manor_first_steps.${step_id} must be read-only`
+  );
+  assert.equal(
+    step.pointer,
+    undefined,
+    `manor_first_steps.${step_id} must not use a pointer`
+  );
+  assert.equal(
+    step.advance_on_action,
+    undefined,
+    `manor_first_steps.${step_id} must not wait on a game action`
   );
 }
 

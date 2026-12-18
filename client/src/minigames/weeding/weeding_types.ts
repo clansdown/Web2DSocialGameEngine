@@ -1,3 +1,5 @@
+import type { sprite_box_config } from './sprite_box';
+
 export interface WeedingSessionState {
   session_id: number;
   character_id: number;
@@ -7,6 +9,7 @@ export interface WeedingSessionState {
   grid_cols: number;
   grid_rows: number;
   rock_image_file?: string | null;
+  rock_sprite?: sprite_box_config | null;
   round: number;
   actions_remaining: number;
   pending_switch: boolean;

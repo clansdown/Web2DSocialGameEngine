@@ -1,16 +1,21 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { currentCharacter } from '../lib/stores';
-  import { getFiefdomRequest, buildRequest, getBuildingConfigsRequest, setFiefdomImportRequest, setFiefdomReserveRequest, setBuildingOutputRateRequest, upgradeBuildingRequest, convertBuildingRequest, demolishBuildingRequest, upgradePondTypeRequest, getReeveReportRequest } from '../lib/api';
+  import { get } from 'svelte/store';
+  import { currentCharacter, playerGameState } from '../lib/stores';
+  import { getFiefdomRequest, buildRequest, getBuildingConfigsRequest, setFiefdomImportRequest, setFiefdomReserveRequest, setBuildingOutputRateRequest, upgradeBuildingRequest, convertBuildingRequest, demolishBuildingRequest, upgradePondTypeRequest, getReeveReportRequest, acknowledgeManorIntroRequest } from '../lib/api';
   import type { FiefdomResponse, FiefdomBuilding, BuildingTypeConfig, EconomyReport, ReeveReport, ReeveTarget, ReeveAction } from '../lib/api';
   import { asset_url } from '../lib/public_urls';
   import RetinuePanel from './RetinuePanel.svelte';
   import ReevePanel from './ReevePanel.svelte';
+  import GuidedTourHost from './GuidedTourHost.svelte';
+  import { create_tour_target_registry } from '../lib/tours/tour_targets';
+  import { register_manor_tour_targets } from '../manor/manor_tour_targets';
+  import { resolve_building_sprite, resolve_completed_building_image } from '../manor/manor_building_images';
   import { execute_reeve_action } from '../lib/reeve_actions';
   import { reeve_error_text_id } from '../lib/reeve_text';
   import { loadTexts } from '../lib/text';
   import { getSessionToken, getInMemoryCredentials } from '../lib/auth';
-  import { getConfigBoolean, setConfig as setConfigKV, getConfigNumber } from '../lib/storage';
+  import { setConfig as setConfigKV, getConfigNumber } from '../lib/storage';
 
   import {
     initEngine, setBoardSize, getMousePosition,
@@ -51,6 +56,7 @@
   const MANOR_BTN_ACTIVE_COLOR = '#0d6efd';
 
   let canvasEl: HTMLCanvasElement;
+  let canvas_ready: boolean = $state(false);
   let debugDiv: HTMLDivElement;
   let loading = $state(true);
   let errorMsg = $state<string | null>(null);
@@ -92,6 +98,42 @@
 
   let showIntro = $state(false);
   let introHtml = $state('');
+
+  const tour_registry = create_tour_target_registry();
+  let tour_targets_registered: boolean = $state(false);
+  let guided_tour_host = $state<{
+    start_tour: (tour_id?: string) => Promise<boolean>;
+  } | null>(null);
+  /** Latest manor-house object; `renderBuildings()` recreates it. */
+  let manorObjRef: GameObject | null = null;
+
+  /**
+   * True once the manor house has finished building.
+   *
+   * `manor_level` is the home_base level and is advanced by the server when
+   * construction completes, so this stays false for the first ~60 seconds of a
+   * brand-new fiefdom.
+   */
+  function manor_is_built(): boolean {
+    return (fiefdomData?.manor_level ?? 0) >= 1;
+  }
+
+  /**
+   * Whether the manor tour may start.
+   *
+   * The tour is read-only and gated on the two onboarding prerequisites: the
+   * story card has been dismissed and the manor house has finished building.
+   * The host only attempts once `ready` is true, so this may flip minutes after
+   * the screen opens.
+   */
+  let tour_ready = $derived(
+    tour_targets_registered &&
+    canvas_ready &&
+    !loading &&
+    !showIntro &&
+    !errorMsg &&
+    manor_is_built()
+  );
 
   let showEconomy = $state(false);
   let showProduction = $state(false);
@@ -837,6 +879,7 @@
     buildingGameObjMap.clear();
     buildingClasses.clear();
     channelTileClasses.clear();
+    manorObjRef = null;
     for (const obj of riverObjMap.values()) obj.destroy();
     riverObjMap.clear();
     for (const obj of waterBadgeMap.values()) obj.destroy();
@@ -897,8 +940,9 @@
         continue;
       }
 
-      const imgUrl = underConstruction ? cfg.construction_image : cfg.image;
-      const classKey = b.name + (underConstruction ? '_con' : '');
+      const sprite = resolve_building_sprite(cfg, b.name, b.level, underConstruction);
+      const imgUrl = sprite.url;
+      const classKey = sprite.cache_key;
 
       let cls = buildingClasses.get(classKey);
       if (!cls) {
@@ -965,11 +1009,15 @@
     // Manor house (always at center)
     const manorCfg = getCfg('home_base');
     if (manorCfg) {
-      const manorUnderConstruction = homeBasePlaced
-        ? ((fiefdomData.buildings || []).find(b => b.name === 'home_base')?.construction_start_ts ?? 0) > 0
-        : false;
-      const manorImg = manorUnderConstruction ? manorCfg.construction_image : manorCfg.image;
-      const manorKey = 'home_base' + (manorUnderConstruction ? '_con' : '');
+      const homeBase = homeBasePlaced
+        ? (fiefdomData.buildings || []).find(b => b.name === 'home_base')
+        : undefined;
+      const manorUnderConstruction = homeBase ? homeBase.construction_start_ts > 0 : false;
+      const manorSprite = homeBase
+        ? resolve_building_sprite(manorCfg, 'home_base', homeBase.level, manorUnderConstruction)
+        : resolve_building_sprite(manorCfg, 'home_base', 1, false);
+      const manorImg = manorSprite.url;
+      const manorKey = manorSprite.cache_key;
       let manorCls = buildingClasses.get(manorKey);
       if (!manorCls) {
         manorCls = new ItemClass(manorKey, manorImg);
@@ -980,9 +1028,10 @@
       manorObj.width = manorCfg.width * CELL_TO_BOARD_UNITS;
       manorObj.height = manorCfg.height * CELL_TO_BOARD_UNITS;
       manorObj.opacity = homeBasePlaced ? 1.0 : 0.4;
+      manorObjRef = manorObj;
 
       if (manorUnderConstruction) {
-        const b = (fiefdomData.buildings || []).find(b => b.name === 'home_base')!;
+        const b = homeBase!;
         // Key by the home_base row id so the everyTick completion poll finds it.
         buildingGameObjMap.set(b.id, manorObj);
         underConstructionSet.add(b.id);
@@ -996,7 +1045,6 @@
       } else {
         buildingGameObjMap.set(-1, manorObj);
         // The manor house is the way to raise manor_level — make it clickable.
-        const homeBase = (fiefdomData.buildings || []).find(b => b.name === 'home_base');
         if (homeBase) {
           manorObj.onClick(0, () => openBuildingCard(homeBase.id));
         }
@@ -1019,7 +1067,7 @@
 
     const cfg = getCfg(typeId);
     if (!cfg) return;
-    const ghostCls = new ItemClass('ghost_' + typeId, cfg.image);
+    const ghostCls = new ItemClass('ghost_' + typeId, resolve_completed_building_image(cfg, 1));
     const pos = g2b(0, 0, cfg.width, cfg.height);
 
     ghostBuilding = ghostCls.spawn(pos.x, pos.y);
@@ -1672,7 +1720,7 @@
       const bc = new ButtonClass('b_' + typeId);
       const costStr = formatCost(cfg.costs);
       const label = (manorTexts['ui_building_' + typeId] ?? '') + (costStr ? '  ' + costStr : '');
-      const btn = bc.spawn(0, 0, label, cfg.image, {
+      const btn = bc.spawn(0, 0, label, resolve_completed_building_image(cfg, 1), {
         width: 280, height: 56,
         color: MANOR_BTN_COLOR, foregroundColor: MANOR_BTN_FG,
         backgroundOpacity: MANOR_BTN_OPACITY, cornerRadius: MANOR_BTN_RADIUS,
@@ -1764,8 +1812,35 @@
     actionCol.setJustify(LayoutJustify.START);
     actionCol.layout();
 
+    register_tour_targets();
+
     updateToggleButtonStates();
     loading = false;
+  }
+
+  /**
+   * Binds the manor's live objects to the semantic tour target IDs.
+   *
+   * Called once the HUD columns and palette buttons exist, and before
+   * `tour_targets_registered` flips so the host cannot preflight an unresolved
+   * target.
+   */
+  function register_tour_targets(): void {
+    register_manor_tour_targets(tour_registry, {
+      board_width: BW,
+      board_height: BH,
+      hud_column: actionCol,
+      build_palette: buildCol,
+      build_button: buildBtn,
+      economy_button: economyBtn,
+      production_button: productionBtn,
+      retinue_button: retinueBtn,
+      reeve_button: reeveBtn,
+      main_button: mainBtn,
+      build_buttons: buildButtons,
+      manor_house: () => manorObjRef
+    });
+    tour_targets_registered = true;
   }
 
   /**
@@ -1794,10 +1869,20 @@
   }
 
   async function initialize() {
-    const introSeen = await getConfigBoolean('manor_intro_seen', false);
+    // The intro is character-scoped server state (`getPlayerState`), not a
+    // browser-local flag, so it shows once per character. Read it
+    // non-reactively: this runs inside an `$effect`, and a tracked read would
+    // re-initialize the whole manor whenever the player-state store refreshes.
+    const player_state = get(playerGameState);
+    const introSeen = player_state?.manor_intro_seen === true;
     if (!introSeen) {
-      const texts = await loadTexts(['manor_intro']);
+      const texts = await loadTexts([
+        'manor_intro',
+        'ui_manor_intro_title',
+        'ui_manor_intro_begin'
+      ]);
       introHtml = texts['manor_intro'] || '';
+      manorTexts = texts;
       if (introHtml) {
         showIntro = true;
         loading = false;
@@ -1828,21 +1913,30 @@
 
     // Roads and races render procedurally (canvas data URLs) until real tile
     // PNGs land, so point the ghost/palette art at a generated tile instead of
-    // the PNG path.
-    if (buildingConfigs['road']) {
-      buildingConfigs['road'] = {
-        ...buildingConfigs['road'],
-        image: makeRoadTileDataUrl(['n', 'e', 's', 'w']),
-        construction_image: makeRoadTileDataUrl(['n', 'e', 's', 'w'])
+    // the PNG path. Replace the resolved level arrays too so the server-sent
+    // static arrays cannot shadow the procedural tiles (head_race construction).
+    const with_procedural_images = (cfg: BuildingTypeConfig, tile_url: string): BuildingTypeConfig => {
+      const max_level = Math.max(1, cfg.max_level ?? 1);
+      return {
+        ...cfg,
+        image: tile_url,
+        construction_image: tile_url,
+        level_images: Array<string>(max_level).fill(tile_url),
+        level_construction_images: Array<string>(max_level).fill(tile_url)
       };
+    };
+    if (buildingConfigs['road']) {
+      buildingConfigs['road'] = with_procedural_images(
+        buildingConfigs['road'],
+        makeRoadTileDataUrl(['n', 'e', 's', 'w'])
+      );
     }
     for (const raceType of ['head_race', 'tail_race'] as const) {
       if (buildingConfigs[raceType]) {
-        buildingConfigs[raceType] = {
-          ...buildingConfigs[raceType],
-          image: makeRaceTileDataUrl(['n', 'e', 's', 'w'], raceType),
-          construction_image: makeRaceTileDataUrl(['n', 'e', 's', 'w'], raceType)
-        };
+        buildingConfigs[raceType] = with_procedural_images(
+          buildingConfigs[raceType],
+          makeRaceTileDataUrl(['n', 'e', 's', 'w'], raceType)
+        );
       }
     }
 
@@ -1919,6 +2013,7 @@
 
     debugDiv = document.createElement('div');
     initEngine(canvasEl, debugDiv, false, setupGame);
+    canvas_ready = true;
     setBoardSize(BW, BH);
     setBackground([asset_url('/images/manor/ground/grass.jpg')]);
     setBackgroundMode('tile');
@@ -1968,10 +2063,45 @@
     });
   }
 
-  function dismissIntro() {
+  async function dismissIntro() {
     showIntro = false;
-    setConfigKV('manor_intro_seen', true);
+    // Optimistic local flag so `initialize()` does not re-open the card before
+    // the server write lands. The server copy is the durable one.
+    playerGameState.update(state =>
+      state ? { ...state, manor_intro_seen: true } : state);
+    const character_id = $currentCharacter?.id;
+    const creds = getInMemoryCredentials();
+    const token = getSessionToken();
+    if (character_id && creds && token) {
+      try {
+        await acknowledgeManorIntroRequest(character_id, {
+          username: creds.username,
+          token
+        });
+      } catch (e) {
+        console.log('[ManorMenu] Intro acknowledgement failed:', e);
+      }
+    }
     initialize();
+  }
+
+  /**
+   * Normalises the manor UI before the tour overlay takes over.
+   *
+   * The tour auto-starts mid-session when the manor house finishes, so the
+   * player may be mid-placement or reading a panel. Clearing that state keeps
+   * the first card over a stable board.
+   */
+  function handle_tour_started(): void {
+    exitPlacement();
+    cancelRoadLinkPreview();
+    if (buildCol) buildCol.visible = false;
+    showEconomy = false;
+    showProduction = false;
+    showRetinue = false;
+    showReeve = false;
+    selectedBuildingId = null;
+    updateToggleButtonStates();
   }
 
   $effect(() => {
@@ -1981,12 +2111,28 @@
   onDestroy(() => {
     window.removeEventListener('resize', apply_viewport);
     cancelRoadLinkPreview();
+    tour_registry.clear();
+    tour_targets_registered = false;
+    canvas_ready = false;
     destroyEngine();
   });
 </script>
 
 <div class="manor-container position-relative">
   <canvas bind:this={canvasEl} class="w-100" style="height: 100vh; display: block;"></canvas>
+
+  {#if canvas_ready}
+    <GuidedTourHost
+      bind:this={guided_tour_host}
+      canvas={canvasEl}
+      character_id={$currentCharacter?.id ?? null}
+      game="manor"
+      target_registry={tour_registry}
+      definition_id="manor_first_steps"
+      ready={tour_ready}
+      on_tour_started={handle_tour_started}
+    />
+  {/if}
 
   {#if loading && !showIntro && !errorMsg}
     <div class="position-absolute top-0 start-0 w-100 h-100 d-flex justify-content-center align-items-center">
@@ -2003,9 +2149,9 @@
       <div class="container py-5">
         <div class="card">
           <div class="card-body text-center p-5">
-            <h3 class="card-title">Your Manor</h3>
+            <h3 class="card-title">{manorTexts['ui_manor_intro_title']}</h3>
             <p class="text-muted mt-3">{introHtml}</p>
-            <button class="btn btn-primary mt-4" onclick={dismissIntro}>Begin</button>
+            <button class="btn btn-primary mt-4" onclick={dismissIntro}>{manorTexts['ui_manor_intro_begin']}</button>
           </div>
         </div>
       </div>

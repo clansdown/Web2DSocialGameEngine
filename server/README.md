@@ -403,6 +403,17 @@ production/consumption for the elapsed time whenever fiefdom state is read.
   villein/freeholder/yeoman, `flourmill` covers miller/windmill/watermill, etc.
   Modifiers and prerequisites match a `class` target in addition to chain
   matching. `getBuildingConfigs` injects `class`.
+- **Building level art**: building types may declare `level_images` (index 0 =
+  level 1; `null`/omitted levels inherit the nearest lower image, ultimately
+  `image`). `/api/getBuildingConfigs` and `/api/getGameInfo` resolve dense
+  `level_images` / `level_construction_images` arrays per request from the
+  mounted image root. Construction art is derived from each completed image as
+  `<stem>-construction.<any supported extension>` (source extension first, then
+  `.png`, `.webp`, `.jpg`, `.jpeg`, `.avif`); an explicit `construction_image`
+  is the level-1 baseline/fallback, and a missing higher-level derived candidate
+  inherits the previous level's construction image. `server/BuildingImages.*`
+  owns the resolver; `home_base` declares levels 1–4 today and falls back to
+  level 1 construction until per-level construction art exists.
 - **Build costs** support the production resources too — `charcoal_cost`,
   `iron_cost`, `ironwork_cost`, `fancy_ironwork_cost`, `beams_cost`, and
   `boards_cost` are deducted/refunded
@@ -455,6 +466,12 @@ production/consumption for the elapsed time whenever fiefdom state is read.
   corridors, and treats a dangling road end as the anchor for the next
   building. Full design: `server/docs/reeve.md`; endpoint:
   `api/getReeveReport.md`.
+- **Onboarding**: the manor story card is gated by
+  `player_game_state.manor_intro_seen`, dismissed through
+  `/api/acknowledgeManorIntro`, and returned by `/api/getPlayerState`. Once the
+  card is closed **and** the manor house has finished building, the read-only
+  `manor_first_steps` guided tour auto-starts. The tour never re-arms on a
+  version bump and has no replay control. See `server/docs/guided_tours.md`.
 
 ## Chat
 
@@ -684,7 +701,7 @@ On startup, the server loads game configuration and image data from the
     - `mini_games.json` - Mini-game definitions including level grids, default campaign rewards, replay config, and an optional `image` field (client-facing card image path)
     - `tower_defense/spawn_schedules/` and `weeding/*_marche.json` - Campaign quest files. They may override the default level reward (`levels.<id>.reward` then `default_level_reward`) and the one-time `completion_bonus`; see `docs/mini_game_rewards.md`
     - `tower_defense/ongoing.json` - Ongoing-mode options for Tower Defense (difficulty/size availability + silver reward tables)
-    - `weeding/board.json` - Global Assarter board-generation settings (aspect tolerance, dimension bounds, rock probability, bottom-entry minimum)
+    - `weeding/board.json` - Global Assarter board-generation settings (aspect tolerance, dimension bounds, rock probability, bottom-entry minimum, and the rock art keys `rock_image_file` + `rock_sprite` — the authored render frame that sizes the rock like a plant)
     - `weeding/ongoing.json` - Ongoing-mode options for Assarting (difficulty, generated board rules, tile-count silver rewards)
      - `economy.json` - Economy config including the `currency` block (old-English ratios: 12 pence/shillling, 20 shillings/pound, 240 pence/gold), `import_prices` (per-resource cost to buy shortfalls — plain numbers are gold prices, money objects `{gold, shillings, pence}` are paid from the silver-pence wallet, e.g. `grain: {"shillings": 1}`; prices deflate as production scales up, anchored to grain), `export_prices` (optional per-resource explicit sell prices, same money-form as import_prices), `export_sell_multipliers` (optional per-resource sell ratios of the import price — e.g. `ironwork: 0.25` sells at 25% of import), `export_sell_multiplier` (0.5 default; excess above reserve sells at `export_prices` → `export_sell_multipliers` → `export_sell_multiplier` × import price), `default_reserves` (per-resource stockpile minimums), `starting_resources` (per-resource starting balances for a newly created fiefdom — currently gold 5, all others 0), `combatant_upkeep_priority`, and `reward_pools` (diminishing-returns limits)
     - `tower_defense/maps/` - Tower defense map metadata JSON files (per-file mtime; reloads in place and via SIGHUP)

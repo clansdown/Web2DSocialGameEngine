@@ -51,7 +51,9 @@ The client auto-starts a tour when there is no row, the stored `tour_version`
 is older than the current catalog version, or the stored row is a same-version
 `started` row. A new catalog version therefore re-arms the tour, and reloading
 during an in-progress tour restarts it from step 1. Only `completed`/`skipped`
-rows suppress auto-start for the current version. Replay is always available
+rows suppress auto-start for the current version. A tour authored with
+`rearm_on_version: false` (`manor_first_steps`) is a true one-shot: any terminal
+row suppresses it regardless of version. Replay is always available
 and does not clear a terminal row.
 
 ## Relationships

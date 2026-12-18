@@ -52,6 +52,7 @@
 #include "UnitUnlockCalculator.hpp"
 #include "TDPlacementValidator.hpp"
 #include "TDGoldCalculator.hpp"
+#include "BuildingImages.hpp"
 #include "JsonHelpers.hpp"
 #include "WeedingGameLogic.hpp"
 #include "OngoingRewards.hpp"
@@ -1975,6 +1976,8 @@ ApiResponse handleGetGameInfo(GameConfigCache& config_cache, const json& body,
                             for (auto b_it = cfg.begin(); b_it != cfg.end(); ++b_it) {
                                 if (b_it.value().is_object()) {
                                     b_it.value().erase("descriptions");
+                                    building_images::prepare_client_building_config(
+                                        b_it.value(), g_images_dir);
                                 }
                             }
                         }
@@ -2019,6 +2022,18 @@ ApiResponse handleGetGameInfo(GameConfigCache& config_cache, const json& body,
         }
     } else {
         configs = config_cache.getAllConfigs();
+        if (configs.contains("fiefdom_building_types") &&
+            configs["fiefdom_building_types"].is_array()) {
+            for (auto& entry : configs["fiefdom_building_types"]) {
+                if (!entry.is_object()) continue;
+                for (auto b_it = entry.begin(); b_it != entry.end(); ++b_it) {
+                    if (b_it.value().is_object()) {
+                        building_images::prepare_client_building_config(
+                            b_it.value(), g_images_dir);
+                    }
+                }
+            }
+        }
         images = img_cache.getImages();
     }
 
@@ -3890,6 +3905,27 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
     return response;
 }
 
+static weeding_board::sprite_box parse_weeding_sprite_box(
+    const json& block,
+    const weeding_board::sprite_box& defaults) {
+    weeding_board::sprite_box box = defaults;
+    if (!block.is_object()) return box;
+    box.render_width = block.value("render_width", box.render_width);
+    box.render_height = block.value("render_height", box.render_height);
+    box.overlap_x = block.value("overlap_x", box.overlap_x);
+    box.overlap_y = block.value("overlap_y", box.overlap_y);
+    return box;
+}
+
+static json weeding_sprite_box_json(const weeding_board::sprite_box& box) {
+    return json{
+        {"render_width", box.render_width},
+        {"render_height", box.render_height},
+        {"overlap_x", box.overlap_x},
+        {"overlap_y", box.overlap_y},
+    };
+}
+
 static weeding_board::settings load_weeding_board_settings(GameConfigCache& config_cache) {
     weeding_board::settings settings;
     const auto cfg = config_cache.getWeedingBoard();
@@ -3906,6 +3942,8 @@ static weeding_board::settings load_weeding_board_settings(GameConfigCache& conf
     settings.min_open_bottom_cells =
         j.value("min_open_bottom_cells", settings.min_open_bottom_cells);
     settings.rock_image_file = j.value("rock_image_file", std::string{});
+    settings.rock_sprite =
+        parse_weeding_sprite_box(j.value("rock_sprite", json{}), settings.rock_sprite);
     return settings;
 }
 
@@ -4236,8 +4274,12 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
                     response.data["board"] = sj["board"];
                     response.data["grid_cols"] = session_cols;
                     response.data["grid_rows"] = session_rows;
+                    const weeding_board::settings resume_board_settings =
+                        load_weeding_board_settings(config_cache);
                     response.data["rock_image_file"] =
-                        load_weeding_board_settings(config_cache).rock_image_file;
+                        resume_board_settings.rock_image_file;
+                    response.data["rock_sprite"] =
+                        weeding_sprite_box_json(resume_board_settings.rock_sprite);
                     response.data["round"] = sj.value("round", 1);
                     response.data["actions_remaining"] = sj.value("actions_remaining", 2);
                     response.data["equipped_tool"] = sj.value("equipped_tool", "sickle");
@@ -4568,6 +4610,7 @@ ApiResponse handleWeedingStart(GameConfigCache& config_cache, const json& body,
         response.data["grid_cols"] = dims.cols;
         response.data["grid_rows"] = dims.rows;
         response.data["rock_image_file"] = board_settings.rock_image_file;
+        response.data["rock_sprite"] = weeding_sprite_box_json(board_settings.rock_sprite);
         response.data["round"] = 1;
         response.data["actions_remaining"] = 2;
         response.data["equipped_tool"] = "sickle";
@@ -7057,6 +7100,43 @@ ApiResponse handleAcknowledgeLandPatent(GameConfigCache& config_cache, const jso
     return response;
 }
 
+ApiResponse handleAcknowledgeManorIntro(GameConfigCache& config_cache, const json& body,
+                                        const std::optional<std::string>& username,
+                                        const ClientInfo& client)
+{
+    (void)config_cache;
+    (void)client;
+    ApiResponse response;
+    if (!username) {
+        response.needs_auth = true;
+        return response;
+    }
+
+    if (!body.contains("character_id") || !body["character_id"].is_number_integer()) {
+        response.error = "character_id required";
+        return response;
+    }
+
+    int character_id = body["character_id"].get<int>();
+
+    try {
+        auto& db = Database::getInstance().gameDB();
+        std::string ownership_error;
+        if (!character_owned_by(db, username, character_id, ownership_error)) {
+            response.error = ownership_error;
+            return response;
+        }
+        // Idempotent: the intro is a one-shot card, so re-acknowledging is a
+        // successful no-op rather than an error.
+        player_state_db::acknowledge_manor_intro(db, character_id);
+    } catch (const std::exception& e) {
+        log_error("handleAcknowledgeManorIntro", e.what());
+        response.error = std::string("Failed to acknowledge manor intro: ") + e.what();
+    }
+
+    return response;
+}
+
 ApiResponse handleGetBaronies(GameConfigCache& config_cache, const json& body,
                                const std::optional<std::string>& username,
                                const ClientInfo& client)
@@ -7994,12 +8074,8 @@ ApiResponse handleGetBuildingConfigs(GameConfigCache& config_cache, const nlohma
             // Internal design notes (`descriptions`) never reach the client.
             cfg.erase("descriptions");
 
-            // Normalize construction_image: if absent, copy image
-            if (!cfg.contains("construction_image") && cfg.contains("image")) {
-                cfg["construction_image"] = cfg["image"];
-            } else if (!cfg.contains("construction_image")) {
-                cfg["construction_image"] = "";
-            }
+            // Resolve level art and convention-derived construction images.
+            building_images::prepare_client_building_config(cfg, g_images_dir);
 
             // Extract level-1 costs
             json costs = json::object();

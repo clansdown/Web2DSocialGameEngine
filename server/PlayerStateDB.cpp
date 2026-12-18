@@ -58,6 +58,7 @@ nlohmann::json PlayerGameStateRow::toJson() const {
     j["current_level_id"] = current_level_id ? nlohmann::json(*current_level_id) : nlohmann::json(nullptr);
     j["base_unlocked"] = base_unlocked;
     j["land_patent_acknowledged"] = land_patent_acknowledged;
+    j["manor_intro_seen"] = manor_intro_seen;
     j["honor_name"] = honor_name ? nlohmann::json(*honor_name) : nlohmann::json(nullptr);
     j["entered_at"] = entered_at;
     j["last_updated"] = last_updated;
@@ -83,7 +84,7 @@ PlayerGameStateRow get_player_game_state(sqlite::database& db, int character_id)
     PlayerGameStateRow state;
     state.character_id = character_id;
 
-    db << "SELECT game_phase, current_mini_game, current_level_id, base_unlocked, land_patent_acknowledged, honor_name, entered_at, last_updated "
+    db << "SELECT game_phase, current_mini_game, current_level_id, base_unlocked, land_patent_acknowledged, manor_intro_seen, honor_name, entered_at, last_updated "
           "FROM player_game_state WHERE character_id = ?;"
        << character_id
        >> [&](std::string game_phase,
@@ -91,6 +92,7 @@ PlayerGameStateRow get_player_game_state(sqlite::database& db, int character_id)
                std::optional<int> current_level_id,
                int base_unlocked,
                int land_patent_acknowledged,
+               int manor_intro_seen,
                std::optional<std::string> honor_name,
                int64_t entered_at,
                int64_t last_updated) {
@@ -99,6 +101,7 @@ PlayerGameStateRow get_player_game_state(sqlite::database& db, int character_id)
             state.current_level_id = current_level_id;
             state.base_unlocked = (base_unlocked != 0);
             state.land_patent_acknowledged = (land_patent_acknowledged != 0);
+            state.manor_intro_seen = (manor_intro_seen != 0);
             state.honor_name = honor_name;
             state.entered_at = entered_at;
             state.last_updated = last_updated;
@@ -323,6 +326,11 @@ void earn_land_patent(sqlite::database& db, int character_id, int64_t timestamp)
 
 void acknowledge_land_patent(sqlite::database& db, int character_id) {
     db << "UPDATE player_game_state SET land_patent_acknowledged = 1 WHERE character_id = ?;"
+       << character_id;
+}
+
+void acknowledge_manor_intro(sqlite::database& db, int character_id) {
+    db << "UPDATE player_game_state SET manor_intro_seen = 1 WHERE character_id = ?;"
        << character_id;
 }
 

@@ -49,7 +49,13 @@ or rocks.
   "max_grid_dimension": 12,
   "default_rock_probability": 0.08,
   "min_open_bottom_cells": 2,
-  "rock_image_file": "",
+  "rock_image_file": "rocks.webp",
+  "rock_sprite": {
+    "render_width": 192,
+    "render_height": 192,
+    "overlap_x": 30,
+    "overlap_y": 30
+  },
   "campaign_board": {
     "base_cols": 4,
     "base_rows": 4,
@@ -72,6 +78,26 @@ rows)` and centers the smaller axis.
 `rock_image_file` is optional. When set, it names a sprite under
 `images/weeding/rocks/`; when empty or missing, the client draws the grey-circle
 fallback.
+
+`rock_sprite` sizes that sprite. It carries the same four authored-frame fields
+as a plant sprite (`game/config/weeding/plants.json`), and it is required
+whenever `rock_image_file` is set — a `rock_sprite` without an image is dead
+config and the linter warns about it.
+
+Board sprites are **stretched** into an explicit box rather than aspect-fit, so
+a sprite's drawn size is:
+
+```text
+box_w = cell_size + 2 * overlap_x * (cell_size / render_width)
+box_h = cell_size + 2 * overlap_y * (cell_size / render_height)
+```
+
+The shipped `192/192/30/30` yields `1.3125 × cell_size`, the same box the
+standard plants use. That overhang (about 16% per side) is deliberate: it is why
+a one-cell plant or rock reads as filling a square instead of sitting inset.
+`client/src/minigames/weeding/sprite_box.ts` owns this formula and both the
+plant and rock draw paths call it, so they cannot drift apart. Art is authored
+trimmed to its alpha bounds, so no per-image margin correction is applied.
 
 ## Level definition fields
 

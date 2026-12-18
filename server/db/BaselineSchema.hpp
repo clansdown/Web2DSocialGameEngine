@@ -289,6 +289,7 @@ CREATE TABLE IF NOT EXISTS player_game_state (
     honor_name TEXT,
     safe_barony_name_id TEXT,
     land_patent_acknowledged INTEGER NOT NULL DEFAULT 0,
+    manor_intro_seen INTEGER NOT NULL DEFAULT 0,
     barony_left_at BIGINT NOT NULL DEFAULT 0
 );
 
@@ -489,6 +490,11 @@ CREATE TABLE IF NOT EXISTS character_tour_progress (
 );
 CREATE INDEX IF NOT EXISTS character_tour_progress_character_idx
     ON character_tour_progress (character_id);
+)RAVENEST_SQL";
+
+inline constexpr const char* k_game_migration_5 = R"RAVENEST_SQL(
+ALTER TABLE player_game_state
+    ADD COLUMN IF NOT EXISTS manor_intro_seen INTEGER NOT NULL DEFAULT 0;
 )RAVENEST_SQL";
 
 inline constexpr const char* k_chat_schema = R"RAVENEST_SQL(

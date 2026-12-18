@@ -60,7 +60,9 @@ interface FiefdomBuildingType {
     // --- Optional Structural Fields ---
     can_build_outside_wall?: boolean;  // Defaults to false
     display_name?: string;              // User-facing name (e.g., "Manor House")
-    image?: string;                     // Client-side sprite path (e.g., "/images/manor/buildings/blacksmith.png")
+    image?: string;                     // Baseline completed sprite path (e.g., "/images/manor/buildings/blacksmith.png")
+    level_images?: (string | null)[];   // Optional level-indexed completed sprites (index 0 = level 1; null = inherit lower level)
+    construction_image?: string;        // Optional baseline/level-1 construction sprite; otherwise derived by convention
     descriptions?: string[];            // Formal in-config design notes (never sent to clients)
 
     // --- Construction ---
@@ -337,6 +339,9 @@ building from the whole group** may exist in a fiefdom. It is distinct from
 | `max_level` | number | required | Maximum level this building can attain |
 | `can_build_outside_wall` | boolean | false | Whether this building can be placed outside fiefdom walls |
 | `display_name` | string | inferred from ID | User-facing display name (e.g., "Manor House") |
+| `image` | string | none | Baseline completed sprite path (also used by the build palette/ghost) |
+| `level_images` | `(string \| null)[]` | none | Optional level-indexed completed sprites (index 0 = level 1). `null`/omitted trailing entries inherit the nearest lower level, ultimately `image`; length must not exceed `max_level` |
+| `construction_image` | string | derived by convention | Optional baseline/level-1 construction sprite override; otherwise derived from the completed image path (`<stem>-construction.<ext>`) |
 
 ### Construction Fields
 
@@ -645,30 +650,46 @@ If a field is not specified, the following defaults apply:
 | Any `ResourceProduction` field | `amount` defaults to `0` |
 | Any `*_cost` array | `[]` (empty array, free) |
 
-## Image Auto-Detection
+## Images and Construction Art
 
-Building images are auto-detected from directory structure:
+Building sprites are config-driven (`/images/manor/...` paths served from the
+content image root):
 
-```
-server/images/buildings/{building_id}/
-    construction/1.png, 2.png, ...  # required (non-empty)
-    idle/1.png, 2.png, ...           # required (non-empty)
-    harvest/1.png, 2.png, ...        # optional (non-empty)
-```
+- **Completed art:** `image` is the baseline (level 1 / build palette / ghost).
+  Optional `level_images` supplies a level-indexed array (index 0 = level 1;
+  entries are non-empty paths or `null`). A `null` or omitted trailing level
+  inherits the nearest lower explicit image, ultimately `image`. `home_base`
+  declares levels 1–4; levels 5–10 inherit level 4's art.
+- **Construction art (derived convention):** for a completed path
+  `foo.<ext>`, the server looks for `foo-construction.<any supported extension>`
+  in the same directory. The construction file's extension is independent of
+  the completed file's extension (e.g. `manor_house_4.webp` can pair with
+  `manor_house_4-construction.png`). The completed image's own extension is
+  tried first, then the fixed priority `.png`, `.webp`, `.jpg`, `.jpeg`,
+  `.avif`.
+- **Explicit override / fallback:** an explicit `construction_image` wins at
+  level 1 and is the baseline fallback. For a higher level with distinct
+  completed art, the derived candidate is tried first; if missing, that level
+  inherits the previous level's resolved construction image. If no construction
+  candidate exists at level 1 and no explicit `construction_image` is set, it
+  falls back to the completed image. `home_base` levels 2–4 therefore show
+  `manor_house_1-construction.png` today, and automatically switch when
+  `manor_house_2-construction.*` etc. are added.
+- **Server resolution:** `/api/getBuildingConfigs` and `/api/getGameInfo`
+  return dense resolved arrays `level_images` and `level_construction_images`
+  (length `max_level`) plus resolved singular `image` / `construction_image`.
+  Resolution runs per request against the mounted image root, so adding a
+  construction file is picked up on the next config fetch without SIGHUP;
+  changing `level_images` in config still requires normal config reload.
+- **Tooling:** `tools/check_configs.py` validates the shape of `image`,
+  `level_images`, and `construction_image`; `tools/check_art.py` reports
+  explicit completed art and derived construction candidates missing on disk
+  (any accepted extension satisfies a derived candidate).
 
-- **construction/**: Required - shows building under construction animation
-- **idle/**: Required - shows building in idle state
-- **harvest/**: Optional - shows production/harvest animation (some buildings may not need this)
-
-**Filename Convention:**
-- Files are named with numeric prefixes: `1.png`, `2.png`, `3.png`, etc.
-- Server walks this directory at startup to auto-detect available images
-- No image filenames need to be specified in config files
-
-**Linter Validation:**
-The `check_configs.py` tool validates the images directory:
-- **Errors:** Empty required directories
-- **Warnings:** Missing directories, empty optional directories, orphaned files
+The legacy directory layout (`server/images/buildings/{building_id}/`
+`construction/`, `idle/`, optional `harvest/` numeric frames) is still scanned
+for buildings without explicit `image`/`level_images`; those entries remain
+warned by the linter as before.
 
 ## JSON Config Structure
 
@@ -744,6 +765,7 @@ The `home_base` building type (Manor House) is **mandatory** and has special gam
 | **Immutable** | Yes | Cannot be demolished or moved |
 | **Prerequisite** | Required before other buildings | Must exist at level > 0 before any other building can be constructed |
 | **display_name** | "Manor House" or equivalent | User-facing name for UI |
+| **Level art** | `level_images` | `manor_house_1.png`–`manor_house_4.webp` for levels 1–4; levels 5–10 inherit level 4. Construction art derives `<stem>-construction.<ext>` per level and falls back to the level-1 construction image until supplied |
 
 The server enforces these rules with specific error codes:
 
@@ -1061,10 +1083,14 @@ For each modifier_id group:
 
 The following fields are used by the client for visual rendering:
 - `width` and `height` (for grid placement)
+- Resolved `level_images` / `level_construction_images` and singular
+  `image` / `construction_image` from `/api/getBuildingConfigs` (or
+  `/api/getGameInfo`), resolved per building level by
+  `client/src/manor/manor_building_images.ts`. Completed buildings use
+  `level_images[level - 1]`; buildings under construction use the target level
+  (`stored level + 1`) into `level_construction_images`. Sprite cache keys
+  include the resolved URL and state so level upgrades load the new artwork.
 
-Images are auto-detected from `server/images/buildings/{building_id}/` directory structure:
-- `construction/` for construction animation
-- `idle/` for idle animation
-- `harvest/` for production animation (optional)
-
-The server walks the images directory at startup - no image paths in config.
+Legacy fallback: buildings without explicit `image`/`level_images` may still
+use the server-scanned `server/images/buildings/{building_id}/` directory
+structure (`construction/`, `idle/`, optional `harvest/`).

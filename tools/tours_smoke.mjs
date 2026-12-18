@@ -3,7 +3,9 @@
  * Guided-tour catalog/progress smoke test.
  *
  * Verifies catalog retrieval, empty progress, start/finish/skip precedence,
- * stale replay suppression, catalog validation errors, and ownership.
+ * stale replay suppression, catalog validation errors, and ownership. Also
+ * covers the manor onboarding pair: the `manor_first_steps` catalog entry and
+ * the `acknowledgeManorIntro` / `getPlayerState.manor_intro_seen` round trip.
  *
  * Usage: node tools/tours_smoke.mjs --port 3401
  */
@@ -114,6 +116,27 @@ expect(
   'wd_first_harvest must target the Finished button'
 );
 
+const manor_catalog = await post('getTourCatalog', { game: 'manor' }, auth(account_token));
+expect(!manor_catalog.error, `manor getTourCatalog: ${JSON.stringify(manor_catalog)}`);
+const manor_tours = manor_catalog.data?.tours ?? [];
+expect(manor_tours.length === 1, `expected one manor tour, got ${manor_tours.length}`);
+const manor_tour = manor_tours[0];
+expect(manor_tour.id === 'manor_first_steps', `unexpected manor tour ${manor_tour.id}`);
+expect(manor_tour.auto_start === true, 'manor_first_steps must auto-start');
+expect(manor_tour.rearm_on_version === false,
+  'manor_first_steps must never re-arm on a version bump');
+expect(manor_tour.level_ids === undefined, 'manor_first_steps must not be level scoped');
+expect(Array.isArray(manor_tour.steps) && manor_tour.steps.length === 7,
+  `manor_first_steps must have seven steps, got ${manor_tour.steps?.length}`);
+expect(manor_tour.steps[0]?.target === undefined && manor_tour.steps[0]?.interaction === 'blocked',
+  'manor_first_steps.intro must be a plain card');
+for (const step of manor_tour.steps.slice(1)) {
+  expect(step.target?.kind === 'target_id', `manor_first_steps.${step.id} needs a target id`);
+  expect(step.interaction === 'blocked-target',
+    `manor_first_steps.${step.id} must be read-only`);
+  expect(step.pointer === undefined, `manor_first_steps.${step.id} must not use a pointer`);
+}
+
 expect(Number.isInteger(tour.version) && tour.version > 0,
   `expected a positive td_first_steps version, got ${tour.version}`);
 const tour_version = tour.version;
@@ -202,5 +225,45 @@ expect(bad_step.error === 'invalid_step_index',
 
 const wrong_character = await post('getTourProgress', { character_id: 999999999 }, auth(account_token));
 expect(wrong_character.error, 'unknown character must be rejected');
+
+const state_before = await post('getPlayerState', { character_id }, auth(account_token));
+expect(!state_before.error, `getPlayerState before: ${JSON.stringify(state_before)}`);
+expect(state_before.data?.manor_intro_seen !== true, 'manor intro must start unseen');
+
+const ack = await post('acknowledgeManorIntro', { character_id }, auth(account_token));
+expect(!ack.error, `acknowledgeManorIntro: ${JSON.stringify(ack)}`);
+const state_after = await post('getPlayerState', { character_id }, auth(account_token));
+expect(!state_after.error, `getPlayerState after: ${JSON.stringify(state_after)}`);
+expect(state_after.data?.manor_intro_seen === true, 'manor intro was not marked seen');
+
+const ack_again = await post('acknowledgeManorIntro', { character_id }, auth(account_token));
+expect(!ack_again.error, 'acknowledgeManorIntro must be idempotent');
+
+const ack_wrong = await post('acknowledgeManorIntro', { character_id: 999999999 },
+  auth(account_token));
+expect(ack_wrong.error, 'acknowledgeManorIntro must reject an unowned character');
+
+const manor_started = await post('updateTourProgress', {
+  character_id,
+  tour_id: 'manor_first_steps',
+  tour_version: manor_tour.version,
+  status: 'started',
+  last_step_index: 0
+}, auth(account_token));
+expect(!manor_started.error, `manor update started: ${JSON.stringify(manor_started)}`);
+
+const manor_completed = await post('updateTourProgress', {
+  character_id,
+  tour_id: 'manor_first_steps',
+  tour_version: manor_tour.version,
+  status: 'completed',
+  last_step_index: manor_tour.steps.length - 1
+}, auth(account_token));
+expect(!manor_completed.error, `manor update completed: ${JSON.stringify(manor_completed)}`);
+
+const final_progress = await post('getTourProgress', { character_id }, auth(account_token));
+expect(!final_progress.error, `getTourProgress final: ${JSON.stringify(final_progress)}`);
+const manor_row = final_progress.data?.tours?.find((entry) => entry.tour_id === 'manor_first_steps');
+expect(manor_row?.status === 'completed', 'manor progress was not stored as completed');
 
 console.log('Tours smoke PASSED');

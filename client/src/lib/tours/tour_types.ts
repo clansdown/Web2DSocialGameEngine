@@ -130,6 +130,12 @@ export type tour_definition = {
   auto_start: boolean;
   pause: boolean;
   close_on_escape?: boolean;
+  /**
+   * When false, a terminal progress row suppresses the tour regardless of
+   * `version`, so bumping the tour does not make finished players watch it
+   * again. Defaults to true (the standard version-based re-arm).
+   */
+  rearm_on_version?: boolean;
   level_ids?: number[];
   controls?: false | tour_controls_config;
   theme?: tour_theme_config;

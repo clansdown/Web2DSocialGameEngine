@@ -258,6 +258,10 @@ ApiResponse handleAcknowledgeLandPatent(GameConfigCache& config_cache, const nlo
                                          const std::optional<std::string>& username,
                                          const ClientInfo& client);
 
+ApiResponse handleAcknowledgeManorIntro(GameConfigCache& config_cache, const nlohmann::json& body,
+                                         const std::optional<std::string>& username,
+                                         const ClientInfo& client);
+
 ApiResponse handleGetBuildingConfigs(GameConfigCache& config_cache, const nlohmann::json& body,
                                       const std::optional<std::string>& username,
                                       const ClientInfo& client);
@@ -440,6 +444,7 @@ inline std::unordered_map<std::string, ApiHandler> getEndpointHandlers(GameConfi
     add("weedingTurn",            [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleWeedingTurn(c, b, u, cl); });
     add("getBuildingConfigs",     [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleGetBuildingConfigs(c, b, u, cl); });
     add("acknowledgeLandPatent",  [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleAcknowledgeLandPatent(c, b, u, cl); });
+    add("acknowledgeManorIntro",  [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleAcknowledgeManorIntro(c, b, u, cl); });
     add("estimateOngoingRewards", [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleEstimateOngoingRewards(c, b, u, cl); });
     add("combatCreate",          [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleCombatCreate(c, b, u, cl); });
     add("combatJoin",            [&](GameConfigCache& c, Json b, Username u, Client cl) { return handleCombatJoin(c, b, u, cl); });

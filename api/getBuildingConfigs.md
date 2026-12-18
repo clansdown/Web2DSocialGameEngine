@@ -28,6 +28,30 @@ No required or optional parameters.
       "display_name": "Manor House",
       "image": "/images/manor/buildings/manor_house_1.png",
       "construction_image": "/images/manor/buildings/manor_house_1-construction.png",
+      "level_images": [
+        "/images/manor/buildings/manor_house_1.png",
+        "/images/manor/buildings/manor_house_2.png",
+        "/images/manor/buildings/manor_house_3.png",
+        "/images/manor/buildings/manor_house_4.webp",
+        "/images/manor/buildings/manor_house_4.webp",
+        "/images/manor/buildings/manor_house_4.webp",
+        "/images/manor/buildings/manor_house_4.webp",
+        "/images/manor/buildings/manor_house_4.webp",
+        "/images/manor/buildings/manor_house_4.webp",
+        "/images/manor/buildings/manor_house_4.webp"
+      ],
+      "level_construction_images": [
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png",
+        "/images/manor/buildings/manor_house_1-construction.png"
+      ],
       "construction_times": [60, 20, 40, 120, 300, 900, 1800, 3600, 7200, 14400],
       "costs": { "gold": 0, "wood": 0 },
       "min_manor_level": 1
@@ -50,7 +74,9 @@ No required or optional parameters.
 
 ### Behavior
 
-- `construction_image` is always present: if the config defines it, that value is used; if not, it's copied from `image`
+- Image fields are resolved server-side on every request against the mounted content image root and always present:
+  - `image` / `level_images[]`: completed art per level (index 0 = level 1, length `max_level`). Config `level_images` entries are explicit paths or `null`; a `null`/omitted level inherits the nearest lower explicit image, ultimately `image`. Levels beyond the authored/drawn art inherit the highest available lower level (e.g. `home_base` levels 5–10 resolve to the level-4 image).
+  - `construction_image` / `level_construction_images[]`: construction art per target level. An explicit config `construction_image` is the level-1 override and fallback. Otherwise construction art is detected from the completed path as `<stem>-construction.<any supported extension>` (source extension first, then `.png`, `.webp`, `.jpg`, `.jpeg`, `.avif`). A distinct higher-level completed image checks its derived candidate first and falls back to the previous level's resolved construction image; a missing level-1 construction falls back to the completed image. Adding a construction file on disk is reflected on the next config fetch without SIGHUP.
 - `costs` is an object with level-1 costs for `gold`, `wood`, `beams`, `boards`, `iron`, `ironwork`, `silver_pence`, ... keys (whichever exist; `stone` was removed from the game)
 - `min_manor_level` is extracted from `prerequisites[0].manor_level`, defaults to 1
 - `arable_acres` is present on every building type (the acres it claims; 0 if the config omits it). A building may only be placed when the fiefdom has ≥ this many acres available.

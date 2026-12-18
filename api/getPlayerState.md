@@ -27,6 +27,7 @@ Retrieves the current player's game state including phase, active mini-game, lev
     "current_mini_game": null,
     "current_level_id": null,
     "base_unlocked": false,
+    "manor_intro_seen": false,
     "entered_at": 1700000000,
     "last_updated": 1700000000,
     "has_letters": false,
@@ -118,6 +119,7 @@ clears it. The `honor` activity (shown in `freehold_qualified`) opens the
 | `current_mini_game` | string or null | Active mini-game name if currently playing, else null |
 | `current_level_id` | int or null | Active level ID if currently playing, else null |
 | `base_unlocked` | boolean | Whether the player has earned the right to build a base (1 from `freehold` onward) |
+| `manor_intro_seen` | boolean | True once the character has dismissed the manor story card (`/api/acknowledgeManorIntro`). Character-scoped, never reset. |
 | `has_letters` | boolean | True once the character has received at least one letter (hub Letters button) |
 | `unread_letter` | object or absent | Present when an unread letter exists: `{ id, letter_key }` of the **oldest** unread letter (one-time overlay) |
 | `barony_join_cooldown_until` | int | Unix timestamp the barony join cooldown expires; `0` when the character has never left a barony (or the cooldown is disabled) |

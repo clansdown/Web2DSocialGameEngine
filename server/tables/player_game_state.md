@@ -17,12 +17,12 @@ CREATE TABLE player_game_state (
     last_updated INTEGER NOT NULL DEFAULT 0,
     honor_name TEXT,
     safe_barony_name_id TEXT,
+    land_patent_acknowledged INTEGER NOT NULL DEFAULT 0,
+    manor_intro_seen INTEGER NOT NULL DEFAULT 0,
+    barony_left_at BIGINT NOT NULL DEFAULT 0,
     FOREIGN KEY(character_id) REFERENCES characters(id)
 );
 ```
-
-> `land_patent_acknowledged`, `barony_left_at`, and `honor_name` are added by
-> migrations (see below) — none appears in the base `CREATE TABLE`.
 
 ## Fields
 
@@ -38,6 +38,7 @@ CREATE TABLE player_game_state (
 | honor_name | TEXT | nullable | Adult custom honor name chosen at baron-track start. Minors always receive the safe label. |
 | safe_barony_name_id | TEXT | nullable (migration) | Mandatory safe barony-name catalog id; substituted for `{honor_name}` for minors |
 | barony_left_at | INTEGER | NOT NULL DEFAULT 0 (migration) | Unix timestamp the character last left a barony; drives the join cooldown (`progression.json` `barony.join_cooldown_days`). `0` = never left a barony |
+| manor_intro_seen | INTEGER | NOT NULL DEFAULT 0 | 1 once the character has dismissed the manor story card (`/api/acknowledgeManorIntro`). Character-scoped so the card shows once per character, not once per browser; never reset. |
 
 ## Game Phases
 
@@ -66,9 +67,12 @@ CREATE TABLE player_game_state (
   unique case-insensitively against `baronies.name`) and reused as the prefill
   for `/api/createBarony`. It is substituted for the `{honor_name}` token in
   `barony_patent_earned.txt` by `/api/getCharacterTexts`.
-- `land_patent_acknowledged` (INTEGER NOT NULL DEFAULT 0) is added by
-  `migrate_land_patent_acknowledged`; it tracks whether the player has dismissed
-  the land-patent overlay.
+- `land_patent_acknowledged` (INTEGER NOT NULL DEFAULT 0) tracks whether the
+  player has dismissed the land-patent overlay.
+- `manor_intro_seen` (migration `game-manor-intro-seen`) is written by
+  `/api/acknowledgeManorIntro` and returned by `/api/getPlayerState`. It gates
+  the manor story card; the follow-up `manor_first_steps` guided tour is gated
+  separately by `character_tour_progress`.
 - `barony_left_at` is added by `migrate_barony_left_at` and stamped by
   `/api/leaveBarony`. `/api/getPlayerState` returns the derived
   `barony_join_cooldown_until` and `/api/joinBarony` enforces it.

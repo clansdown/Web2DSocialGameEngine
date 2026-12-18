@@ -16,6 +16,13 @@
   import GuidedTourHost from '../../components/GuidedTourHost.svelte';
   import { create_tour_target_registry } from '../../lib/tours/tour_targets';
   import { register_wd_tour_targets } from './wd_tour_targets';
+  import {
+    DEFAULT_SPRITE_BOX,
+    sprite_box_for_cell,
+    sprite_box_for_config,
+    type sprite_box,
+    type sprite_box_config
+  } from './sprite_box';
   import { finishTour, getActiveTourController } from '../../../SimpleGame/ui/src/lib/tour/tour-session';
 
   import {
@@ -93,6 +100,7 @@
   let plants: RawPlantConfig[] = $state([]);
   let mapMeta: RawWeedingMapConfig | null = $state(null);
   let rockImageFile = $state<string | null>(null);
+  let rockSprite: sprite_box_config = $state({ ...DEFAULT_SPRITE_BOX });
 
   let lastTurnResponse: WeedingTurnResponse | null = $state(null);
 
@@ -269,13 +277,19 @@
   let gridCols = 0;
   let gridRows = 0;
 
-  function computePlantSize(plantType: string | null): { w: number, h: number } {
+  function computePlantSize(plantType: string | null): sprite_box {
     if (!plantType) return { w: cellSize, h: cellSize };
     const plant = plants.find((p) => p.id === plantType);
-    if (!plant || !plant.sprite || plant.sprite.overlap_x === undefined) return { w: cellSize, h: cellSize };
-    const ox = plant.sprite.overlap_x * (cellSize / plant.sprite.render_width);
-    const oy = plant.sprite.overlap_y * (cellSize / plant.sprite.render_height);
-    return { w: cellSize + 2 * ox, h: cellSize + 2 * oy };
+    if (!plant || !plant.sprite || plant.sprite.overlap_x === undefined) {
+      return { w: cellSize, h: cellSize };
+    }
+    return sprite_box_for_cell(
+      cellSize,
+      plant.sprite.render_width,
+      plant.sprite.render_height,
+      plant.sprite.overlap_x,
+      plant.sprite.overlap_y
+    );
   }
 
   class WeedingCellObj extends GameObject {
@@ -360,16 +374,16 @@
   ): void {
     const rock_image = spriteCache.get('rock');
     if (rock_image && rock_image.complete && rock_image.naturalWidth > 0) {
-      const max_size = cellSize * 0.86;
-      const aspect = rock_image.naturalWidth / rock_image.naturalHeight;
-      const draw_w = aspect >= 1 ? max_size : max_size * aspect;
-      const draw_h = aspect >= 1 ? max_size / aspect : max_size;
+      // Stretched into the same box a plant occupies, never aspect-fit: the
+      // board's sprites all share one authored frame so a rock reads exactly
+      // like its neighbours.
+      const rock_box = sprite_box_for_config(cellSize, rockSprite);
       ctx.drawImage(
         rock_image,
-        center_x - draw_w / 2,
-        center_y - draw_h / 2,
-        draw_w,
-        draw_h
+        center_x - rock_box.w / 2,
+        center_y - rock_box.h / 2,
+        rock_box.w,
+        rock_box.h
       );
       return;
     }
@@ -1469,6 +1483,7 @@
       gridCols = state.grid_cols;
       gridRows = state.grid_rows;
       rockImageFile = state.rock_image_file ?? null;
+      rockSprite = state.rock_sprite ?? { ...DEFAULT_SPRITE_BOX };
       maxActions = (state as any).actions_max ?? 2;
       round = state.round;
       actionsRemaining = state.actions_remaining;

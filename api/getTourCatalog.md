@@ -90,6 +90,9 @@ Target descriptors in a step are one of:
 - `level_ids` is optional. When present, the tour auto-starts only on those
   level IDs; when absent, it applies to every level of its game. The client
   filters before auto-start and manual replay.
+- `rearm_on_version` is optional (default `true`). When `false`, a terminal
+  progress row suppresses the tour regardless of `version`, so a content bump
+  never re-shows it; a `started` row still re-arms an interrupted run.
 - Rectangle targets are game geometry and do not use the target-ID registry.
 - A step may set `advance_on_action` (currently `"tool_action_complete"`) instead
   of `advance_on_target_press`: the card waits for the game to signal that the
