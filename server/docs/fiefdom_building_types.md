@@ -659,12 +659,12 @@ content image root):
   Optional `level_images` supplies a level-indexed array (index 0 = level 1;
   entries are non-empty paths or `null`). A `null` or omitted trailing level
   inherits the nearest lower explicit image, ultimately `image`. `home_base`
-  declares levels 1–4; levels 5–10 inherit level 4's art.
+  declares levels 1–5; levels 6–10 inherit level 5's art.
 - **Construction art (derived convention):** for a completed path
   `foo.<ext>`, the server looks for `foo-construction.<any supported extension>`
   in the same directory. The construction file's extension is independent of
-  the completed file's extension (e.g. `manor_house_4.webp` can pair with
-  `manor_house_4-construction.png`). The completed image's own extension is
+  the completed file's extension (e.g. `manor_house_2.png` can pair with
+  `manor_house_2-construction.webp`). The completed image's own extension is
   tried first, then the fixed priority `.png`, `.webp`, `.jpg`, `.jpeg`,
   `.avif`.
 - **Explicit override / fallback:** an explicit `construction_image` wins at
@@ -672,9 +672,9 @@ content image root):
   completed art, the derived candidate is tried first; if missing, that level
   inherits the previous level's resolved construction image. If no construction
   candidate exists at level 1 and no explicit `construction_image` is set, it
-  falls back to the completed image. `home_base` levels 2–4 therefore show
-  `manor_house_1-construction.png` today, and automatically switch when
-  `manor_house_2-construction.*` etc. are added.
+  falls back to the completed image. `home_base` levels 1–5 all resolve to
+  their authored construction art (level 1 explicit `.png`; levels 2–5 derived
+  `.webp`); levels 6–10 inherit level 5's construction image.
 - **Server resolution:** `/api/getBuildingConfigs` and `/api/getGameInfo`
   return dense resolved arrays `level_images` and `level_construction_images`
   (length `max_level`) plus resolved singular `image` / `construction_image`.
@@ -765,7 +765,7 @@ The `home_base` building type (Manor House) is **mandatory** and has special gam
 | **Immutable** | Yes | Cannot be demolished or moved |
 | **Prerequisite** | Required before other buildings | Must exist at level > 0 before any other building can be constructed |
 | **display_name** | "Manor House" or equivalent | User-facing name for UI |
-| **Level art** | `level_images` | `manor_house_1.png`–`manor_house_4.webp` for levels 1–4; levels 5–10 inherit level 4. Construction art derives `<stem>-construction.<ext>` per level and falls back to the level-1 construction image until supplied |
+| **Level art** | `level_images` | Levels 1–5 (`manor_house_1.png`–`manor_house_5.webp`); levels 6–10 inherit level 5. Construction art derives `<stem>-construction.<ext>` per level (level 1 explicit `.png`, levels 2–5 `.webp`); levels 6–10 inherit level 5's construction art |
 
 The server enforces these rules with specific error codes:
 

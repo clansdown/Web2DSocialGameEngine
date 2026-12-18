@@ -412,8 +412,9 @@ production/consumption for the elapsed time whenever fiefdom state is read.
   `.png`, `.webp`, `.jpg`, `.jpeg`, `.avif`); an explicit `construction_image`
   is the level-1 baseline/fallback, and a missing higher-level derived candidate
   inherits the previous level's construction image. `server/BuildingImages.*`
-  owns the resolver; `home_base` declares levels 1–4 today and falls back to
-  level 1 construction until per-level construction art exists.
+  owns the resolver; `home_base` declares completed art for levels 1–5 and
+  resolves construction art for levels 1–5 (level 1 explicit `.png`, levels 2–5
+  derived `.webp`), with levels 6–10 inheriting level 5's art.
 - **Build costs** support the production resources too — `charcoal_cost`,
   `iron_cost`, `ironwork_cost`, `fancy_ironwork_cost`, `beams_cost`, and
   `boards_cost` are deducted/refunded
