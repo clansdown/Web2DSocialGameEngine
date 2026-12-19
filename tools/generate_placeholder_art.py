@@ -20,7 +20,7 @@ This script generates sprite images for game assets. It follows this workflow:
 
 2. CONFIG LOADING
    - Load player_combatants.json (player units: spearman, archer, knight, mage)
-   - Load enemy_combatants.json (enemy units: goblin, orc, dark_mage, etc.)
+   - Load enemy_combatants.json (enemy units: goblin, orc, banehog, etc.)
    - Load fiefdom_building_types.json (buildings: farm, barracks, mine, etc.)
    - Load heroes.json (heroes: knight_hero, mage_hero, ranger_hero)
    - Load fiefdom_officials.json (officials: henry_wise_steward, etc.)
@@ -89,7 +89,7 @@ The script handles four asset types:
   COMBATANT (type value: "combatants")
     - Source: player_combatants.json, enemy_combatants.json
     - Actions: idle, attack, defend, die
-    - Example IDs: spearman, archer, knight, mage, goblin, orc, dark_mage, bandit, troll
+    - Example IDs: spearman, archer, knight, mage, goblin, orc, banehog, troll, flask_lobber, ettin
 
   BUILDING (type value: "buildings")
     - Source: fiefdom_building_types.json

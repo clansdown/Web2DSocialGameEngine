@@ -14,8 +14,7 @@ inline constexpr double k_default_unit_radius = 0.03;
 // (player or enemy). This is the SINGLE stat-resolution path shared by the
 // simulation (unit spawn, CombatMatch) and the strength formula
 // (RetinueStrength), so the two can never drift — including the level-indexed
-// extrapolation conventions (rts_design.md §5.1) and the `dark_mage` level-1
-// null-defense edge case.
+// extrapolation conventions (rts_design.md §5.1) and nullable defense entries.
 combat_unit_stats resolve_combatant_stats(const nlohmann::json& combatants,
                                           const std::string& class_id, int level);
 

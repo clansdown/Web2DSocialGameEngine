@@ -455,10 +455,9 @@ queues only run after a channel completes.
 | Class | Style | Signature trait |
 |---|---|---|
 | Goblin | Swarm | Fast, reckless charge, surrounds to expose backs, no leash, fragile |
-| Bandit | Skirmisher | Keeps ranged distance, flees melee, repositions |
 | Orc | Stout | Slow advance, focus-fire discipline, high defense, retreats at low HP |
+| Banehog | Beast | Plain melee beast, fast, toughness between goblin and orc |
 | Troll | Juggernaut | Huge HP/damage, ignores flee, priority magnet |
-| Dark mage | Backline | Max range behind a screen, retreats when approached, focuses enemy backline |
 | Flask-lobber | Artillery | Safe-arc AoE lobbing behind a screen (alchemist's enemy variant) |
 
 ### 11.2 Group-level battle logic (per warband group)

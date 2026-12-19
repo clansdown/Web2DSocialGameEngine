@@ -506,8 +506,8 @@ combatant's power is computed; it drives the party aggregate, warband assembly,
 the danger estimate, and strength-derived XP — and later matchmaking and the
 balance analyzer. It resolves stats through the **same resolver the simulation uses**
 (`combat/CombatantStats.hpp` → `combat::resolve_combatant_stats`), so the two can
-never drift — including the level-indexed extrapolation rules and the `dark_mage`
-level-1 null-defense edge case.
+never drift — including the level-indexed extrapolation rules and nullable
+defense entries.
 
 **Per-unit power** (one combatant of class + level):
 

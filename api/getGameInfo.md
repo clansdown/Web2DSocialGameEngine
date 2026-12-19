@@ -74,9 +74,10 @@ Retrieve all game configuration data including buildings, combatants, heroes, of
       "enemy_combatants": {
         "goblin": {...},
         "orc": {...},
-        "dark_mage": {...},
-        "bandit": {...},
-        "troll": {...}
+        "banehog": {...},
+        "troll": {...},
+        "flask_lobber": {...},
+        "ettin": {...}
       },
       "heroes": {
         "knight_hero": {...},

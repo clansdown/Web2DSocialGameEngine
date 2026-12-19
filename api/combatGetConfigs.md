@@ -41,10 +41,9 @@ configs (`combat/rulesets.json`, the `combat/maps/` directory, and
                 "xp_base": 60,
                 "flavor": "A score of goblins has been raiding the sheep-walks…",
                 "warband": [
-                    { "unit_class": "goblin", "count": 20, "level": 1 },
-                    { "unit_class": "bandit", "count": 4, "level": 1 }
+                    { "unit_class": "goblin", "count": 20, "level": 1 }
                 ],
-                "total_units": 24
+                "total_units": 20
             }
         ],
         "structures": {

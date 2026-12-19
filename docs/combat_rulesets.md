@@ -81,6 +81,6 @@ label plus optional per-group behavior:
   groups raise on contact), `global` (the whole warband knows).
 
 Behavior *within* a group is driven by the class's fight style in
-`combat/profiles.json` (goblin swarm/surround, bandit skirmisher,
-orc stout/retreat-at-low-HP, troll juggernaut, dark-mage backline,
-flask-lobber artillery) — see `server/docs/combat_system.md`.
+`combat/profiles.json` (goblin swarm/surround, orc stout/retreat-at-low-HP,
+banehog fast plain melee, troll juggernaut, flask-lobber artillery) — see
+`server/docs/combat_system.md`.

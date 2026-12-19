@@ -446,8 +446,9 @@ production/consumption for the elapsed time whenever fiefdom state is read.
   rates (0..1 stored in `output_rates`); road-morale points multiply a
   building's outputs by `1 + points × economy.json.morale_production_multiplier`.
   A source's `road_morale.boost` may be a flat scalar or a level-indexed array
-  (index `level - 1`), so the `well` (2.0% at L1 → 2.4% at L5) scales with
-  upgrades while legacy sources stay flat. Production/input `amount`s are
+  (index `level - 1`), so the well chain scales with its 5 levels (Simple Well
+  2.0%→2.4%, Stone Well 3.0%→3.4%, Covered Stone Well 4.0%→4.4%) while legacy
+  sources stay flat. Production/input `amount`s are
   level-indexed arrays (+5%/level, +20%/stage) and accept numbers, money
   objects `{gold, shillings, pence}`, or arrays of either (money objects
   normalize to gold); `daily_cost` and the 18-grain household outputs stay

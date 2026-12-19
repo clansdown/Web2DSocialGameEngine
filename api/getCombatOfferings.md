@@ -51,7 +51,7 @@ creating a match from an offering.
                 "eliteness": -0.31,
                 "warband": [
                     { "unit_class": "goblin", "level": 2, "count": 3, "group": "goblin", "tactic": "charge" },
-                    { "unit_class": "bandit", "level": 1, "count": 1, "group": "bandit", "tactic": "skirmish" }
+                    { "unit_class": "banehog", "level": 1, "count": 1, "group": "banehog", "tactic": "charge" }
                 ],
                 "total_units": 4
             }

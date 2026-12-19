@@ -682,7 +682,7 @@ void combat_match::update_enemy_goals() {
                 goal_y = std::clamp(threat->y + std::sin(angle) * 0.12, 0.0, 1.0);
                 has_goal = true;
             } else if (u.stats.attack_type == "ranged" || u.stats.attack_type == "magical") {
-                // Skirmishers / backline keep range (bandit, dark mage, lobber).
+                // Ranged / backline keep range (flask-lobber).
                 const double keep = std::max(0.14, u.stats.attack_range * 0.85);
                 if (d < keep) {
                     const double dx = u.x - threat->x;
