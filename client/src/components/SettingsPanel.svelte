@@ -1,12 +1,12 @@
 <script lang="ts">
   /**
-   * Account settings panel. Owns the device-level Web Push subscription,
-   * character chat preferences, and account notification-type preferences.
+   * Account settings panel. Owns the device-level Web Push subscription and
+   * this device's push preferences (master character toggle, chat eligibility,
+   * message preview, and notification kinds).
    *
-   * Device subscription state is account/browser-wide; chat eligibility
-   * preferences are character-scoped, while the message-preview and
-   * notification-type toggles are account-wide. The panel never prompts for
-   * permission on mount; only an explicit Enable click requests permission.
+   * Device subscription state and preferences are scoped to this browser
+   * profile; another device has independent settings. The panel never prompts
+   * for permission on mount; only an explicit Enable click requests permission.
    *
    * @param onBack - Returns to the hub
    */
@@ -31,6 +31,8 @@
     push_preferences_patch
   } from '../chat/chat_protocol';
   import { clear_hub_attention } from '../lib/hub_attention';
+  import { get_or_create_push_device_id } from '../chat/push_state';
+  import { note_push_settings_changed } from '../chat/push_hub';
   import InstallAppCard from './InstallAppCard.svelte';
 
   interface Props {
@@ -77,6 +79,7 @@
   let load_error = $state('');
   let action_error = $state('');
   let push_config_value = $state<push_config | null>(null);
+  let device_id = $state('');
   let device_status = $state<push_device_status | null>(null);
   let prefs = $state<push_preferences | null>(null);
   let saving_field = $state('');
@@ -134,9 +137,10 @@
     }
 
     try {
+      const current_device_id = await get_or_create_push_device_id();
       const [config, preferences] = await Promise.all([
         getPushConfigRequest(character_id),
-        getPushPreferencesRequest(character_id)
+        getPushPreferencesRequest(character_id, current_device_id)
       ]);
       const status = await get_push_status(account_id, character_id, config);
       const notification_labels = await loadTexts(
@@ -144,6 +148,7 @@
       );
       if (!mounted) return;
       push_config_value = config;
+      device_id = current_device_id;
       prefs = preferences;
       texts = { ...texts, ...notification_labels };
       device_status = status;
@@ -169,7 +174,7 @@
     field: scalar_preference_field,
     value: boolean
   ): Promise<void> {
-    if (!prefs || saving_field !== '') return;
+    if (!prefs || !device_id || saving_field !== '') return;
     const previous = prefs;
     prefs = { ...prefs, [field]: value };
     saving_field = field;
@@ -178,8 +183,13 @@
     const patch: push_preferences_patch = {};
     patch[field] = value;
     try {
-      const saved = await setPushPreferencesRequest(character_id, patch);
+      const saved = await setPushPreferencesRequest(
+        character_id,
+        device_id,
+        patch
+      );
       if (mounted) prefs = saved;
+      note_push_settings_changed(account_id, character_id);
     } catch (error) {
       if (mounted) {
         prefs = previous;
@@ -191,7 +201,7 @@
   }
 
   /**
-   * Persists one account-level notification-kind toggle.
+   * Persists one device-scoped notification-kind toggle.
    *
    * @param entry - Current notification preference entry
    * @param value - New boolean value
@@ -200,7 +210,7 @@
     entry: notification_preference,
     value: boolean
   ): Promise<void> {
-    if (!prefs || saving_field !== '') return;
+    if (!prefs || !device_id || saving_field !== '') return;
     const previous = prefs;
     prefs = {
       ...prefs,
@@ -212,10 +222,11 @@
     action_error = '';
 
     try {
-      const saved = await setPushPreferencesRequest(character_id, {
+      const saved = await setPushPreferencesRequest(character_id, device_id, {
         notification_types: { [entry.kind]: value }
       });
       if (mounted) prefs = saved;
+      note_push_settings_changed(account_id, character_id);
     } catch (error) {
       if (mounted) {
         prefs = previous;
@@ -234,14 +245,27 @@
    */
   async function enable_device(send_test: boolean): Promise<void> {
     const config = push_config_value;
-    if (device_busy || config === null || !config.enabled || !config.public_key) return;
+    if (
+      device_busy ||
+      !device_id ||
+      config === null ||
+      !config.enabled ||
+      !config.public_key
+    ) {
+      return;
+    }
     device_busy = true;
     action_error = '';
     try {
-      const status = await enable_push(account_id, character_id, config, {
-        send_test
-      });
+      const status = await enable_push(
+        account_id,
+        character_id,
+        device_id,
+        config,
+        { send_test }
+      );
       if (mounted) device_status = status;
+      note_push_settings_changed(account_id, character_id);
     } catch (error) {
       if (mounted) {
         action_error = error instanceof Error ? error.message : String(error);
@@ -255,16 +279,18 @@
    * Disables push on this device and removes the server endpoint.
    */
   async function disable_device(): Promise<void> {
-    if (device_busy) return;
+    if (device_busy || !device_id) return;
     device_busy = true;
     action_error = '';
     try {
       const status = await disable_push(
         account_id,
         character_id,
+        device_id,
         push_config_value ?? undefined
       );
       if (mounted) device_status = status;
+      note_push_settings_changed(account_id, character_id);
     } catch (error) {
       if (mounted) {
         action_error = error instanceof Error ? error.message : String(error);

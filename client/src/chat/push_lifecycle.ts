@@ -27,6 +27,7 @@ import {
 import {
   delete_pending_push_subscription,
   delete_pending_push_subscription_if_endpoint,
+  get_or_create_push_device_id,
   get_pending_push_subscription,
   get_push_account_marker,
   put_cached_vapid_public_key,
@@ -148,6 +149,7 @@ async function record_success(
 async function handle_pending_subscription(
   account_id: number,
   character_id: number,
+  device_id: string,
   config: push_config,
   marker: push_account_marker
 ): Promise<push_sync_result | null> {
@@ -176,6 +178,7 @@ async function handle_pending_subscription(
   try {
     await subscribePushRequest(
       character_id,
+      device_id,
       {
         endpoint: pending.endpoint,
         p256dh: pending.p256dh,
@@ -219,6 +222,7 @@ async function handle_pending_subscription(
 async function register_subscription(
   account_id: number,
   character_id: number,
+  device_id: string,
   config: push_config,
   subscription: PushSubscription,
   marker: push_account_marker
@@ -230,7 +234,9 @@ async function register_subscription(
   }
 
   try {
-    await subscribePushRequest(character_id, payload, { send_test: false });
+    await subscribePushRequest(character_id, device_id, payload, {
+      send_test: false
+    });
   } catch (error) {
     if (error instanceof Error && error.message === 'invalid_subscription') {
       set_settings_attention(account_id, 'missing_subscription');
@@ -288,9 +294,11 @@ export async function sync_push_subscription(
       return { status: 'server_disabled' };
     }
 
+    const device_id = await get_or_create_push_device_id();
     const pending_result = await handle_pending_subscription(
       account_id,
       character_id,
+      device_id,
       config,
       marker
     );
@@ -321,6 +329,7 @@ export async function sync_push_subscription(
     return await register_subscription(
       account_id,
       character_id,
+      device_id,
       config,
       subscription,
       marker
@@ -356,10 +365,12 @@ export function request_push_sync(
 /**
  * Handles a service-worker `push-subscription-changed` message using the
  * currently selected account/character.
+ *
+ * @returns Resolves after the reconciliation attempt finishes.
  */
-export function handle_push_subscription_changed(): void {
+export async function handle_push_subscription_changed(): Promise<void> {
   const account = get(user);
   const character = get(currentCharacter);
   if (!account || !character) return;
-  void request_push_sync(account.id, character.id).catch(() => {});
+  await request_push_sync(account.id, character.id).catch(() => {});
 }

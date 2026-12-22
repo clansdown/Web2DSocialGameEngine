@@ -158,30 +158,42 @@ blocks on push delivery. Events older than `max_event_age_seconds` are dropped
 before fan-out. A single event is capped at `max_deliveries_per_event`; excess
 subscription fan-out is logged and counted rather than exhausting workers.
 
-## Account-level fan-out
+## Account-level fan-out and per-device preferences
 
-Eligibility is evaluated **per character**, but delivery is **per account**.
-After all per-character checks, chat-mute, person-mute, blocks, notify level,
-`push_enabled`, DM/group rules, minor visibility, and mention rules, eligible
-characters are grouped by `account_id`. The aggregation key is
-`(account_id, chat_id, message_id)`; one chat message therefore produces one
-logical push per account, then one delivery per subscription endpoint.
+Eligibility is evaluated **per character and per subscription/device**. Chat
+membership, chat-mute, person-mute, blocks, notify level, minor visibility,
+friend/mention relationships, and mention rules are evaluated per character
+first. Each active `push_subscriptions` row carries the browser profile's
+`device_id`; its device-scoped preference rows (`push_device_preferences`,
+`push_device_character_preferences`) are then applied before building that
+device's delivery.
 
-Account eligibility is OR across characters. A muted character is simply absent
-from the candidate list: it cannot veto another eligible character, and a mention
-does not override that character's mute. DM/group mention rules are still
-per-character.
+- Supported preferences are scoped to `(account_id, device_id)`, plus
+  `character_id` for `push_enabled`, `dm_from_friends`, and `group_mentions`.
+  Missing rows mean documented defaults (`push_enabled=true`,
+  `dm_from_friends=true`, `group_mentions=false`, `include_body=true`).
+- Per-device preferences are independent: changing a toggle on desktop does not
+  affect mobile. Per-chat `notify_level` and chat mute remain character-wide
+  (`chat_members`) and apply across every device.
+- The aggregation key remains per account/device/message: one chat message
+  produces at most one delivery per active subscription (device), even when
+  multiple characters of one account are eligible on that device.
+- A muted or `push_enabled=false` character on a device is absent from that
+  device's candidate list: it cannot veto another eligible character, and a
+  mention does not override that character's mute.
+- The representative character is chosen deterministically **per device**:
+  prefer a character for whom the source language is enabled, then the lowest
+  character id. Title/body/translation are resolved per representative/device.
+- `include_body` is per device (`push_device_preferences.include_body`, default
+  true). It controls only preview text; it does not change eligibility. When
+  false for a device, that device receives the localized `push_body_hidden`
+  body and skips push translation; other devices may still receive previews.
+  The dispatcher records collapsed recipients in `recipients_collapsed`.
 
-The representative character for an account is chosen deterministically:
-prefer a character for whom the source language is enabled, then the lowest
-character id. Title/body/translation are resolved once per account. The
-dispatcher records collapsed recipients in its `recipients_collapsed` counter.
-
-`include_body` is account-wide (`push_account_preferences.include_body`) and
-defaults to true. It controls only preview text; it does not change eligibility.
-When false, the server sends the localized `push_body_hidden` body and skips the
-push translation lookup/queue. Per-chat `notify_level`, chat mute, and
-per-character `push_enabled` keep their existing precedence.
+Preferences are resolved at fan-out/build time. Queued deliveries and retries
+keep that immutable snapshot (so toggling a preference does not cancel an
+already-queued retry); unsubscribing or pruning a subscription still suppresses
+queued deliveries via the liveness check.
 
 ### Account notifications
 
@@ -193,13 +205,16 @@ preference, character eligibility, and subscriptions.
 - The kind registry in `server/staff/StaffTypes.hpp` owns the title text id,
   Settings label, and default. `group_invite` and `friend_request` default off;
   the other kinds default on.
-- Account push is eligible when at least one character has `push_enabled = 1`.
-  A missing preference row means enabled. Per-character chat preferences do not
-  otherwise veto another character.
-- `push_notification_preferences` stores account-level per-kind overrides. The
-  `include_body` chat preview policy does not apply.
-- One inbox item produces one push (`tag = notification_id`) and does not
-  aggregate or replace another item.
+- For each active subscription/device, account push is eligible when that
+  device's per-kind preference is enabled and at least one character of the
+  account has `push_enabled = 1` on that device. Missing preference rows mean
+  enabled/defaults. Per-character chat preferences do not otherwise veto another
+  character.
+- `push_notification_preferences` stores per-device per-kind overrides
+  `(account_id, device_id, kind)`. The `include_body` chat preview policy does
+  not apply to account notifications (`preview_enabled` stays true).
+- One inbox item produces one push per eligible device (`tag =
+  notification_id`) and does not aggregate or replace another item.
 - Support replies and staff-created tickets push generic copy. They never
   contain the ticket subject or body. Player messages to staff create no
   notifications and no pushes.
@@ -241,9 +256,9 @@ Account-notification payloads add `notification_id`, `notification_kind`, and
 `tag`. They omit `chat_id`, `message_id`, and aggregation fields. The service
 worker uses `tag` (the notification id) and does not aggregate account items.
 
-When account-wide `include_body` is false, `body` is the localized
+When `include_body` is false for a device, that device's `body` is the localized
 `push_body_hidden` text, `preview_enabled` is false, and no message text is
-encrypted or translated for push.
+encrypted or translated for that device's push.
 
 The service worker keeps one notification per chat (`tag = chat_id`). It reads
 the existing notification count, increments it, and formats either the latest
@@ -274,42 +289,76 @@ Rate-limit deferrals do not change `fail_count`.
 The test notification is a best-effort system push enqueued by `subscribePush`.
 Its `201` only means the endpoint accepted the request; it is not an
 authenticity or delivery guarantee. `subscribePush` sends it only when
-`send_test` is true; app-load reconciliation, Refresh, and service-worker
-rotation sync send false.
+`send_test` is true; app-load reconciliation, Refresh, the Hub notification
+prompt, and service-worker rotation sync send false.
 
 ## Subscription lifecycle (F7)
 
-Device-local push state lives in IndexedDB `ravenest_push`:
+Device-local push state lives in IndexedDB `ravenest_push` (version 1):
 
 - `accounts`: per-account opt-in markers, keyed by `account_id`;
 - `pending`: the newest subscription created by `pushsubscriptionchange`;
-- `meta`: the cached VAPID public key used by the service worker.
+- `meta`:
+  - `vapid_public_key`: cached key used by the service worker;
+  - `device_id`: stable per-browser-profile id used to scope server
+    preferences/subscriptions;
+  - `push_prompt:<account_id>`: JSON prompt/opt-out record
+    (`auto_prompt_shown_at_ms`, `dismissed_at_ms`, `opt_out_at_ms`,
+    `device_id`, `updated_at_ms`).
 
 App load, after authentication and character selection:
 
 1. reads the account marker; no marker means no work;
 2. requires `Notification.permission === "granted"`;
-3. reads the current server push config;
+3. reads the current server push config and creates/reads the device id;
 4. consumes a pending SW subscription, or reads the browser subscription;
 5. compares `PushSubscription.options.applicationServerKey` with the server
    public key;
 6. attempts one replacement on mismatch;
-7. upserts the endpoint with `send_test:false` and refreshes the marker.
+7. upserts the endpoint with the device id and `send_test:false` and refreshes
+   the marker.
 
 App-load sync never prompts, never creates a subscription from zero, and never
 sends a test notification. If a marker exists but no usable browser subscription
 remains, the hub Settings button gets a generic attention dot and the Settings
 panel explains how to refresh.
 
+### Hub prompt and notifications-off icon
+
+The client's shared `push_hub` state derives one of `loading`, `enabled`,
+`off_available`, or `hidden` from browser support, server push config,
+`Notification.permission`, account marker/status, local prompt/opt-out record,
+and the current character's per-device `push_enabled`:
+
+- **Automatic prompt**: on the Hub route with no blocking overlay/tour/dialog,
+  a first-time `off_available` account/device gets a one-time in-app Enable /
+  Not now dialog. `claim_push_auto_prompt` atomically records
+  `auto_prompt_shown_at_ms` across tabs; a reload mid-dialog does not reopen it.
+  Enable requests browser permission inside the click (preloaded device id and
+  config, no await before `requestPermission`) and subscribes with
+  `send_test:false`. Not now records `dismissed_at_ms` and suppresses future
+  automatic prompts but keeps the icon.
+- **Hub off icon**: an unobtrusive muted-bell button appears in the Hub utility
+  row only when `off_available` and not explicitly opted out. It opens the same
+  dialog. Category toggles (`notification_types`) and `include_body` do not
+  affect the icon.
+- **Explicit opt-out**: Settings Disable records `opt_out_at_ms` and removes
+  that account's server row/marker; the icon and auto prompt stay hidden until
+  manual Enable clears the opt-out. Per-character/device `push_enabled=false`
+  also hides the icon/prompt for that character/device. Browser
+  permission `denied`, unsupported browsers, and server-disabled push hide both.
+
 The service worker handles `pushsubscriptionchange`: it stores the new
 subscription (or recreates it from the cached VAPID key) in `pending` and
-messages open clients. The page performs the authenticated server call.
+messages open clients. The page performs the authenticated server call using
+the device id from `meta`, so per-device preferences survive rotation.
 
-Logout does **not** unsubscribe or delete server rows. The account marker and
-server subscription survive so the same account can resume silently. Settings
-Disable is account-scoped: it removes only that account's server row and marker;
-the browser subscription is cancelled only when no account marker remains on the
-device.
+Logout does **not** unsubscribe or delete server rows or local decisions. The
+account marker, prompt record, and server subscription survive so the same
+account can resume silently. Settings Disable is device/account-scoped: it
+removes only that account's endpoint row(s) on this browser and marker; the
+browser subscription is cancelled only when no account marker remains on the
+device. Device preference rows are retained.
 
 Silent sync is best-effort. Transient network/rate-limit failures are not
 attention states; they retry on the next app load. Permission `denied`/`default`
@@ -488,10 +537,13 @@ restart.
   prunes, and shutdown drops. It never logs message bodies or endpoint paths.
 - `getPushConfig` returns `enabled: false` when the current key is unusable.
 - `vapid.archived` is never loaded or signed with.
-- `getPushPreferences` returns effective per-character values (defaults when no
-  row exists); `setPushPreferences` is a partial update.
+- `getPushPreferences` returns effective per-device values (plus character for
+  the three chat eligibility fields; defaults when no row exists);
+  `setPushPreferences` is a partial update scoped by `device_id`.
 - The account settings panel (`#/activity/settings`) owns device
-  enable/disable/unsubscribe and the current character's push preferences.
+  enable/disable/unsubscribe and the current device's push preferences. The Hub
+  prompt/off icon is the proactive discovery path; category toggles do not hide
+  the Hub icon.
 - Chat mute (`chat_members.muted`) suppresses all push, including mentions.
 - New chat memberships default to `notify_level='mentions'`; the Chat settings
   panel exposes All/Mentions/None, and `all` overrides the global DM/group
@@ -522,18 +574,23 @@ throwaway VAPID keypair.
 and asserts that a muted chat sends zero pushes while an unmuted chat sends one
 VAPID-encrypted request. It also verifies the asynchronous test notification,
 `send_test:false` skipping the test ping, unsafe-endpoint rejection, async send
-latency, retry, `410` pruning, preference defaults, partial updates,
-push-enabled gating, idempotent unsubscribe, and account-notification delivery
-for friend/group invitations.
+latency, retry, `410` pruning, per-device preference defaults/isolation,
+partial updates, `device_id` validation, push-enabled gating per device,
+idempotent unsubscribe, and account-notification delivery for friend/group
+invitations.
 
-F7 browser lifecycle behavior has no automated browser harness. Verify manually:
-enable push, inspect the IndexedDB `ravenest_push` marker; reload and confirm a
-silent `subscribePush` with `send_test:false`; log out and confirm no push or
-browser unsubscribe calls; log back in and confirm re-registration; switch
-accounts and confirm the other account is not registered; trigger
-`pushsubscriptionchange` where the browser supports it and confirm the pending
-record is consumed; simulate a VAPID key change and confirm one replacement
-attempt plus the Settings attention dot.
+F7 browser lifecycle and Hub prompt behavior have no automated browser harness.
+Verify manually: first Hub visit opens the one-time prompt, Enable requests
+permission inside the click and subscribes with `send_test:false`, Not now
+keeps the icon without repeating the auto prompt, Settings Disable hides the
+icon and does not re-prompt, manual Enable clears the opt-out; two devices hold
+independent settings and previews; category toggles do not affect the icon;
+per-chat mute stays global per character; enabling push and checking IndexedDB
+`ravenest_push` marker/device_id/prompt records; reload confirms silent
+`subscribePush` with `send_test:false`; logout does not unsubscribe; account
+switch evaluates the new account; `pushsubscriptionchange` consumes the pending
+record preserving device id; VAPID key change does one replacement and shows
+the Settings attention dot.
 
 `tools/push_policy_test.sh` runs the focused C++ policy test for address
 classification, standard-domain matching, test-mode loopback, and token buckets.
@@ -547,7 +604,9 @@ Apple, or Windows endpoints would be discourteous. Use the mock transport and
 the RFC/VAPID sender test instead.
 
 `node tools/push_sw_test.mjs` covers notification aggregation/preview formatting
-and the generic account-notification data shape. `bash
+and the generic account-notification data shape. `node tools/push_hub_status_test.mjs`
+covers the pure Hub prompt/off-icon precedence matrix (enabled, dismissed,
+opted out, character disabled, denied, unsupported, server disabled, repair). `bash
 tools/notification_text_test.sh` covers argument substitution, route/url
 mapping, body overrides, and the kind registry. `bash
 tools/check_pages_headers.sh` covers the always-revalidate Pages contract.

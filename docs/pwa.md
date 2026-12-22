@@ -88,8 +88,10 @@ own Install app / Add to Home Screen instructions.
 
 The existing push worker is registered at app startup. Registration does not
 request notification permission and does not create a push subscription. The
-explicit Settings Enable action still owns the permission prompt, subscription,
-and server registration.
+Hub owns the proactive one-time in-app notification prompt (Enable / Not now)
+and the notifications-off utility icon; the actual browser permission request
+runs inside the Enable click, and Settings remains the manual Enable/Refresh/
+Disable surface. Push preferences are per device.
 
 ## Verification
 
@@ -121,11 +123,10 @@ are currently unverified in this development environment.
 
 1. Open the Pages site in Safari.
 2. Use Share → Add to Home Screen.
-3. Launch the installed app.
-4. Open Settings and enable notifications.
-5. Send a test notification from Settings.
-6. Close the app and confirm the notification is delivered.
-7. Tap the notification and confirm it opens the correct route.
+3. Launch the installed app and accept the Hub notification prompt (or use the notifications-off icon; Settings remains available).
+4. Send a test notification from Settings.
+5. Close the app and confirm the notification is delivered.
+6. Tap the notification and confirm it opens the correct route.
 
 iOS/iPadOS 16.4 or later is required for Web Push in a Home Screen web app.
 

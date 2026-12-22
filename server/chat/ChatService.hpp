@@ -22,6 +22,12 @@ namespace chat {
 class TranslationEngine;
 class LlmTranslationEngine;
 
+// Validates the client-supplied stable browser/device identifier used to scope
+// push preferences. Returns false and sets error to device_id_required or
+// invalid_device_id on failure.
+bool parse_push_device_id(const json& body, std::string& device_id,
+                          std::string& error);
+
 struct service_result {
     json data;
 };
@@ -111,10 +117,11 @@ public:
 
     // ── Push ───────────────────────────────────────────────────────────────
     json get_push_config(int64_t character_id);
-    json get_push_preferences(int64_t character_id);
+    json get_push_preferences(int64_t character_id, const std::string& device_id);
     json subscribe_push(int64_t character_id, const json& body);
     json unsubscribe_push(int64_t character_id, const std::string& endpoint);
-    json set_push_preferences(int64_t character_id, const json& body);
+    json set_push_preferences(int64_t character_id, const std::string& device_id,
+                              const json& body);
 
     // ── Internals shared with handlers / push ──────────────────────────────
     // Build delivery jobs for the dispatcher. These read the current chat,

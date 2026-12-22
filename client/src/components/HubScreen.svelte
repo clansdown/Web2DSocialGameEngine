@@ -21,6 +21,7 @@
   import InvitationPanel from '../invitations/InvitationPanel.svelte';
   import HubAttention from './HubAttention.svelte';
   import InstallAppCard from './InstallAppCard.svelte';
+  import { push_hub_store, request_push_prompt_open } from '../chat/push_hub';
 
   interface Props {
     activities?: string[];
@@ -54,6 +55,7 @@
     'ui_activity_coming_soon',
     'ui_support_link',
     'ui_settings_link',
+    'ui_notifications_off_icon',
     'ui_staff_badge',
     'activity_invitations',
     'ui_activity_invitations_blurb'
@@ -169,6 +171,16 @@
       {#if $playerGameState?.invitations?.can_generate}
         <button class="btn btn-sm btn-link text-secondary p-0" onclick={() => selectActivity('invitations')}>
           {blurbTexts['activity_invitations'] ?? ''}
+        </button>
+      {/if}
+      {#if $push_hub_store.show_off_icon}
+        <button
+          class="btn btn-sm btn-outline-secondary"
+          title={blurbTexts['ui_notifications_off_icon'] ?? ''}
+          aria-label={blurbTexts['ui_notifications_off_icon'] ?? ''}
+          onclick={() => request_push_prompt_open()}
+        >
+          🔕
         </button>
       {/if}
       <button

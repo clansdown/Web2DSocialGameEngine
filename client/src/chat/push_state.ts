@@ -11,6 +11,8 @@ export const PUSH_PENDING_STORE = 'pending';
 export const PUSH_META_STORE = 'meta';
 export const PUSH_PENDING_ID = 'current';
 export const PUSH_META_VAPID_PUBLIC_KEY = 'vapid_public_key';
+export const PUSH_META_DEVICE_ID = 'device_id';
+export const PUSH_PROMPT_META_PREFIX = 'push_prompt:';
 
 export interface push_account_marker {
   account_id: number;
@@ -29,8 +31,17 @@ export interface pending_push_subscription {
 }
 
 export interface push_meta_record {
-  key: typeof PUSH_META_VAPID_PUBLIC_KEY;
+  key: string;
   value: string;
+}
+
+export interface push_prompt_record {
+  account_id: number;
+  device_id: string;
+  auto_prompt_shown_at_ms: number;
+  dismissed_at_ms: number;
+  opt_out_at_ms: number;
+  updated_at_ms: number;
 }
 
 let open_database_promise: Promise<IDBDatabase> | null = null;
@@ -335,4 +346,275 @@ export async function put_cached_vapid_public_key(
   };
   transaction.objectStore(PUSH_META_STORE).put(record);
   await done;
+}
+
+let device_id_promise: Promise<string> | null = null;
+
+/**
+ * Generates one browser/device identifier. Uses crypto.randomUUID when
+ * available, with a random-hex fallback for older secure contexts.
+ *
+ * @returns Stable device identifier string.
+ */
+function generate_push_device_id(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return `dev-${hex}`;
+}
+
+/**
+ * Returns this browser profile's stable push device id, creating it once in
+ * the existing meta store. The read/write transaction keeps concurrent tabs
+ * from creating different ids.
+ *
+ * @returns Stable device id.
+ */
+export async function get_or_create_push_device_id(): Promise<string> {
+  if (device_id_promise) return device_id_promise;
+  device_id_promise = (async () => {
+    const database = await open_push_state_db();
+    const transaction = database.transaction(PUSH_META_STORE, 'readwrite');
+    const done = transaction_done(transaction);
+    const store = transaction.objectStore(PUSH_META_STORE);
+    let existing: push_meta_record | undefined;
+    try {
+      existing = (await request_to_promise(
+        store.get(PUSH_META_DEVICE_ID)
+      )) as push_meta_record | undefined;
+    } catch (error) {
+      await done.catch(() => {});
+      throw error;
+    }
+    if (existing?.value) {
+      await done;
+      return existing.value;
+    }
+    const device_id = generate_push_device_id();
+    store.put({ key: PUSH_META_DEVICE_ID, value: device_id });
+    await done;
+    return device_id;
+  })().catch((error) => {
+    device_id_promise = null;
+    throw error;
+  });
+  return device_id_promise;
+}
+
+/**
+ * Returns the meta key for one account's prompt/opt-out record.
+ *
+ * @param account_id Account id.
+ * @returns Meta record key.
+ */
+function push_prompt_meta_key(account_id: number): string {
+  return `${PUSH_PROMPT_META_PREFIX}${account_id}`;
+}
+
+/**
+ * Builds an empty prompt record for an account/device.
+ *
+ * @param account_id Account id.
+ * @param device_id Device id.
+ * @returns Zeroed prompt record.
+ */
+function empty_push_prompt_record(
+  account_id: number,
+  device_id: string
+): push_prompt_record {
+  return {
+    account_id,
+    device_id,
+    auto_prompt_shown_at_ms: 0,
+    dismissed_at_ms: 0,
+    opt_out_at_ms: 0,
+    updated_at_ms: 0
+  };
+}
+
+/**
+ * Parses a stored prompt record, ignoring corrupt or stale-device values.
+ *
+ * @param raw Stored meta record value.
+ * @param account_id Account id.
+ * @param device_id Current device id.
+ * @returns Parsed record, or a fresh record.
+ */
+function parse_push_prompt_record(
+  raw: string | undefined,
+  account_id: number,
+  device_id: string
+): push_prompt_record {
+  if (!raw) return empty_push_prompt_record(account_id, device_id);
+  try {
+    const parsed = JSON.parse(raw) as Partial<push_prompt_record>;
+    if (
+      parsed.account_id !== account_id ||
+      parsed.device_id !== device_id ||
+      typeof parsed.auto_prompt_shown_at_ms !== 'number' ||
+      typeof parsed.dismissed_at_ms !== 'number' ||
+      typeof parsed.opt_out_at_ms !== 'number' ||
+      typeof parsed.updated_at_ms !== 'number'
+    ) {
+      return empty_push_prompt_record(account_id, device_id);
+    }
+    return {
+      account_id,
+      device_id,
+      auto_prompt_shown_at_ms: parsed.auto_prompt_shown_at_ms,
+      dismissed_at_ms: parsed.dismissed_at_ms,
+      opt_out_at_ms: parsed.opt_out_at_ms,
+      updated_at_ms: parsed.updated_at_ms
+    };
+  } catch {
+    return empty_push_prompt_record(account_id, device_id);
+  }
+}
+
+/**
+ * Reads the local prompt/opt-out record for this account/device.
+ *
+ * @param account_id Account id.
+ * @param device_id Current device id.
+ * @returns Prompt record (zeroed when absent).
+ */
+export async function get_push_prompt_record(
+  account_id: number,
+  device_id: string
+): Promise<push_prompt_record> {
+  const database = await open_push_state_db();
+  const transaction = database.transaction(PUSH_META_STORE, 'readonly');
+  const done = transaction_done(transaction);
+  const request = transaction
+    .objectStore(PUSH_META_STORE)
+    .get(push_prompt_meta_key(account_id));
+  const [record] = await Promise.all([
+    request_to_promise(request) as Promise<push_meta_record | undefined>,
+    done
+  ]);
+  return parse_push_prompt_record(record?.value, account_id, device_id);
+}
+
+/**
+ * Writes a prompt/opt-out record.
+ *
+ * @param record Updated prompt record.
+ */
+async function write_push_prompt_record(
+  record: push_prompt_record
+): Promise<void> {
+  const database = await open_push_state_db();
+  const transaction = database.transaction(PUSH_META_STORE, 'readwrite');
+  const done = transaction_done(transaction);
+  const updated: push_prompt_record = {
+    ...record,
+    updated_at_ms: Date.now()
+  };
+  transaction.objectStore(PUSH_META_STORE).put({
+    key: push_prompt_meta_key(record.account_id),
+    value: JSON.stringify(updated)
+  } satisfies push_meta_record);
+  await done;
+}
+
+/**
+ * Atomically claims the one-time automatic prompt. Returns true only for the
+ * first caller (across tabs) when no prompt/dismissal/opt-out exists yet.
+ *
+ * @param account_id Account id.
+ * @param device_id Current device id.
+ * @returns True when the automatic prompt should open.
+ */
+export async function claim_push_auto_prompt(
+  account_id: number,
+  device_id: string
+): Promise<boolean> {
+  const database = await open_push_state_db();
+  const transaction = database.transaction(PUSH_META_STORE, 'readwrite');
+  const done = transaction_done(transaction);
+  const store = transaction.objectStore(PUSH_META_STORE);
+  const key = push_prompt_meta_key(account_id);
+  let existing: push_meta_record | undefined;
+  try {
+    existing = (await request_to_promise(
+      store.get(key)
+    )) as push_meta_record | undefined;
+  } catch (error) {
+    await done.catch(() => {});
+    throw error;
+  }
+  const record = parse_push_prompt_record(existing?.value, account_id, device_id);
+  if (
+    record.auto_prompt_shown_at_ms > 0 ||
+    record.dismissed_at_ms > 0 ||
+    record.opt_out_at_ms > 0
+  ) {
+    await done;
+    return false;
+  }
+  const now = Date.now();
+  record.auto_prompt_shown_at_ms = now;
+  record.updated_at_ms = now;
+  store.put({
+    key,
+    value: JSON.stringify(record)
+  } satisfies push_meta_record);
+  await done;
+  return true;
+}
+
+/**
+ * Records that the user dismissed the notification prompt ("Not now").
+ *
+ * @param account_id Account id.
+ * @param device_id Current device id.
+ */
+export async function mark_push_prompt_dismissed(
+  account_id: number,
+  device_id: string
+): Promise<void> {
+  const record = await get_push_prompt_record(account_id, device_id);
+  record.dismissed_at_ms = Date.now();
+  await write_push_prompt_record(record);
+}
+
+/**
+ * Records an explicit opt-out (Settings Disable) for this account/device.
+ *
+ * @param account_id Account id.
+ * @param device_id Current device id.
+ */
+export async function mark_push_opt_out(
+  account_id: number,
+  device_id: string
+): Promise<void> {
+  const record = await get_push_prompt_record(account_id, device_id);
+  record.opt_out_at_ms = Date.now();
+  await write_push_prompt_record(record);
+}
+
+/**
+ * Clears an explicit opt-out after a successful manual/prompt Enable.
+ *
+ * @param account_id Account id.
+ * @param device_id Current device id.
+ */
+export async function clear_push_opt_out(
+  account_id: number,
+  device_id: string
+): Promise<void> {
+  const record = await get_push_prompt_record(account_id, device_id);
+  if (record.opt_out_at_ms === 0) return;
+  record.opt_out_at_ms = 0;
+  await write_push_prompt_record(record);
 }

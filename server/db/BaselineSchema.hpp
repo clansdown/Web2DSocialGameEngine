@@ -736,6 +736,7 @@ CREATE TABLE IF NOT EXISTS rate_limit_timeouts (
 CREATE TABLE IF NOT EXISTS push_subscriptions (
     id TEXT PRIMARY KEY,
     account_id BIGINT NOT NULL,
+    device_id TEXT NOT NULL DEFAULT '',
     endpoint TEXT NOT NULL,
     p256dh TEXT NOT NULL,
     auth TEXT NOT NULL,
@@ -756,25 +757,32 @@ CREATE INDEX IF NOT EXISTS chat_push_account_idx ON push_subscriptions (account_
 CREATE INDEX IF NOT EXISTS push_subscriptions_active_idx
     ON push_subscriptions (account_id) WHERE pruned_at IS NULL;
 
-CREATE TABLE IF NOT EXISTS push_preferences (
-    character_id BIGINT PRIMARY KEY,
-    push_enabled INTEGER NOT NULL DEFAULT 1,
-    dm_from_friends INTEGER NOT NULL DEFAULT 1,
-    group_mentions INTEGER NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS push_device_preferences (
+    account_id BIGINT NOT NULL,
+    device_id TEXT NOT NULL,
+    include_body INTEGER NOT NULL DEFAULT 1,
+    updated_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, device_id)
 );
 
-CREATE TABLE IF NOT EXISTS push_account_preferences (
-    account_id BIGINT PRIMARY KEY,
-    include_body INTEGER NOT NULL DEFAULT 1,
-    updated_at BIGINT NOT NULL DEFAULT 0
+CREATE TABLE IF NOT EXISTS push_device_character_preferences (
+    account_id BIGINT NOT NULL,
+    device_id TEXT NOT NULL,
+    character_id BIGINT NOT NULL,
+    push_enabled INTEGER NOT NULL DEFAULT 1,
+    dm_from_friends INTEGER NOT NULL DEFAULT 1,
+    group_mentions INTEGER NOT NULL DEFAULT 0,
+    updated_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, device_id, character_id)
 );
 
 CREATE TABLE IF NOT EXISTS push_notification_preferences (
     account_id BIGINT NOT NULL,
+    device_id TEXT NOT NULL,
     kind TEXT NOT NULL,
     enabled INTEGER NOT NULL DEFAULT 1,
     updated_at BIGINT NOT NULL DEFAULT 0,
-    PRIMARY KEY (account_id, kind)
+    PRIMARY KEY (account_id, device_id, kind)
 );
 
 CREATE TABLE IF NOT EXISTS push_delivery_daily (
@@ -839,6 +847,43 @@ CREATE TABLE IF NOT EXISTS push_notification_preferences (
     enabled INTEGER NOT NULL DEFAULT 1,
     updated_at BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (account_id, kind)
+);
+)RAVENEST_SQL";
+
+inline constexpr const char* k_chat_migration_4 = R"RAVENEST_SQL(
+ALTER TABLE push_subscriptions
+    ADD COLUMN IF NOT EXISTS device_id TEXT NOT NULL DEFAULT '';
+
+DROP TABLE IF EXISTS push_preferences;
+DROP TABLE IF EXISTS push_account_preferences;
+DROP TABLE IF EXISTS push_notification_preferences;
+
+CREATE TABLE IF NOT EXISTS push_device_preferences (
+    account_id BIGINT NOT NULL,
+    device_id TEXT NOT NULL,
+    include_body INTEGER NOT NULL DEFAULT 1,
+    updated_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, device_id)
+);
+
+CREATE TABLE IF NOT EXISTS push_device_character_preferences (
+    account_id BIGINT NOT NULL,
+    device_id TEXT NOT NULL,
+    character_id BIGINT NOT NULL,
+    push_enabled INTEGER NOT NULL DEFAULT 1,
+    dm_from_friends INTEGER NOT NULL DEFAULT 1,
+    group_mentions INTEGER NOT NULL DEFAULT 0,
+    updated_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, device_id, character_id)
+);
+
+CREATE TABLE IF NOT EXISTS push_notification_preferences (
+    account_id BIGINT NOT NULL,
+    device_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    updated_at BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (account_id, device_id, kind)
 );
 )RAVENEST_SQL";
 

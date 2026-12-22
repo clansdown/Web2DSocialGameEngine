@@ -14,6 +14,7 @@
   import StoryText from './components/StoryText.svelte';
   import LetterOverlay from './components/LetterOverlay.svelte';
   import ReconnectOverlay from './components/ReconnectOverlay.svelte';
+  import NotificationPromptDialog from './components/NotificationPromptDialog.svelte';
   // MiniGameSelect is used internally by HubScreen
   import MiniGameContainer from './minigames/MiniGameContainer.svelte';
   import * as auth from './lib/auth';
@@ -26,6 +27,14 @@
   import type { EndMiniGameResponse } from './lib/api';
   import { handleError } from './lib/errors';
   import { request_push_sync, handle_push_subscription_changed } from './chat/push_lifecycle';
+  import {
+    push_hub_store,
+    push_prompt_open,
+    refresh_push_hub_state,
+    maybe_auto_open_push_prompt,
+    reset_push_hub_state,
+    dismiss_push_prompt
+  } from './chat/push_hub';
   import { clear_all_hub_attention, clear_hub_attention } from './lib/hub_attention';
   import { initialize_pwa } from './lib/pwa';
   import { register_app_service_worker } from './lib/service_worker';
@@ -38,6 +47,8 @@
   let last_push_account_id: number | null = null;
   let last_push_sync_account_id: number | null = null;
   let last_push_sync_character_id: number | null = null;
+  let last_hub_refresh_key = '';
+  let auto_prompt_attempt_key = '';
 
   // Mini-game launch is driven by the hash route (#/game/<game>/<level>)
   let gameRoute = $derived($route_store.type === 'game' ? $route_store : null);
@@ -458,6 +469,9 @@
     last_push_account_id = account?.id ?? null;
     last_push_sync_account_id = null;
     last_push_sync_character_id = null;
+    last_hub_refresh_key = '';
+    auto_prompt_attempt_key = '';
+    reset_push_hub_state();
     clear_hub_attention('settings');
     if (!account) clear_all_hub_attention();
   });
@@ -476,7 +490,63 @@
     }
     last_push_sync_account_id = $user.id;
     last_push_sync_character_id = $currentCharacter.id;
-    void request_push_sync($user.id, $currentCharacter.id).catch(() => {});
+    const account_id = $user.id;
+    const character_id = $currentCharacter.id;
+    void (async () => {
+      await request_push_sync(account_id, character_id).catch(() => {});
+      await refresh_push_hub_state(account_id, character_id);
+    })();
+  });
+
+  // Refresh the Hub notification state whenever the Hub route becomes visible.
+  // Leaving the Hub while the prompt dialog is open closes it as "Not now".
+  $effect(() => {
+    const is_hub = $route_store.type === 'hub';
+    if (!is_hub) {
+      last_hub_refresh_key = '';
+      auto_prompt_attempt_key = '';
+      if ($push_prompt_open && $user && $currentCharacter) {
+        void dismiss_push_prompt($user.id, $currentCharacter.id).catch(() => {});
+      }
+      return;
+    }
+    if (!initialized || !$user || !$currentCharacter) return;
+    const key = `${$user.id}:${$currentCharacter.id}`;
+    if (last_hub_refresh_key === key) return;
+    last_hub_refresh_key = key;
+    auto_prompt_attempt_key = '';
+    void refresh_push_hub_state($user.id, $currentCharacter.id);
+  });
+
+  // One-time automatic Hub prompt, gated on Hub visibility and no blocking
+  // overlay/flow. Notification permission is requested only from the dialog's
+  // Enable click, never from this effect.
+  $effect(() => {
+    if (!initialized || !$user || !$currentCharacter || !$playerGameState) return;
+    if ($route_store.type !== 'hub') return;
+    if (
+      needsAuth ||
+      showIntroOverlay ||
+      showLandPatent ||
+      showBaronyPatent ||
+      activeLetter ||
+      showBaronyList ||
+      showBaronyCreate
+    ) {
+      return;
+    }
+    const view = $push_hub_store;
+    if (
+      view.phase !== 'off_available' ||
+      !view.can_auto_prompt ||
+      !view.device_id
+    ) {
+      return;
+    }
+    const key = `${$user.id}:${$currentCharacter.id}:${view.device_id}`;
+    if (auto_prompt_attempt_key === key) return;
+    auto_prompt_attempt_key = key;
+    void maybe_auto_open_push_prompt($user.id, $currentCharacter.id);
   });
 
   onMount(async () => {
@@ -496,7 +566,11 @@
   onMount(() => {
     const on_service_worker_message = (event: MessageEvent): void => {
       if (event.data?.type === 'push-subscription-changed') {
-        handle_push_subscription_changed();
+        void handle_push_subscription_changed().then(() => {
+          if ($user && $currentCharacter) {
+            void refresh_push_hub_state($user.id, $currentCharacter.id);
+          }
+        });
       }
     };
     if ('serviceWorker' in navigator) {
@@ -512,6 +586,7 @@
 
 <ErrorDisplay />
 <ReconnectOverlay />
+<NotificationPromptDialog />
 
 {#if showIntroOverlay && $currentCharacter?.archetype}
   <StoryText overlay on_dismiss={handleIntroDismiss} text={introMarkdown} />

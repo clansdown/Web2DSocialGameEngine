@@ -60,6 +60,6 @@ newest first. Notifications persist until read.
 - A support-locked or socially restricted account can still read notifications.
 - Notifications never contain custom avatar keys or support free-text bodies.
 - Each notification kind may also produce one account Web Push, controlled by
-  the account-level `notification_types` preference in `getPushPreferences`.
+  the per-device `notification_types` preference in `getPushPreferences`.
 - `markNotificationRead` and `markAllNotificationsRead` update unread state.
 - See `docs/notifications.md` and `server/tables/notifications.md`.

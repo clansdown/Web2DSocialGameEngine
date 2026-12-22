@@ -16,6 +16,7 @@ namespace chat {
 // never persisted to PostgreSQL.
 struct push_subscription {
     std::string id;
+    std::string device_id;
     std::string endpoint;
     std::string p256dh;
     std::string auth;

@@ -138,15 +138,53 @@ CHAT_HANDLER(handleGetFriendPresence,
 // ── Web Push ─────────────────────────────────────────────────────────────────
 CHAT_HANDLER(handleGetPushConfig,
              chat::ChatService::instance().get_push_config(actor.character_id))
-CHAT_HANDLER(handleGetPushPreferences,
-             chat::ChatService::instance().get_push_preferences(actor.character_id))
+ApiResponse handleGetPushPreferences(GameConfigCache& config_cache,
+                                     const nlohmann::json& body,
+                                     const std::optional<std::string>& username,
+                                     const ClientInfo& client) {
+    (void)config_cache;
+    (void)client;
+    Actor actor = resolve_actor(body, username);
+    if (!actor.ok) return auth_error(actor, username.has_value());
+    std::string device_id;
+    std::string device_error;
+    if (!chat::parse_push_device_id(body, device_id, device_error)) {
+        ApiResponse response;
+        response.error = device_error;
+        return response;
+    }
+    return run([&]() -> json {
+        return chat::ChatService::instance().get_push_preferences(
+            actor.character_id, device_id);
+    });
+}
+
 CHAT_HANDLER(handleSubscribePush,
              chat::ChatService::instance().subscribe_push(actor.character_id, body))
 CHAT_HANDLER(handleUnsubscribePush,
              chat::ChatService::instance().unsubscribe_push(
                  actor.character_id, json_helpers::json_string_or_empty(body, "endpoint")))
-CHAT_HANDLER(handleSetPushPreferences,
-             chat::ChatService::instance().set_push_preferences(actor.character_id, body))
+
+ApiResponse handleSetPushPreferences(GameConfigCache& config_cache,
+                                     const nlohmann::json& body,
+                                     const std::optional<std::string>& username,
+                                     const ClientInfo& client) {
+    (void)config_cache;
+    (void)client;
+    Actor actor = resolve_actor(body, username);
+    if (!actor.ok) return auth_error(actor, username.has_value());
+    std::string device_id;
+    std::string device_error;
+    if (!chat::parse_push_device_id(body, device_id, device_error)) {
+        ApiResponse response;
+        response.error = device_error;
+        return response;
+    }
+    return run([&]() -> json {
+        return chat::ChatService::instance().set_push_preferences(
+            actor.character_id, device_id, body);
+    });
+}
 
 ApiResponse handleChatHeartbeat(GameConfigCache& config_cache, const nlohmann::json& body,
                                 const std::optional<std::string>& username,

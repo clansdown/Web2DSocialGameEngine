@@ -1,13 +1,15 @@
 /**
- * Web Push registration and device state. Subscriptions are keyed on the
- * account server-side; eligibility preferences are per character and the
- * message-preview toggle is account-wide. The browser owns
- * the actual subscription, so device status is always read from the browser
- * first and the server config only says whether push is available.
+ * Web Push registration and device state. Subscriptions and their push
+ * preferences are scoped per browser profile (device_id); subscriptions are
+ * still keyed on account+endpoint server-side so all characters of an account
+ * share one device subscription. The browser owns the actual subscription, so
+ * device status is always read from the browser first and the server config
+ * only says whether push is available.
  *
- * Device-local opt-in markers live in IndexedDB. A marker means "this account
- * explicitly enabled push on this browser profile"; it is not an authorization
- * source and it never roams across devices.
+ * Device-local opt-in markers and prompt/opt-out records live in IndexedDB.
+ * A marker means "this account explicitly enabled push on this browser
+ * profile"; it is not an authorization source and it never roams across
+ * devices.
  */
 import { getPushConfigRequest, subscribePushRequest, unsubscribePushRequest } from './chat_api';
 import type { push_config } from './chat_protocol';
@@ -17,11 +19,13 @@ import {
   register_app_service_worker
 } from '../lib/service_worker';
 import {
+  clear_push_opt_out,
   delete_pending_push_subscription,
   delete_pending_push_subscription_if_endpoint,
   delete_push_account_marker,
   get_push_account_marker,
   has_any_push_account_marker,
+  mark_push_opt_out,
   put_cached_vapid_public_key,
   put_push_account_marker,
   update_push_account_marker_if_exists
@@ -280,11 +284,12 @@ export async function get_push_status(
  *
  * Permission is requested before service-worker registration, subscription,
  * or network calls so Safari/iOS keeps the user activation. The caller must
- * have loaded the server config already; this avoids a network await between
- * the click and the permission prompt.
+ * have loaded the server config and device id already; this avoids a network
+ * or IndexedDB await between the click and the permission prompt.
  *
  * @param account_id Account id used for the device-local marker.
  * @param character_id Character used for authenticated API calls.
+ * @param device_id Stable device id scoping server preferences/subscription.
  * @param config Server push config with public key and key id.
  * @param options send_test defaults to true for explicit first-time enable.
  * @returns Updated device status.
@@ -293,6 +298,7 @@ export async function get_push_status(
 export async function enable_push(
   account_id: number,
   character_id: number,
+  device_id: string,
   config: push_config,
   options?: { send_test?: boolean }
 ): Promise<push_device_status> {
@@ -342,7 +348,7 @@ export async function enable_push(
     throw new Error('push_subscription_invalid');
   }
 
-  await subscribePushRequest(character_id, payload, {
+  await subscribePushRequest(character_id, device_id, payload, {
     send_test: options?.send_test ?? true
   });
   if (
@@ -370,6 +376,7 @@ export async function enable_push(
   } else {
     await put_push_account_marker(marker);
   }
+  await clear_push_opt_out(account_id, device_id).catch(() => {});
   await put_cached_vapid_public_key(config.public_key);
   await delete_pending_push_subscription_if_endpoint(payload.endpoint).catch(
     () => {}
@@ -395,10 +402,13 @@ export async function enable_push(
  * Disables push for this account on this browser.
  *
  * The server row is removed first. The browser subscription is only cancelled
- * when no other account marker remains on this device.
+ * when no other account marker remains on this device. A successful disable
+ * records an explicit opt-out so the Hub prompt/icon stay hidden until the user
+ * manually re-enables.
  *
  * @param account_id Account id used for the device-local marker.
  * @param character_id Character used for authenticated API calls.
+ * @param device_id Stable device id scoping server preferences/subscription.
  * @param config Optional already-loaded server config.
  * @returns Updated device status.
  * @throws Error when the server delete or local marker delete fails.
@@ -406,6 +416,7 @@ export async function enable_push(
 export async function disable_push(
   account_id: number,
   character_id: number,
+  device_id: string,
   config?: push_config
 ): Promise<push_device_status> {
   const registration = await get_app_service_worker_registration();
@@ -434,6 +445,7 @@ export async function disable_push(
     }
   }
 
+  await mark_push_opt_out(account_id, device_id);
   clear_hub_attention('settings');
   return get_push_status(account_id, character_id, config);
 }

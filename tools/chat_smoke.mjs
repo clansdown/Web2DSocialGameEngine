@@ -271,12 +271,17 @@ async function attach_secondary_character(account, tag) {
 
 const a = await make_user('alice');
 const b = await make_user('bob');
+const device_b = 'smoke-device-b-primary';
+const device_b_second = 'smoke-device-b-secondary';
+const device_a = 'smoke-device-a-primary';
+const device_c = 'smoke-device-c-primary';
 log(`accounts: alice=${a.character_id} bob=${b.character_id}`);
 
 // ── 0. Push preference defaults + partial update ────────────────────────────
 const prefs_default = data(await post('getPushPreferences', {
   auth: b.auth,
-  character_id: b.character_id
+  character_id: b.character_id,
+  device_id: device_b
 }));
 expect(
   prefs_default.push_enabled === true &&
@@ -300,6 +305,7 @@ expect(
 const prefs_types_on = data(await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   notification_types: { group_invite: true }
 }));
 const enabled_types_on = Object.fromEntries(
@@ -314,6 +320,7 @@ expect(
 const prefs_bad_notification_type = await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   notification_types: { not_a_kind: true }
 });
 expect(
@@ -324,6 +331,7 @@ expect(
 const prefs_group = data(await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   group_mentions: true
 }));
 expect(
@@ -337,6 +345,7 @@ expect(
 const prefs_body_off = data(await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   include_body: false
 }));
 expect(
@@ -349,6 +358,7 @@ expect(
 const prefs_push_off = data(await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   push_enabled: false
 }));
 expect(
@@ -360,7 +370,8 @@ expect(
 
 const prefs_empty = data(await post('setPushPreferences', {
   auth: b.auth,
-  character_id: b.character_id
+  character_id: b.character_id,
+  device_id: device_b
 }));
 expect(
   prefs_empty.push_enabled === false &&
@@ -372,6 +383,7 @@ expect(
 const prefs_unknown = await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   bogus: true
 });
 expect(prefs_unknown.error === 'unknown_field', `unknown field: ${JSON.stringify(prefs_unknown)}`);
@@ -379,6 +391,7 @@ expect(prefs_unknown.error === 'unknown_field', `unknown field: ${JSON.stringify
 const prefs_bad_type = await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   push_enabled: 1
 });
 expect(
@@ -389,6 +402,7 @@ expect(
 const prefs_restored = data(await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   push_enabled: true,
   dm_from_friends: true,
   group_mentions: false,
@@ -407,6 +421,96 @@ expect(
   `restore push preferences: ${JSON.stringify(prefs_restored)}`
 );
 log('push preferences: defaults, partial update, validation');
+
+const prefs_missing_device = await post('getPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id
+});
+expect(
+  prefs_missing_device.error === 'device_id_required',
+  `missing device_id error: ${JSON.stringify(prefs_missing_device)}`
+);
+const prefs_invalid_device = await post('getPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: 'bad id!'
+});
+expect(
+  prefs_invalid_device.error === 'invalid_device_id',
+  `invalid device_id error: ${JSON.stringify(prefs_invalid_device)}`
+);
+const missing_device_keys = make_push_subscription();
+const subscribe_missing_device = await post('subscribePush', {
+  auth: b.auth,
+  character_id: b.character_id,
+  endpoint: `http://127.0.0.1:${push_port}/push?missing_device=1`,
+  p256dh: missing_device_keys.p256dh,
+  auth: missing_device_keys.auth
+});
+expect(
+  subscribe_missing_device.error === 'device_id_required',
+  `subscribePush missing device_id: ${JSON.stringify(subscribe_missing_device)}`
+);
+
+// Per-device preference isolation: changing device_b_second must not affect
+// device_b's stored defaults.
+const prefs_second_default = data(await post('getPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: device_b_second
+}));
+expect(
+  prefs_second_default.push_enabled === true &&
+    prefs_second_default.include_body === true &&
+    prefs_second_default.group_mentions === false,
+  `second device defaults: ${JSON.stringify(prefs_second_default)}`
+);
+const prefs_second_changed = data(await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: device_b_second,
+  push_enabled: false,
+  include_body: false,
+  group_mentions: true,
+  notification_types: { friend_request: true }
+}));
+const second_types = Object.fromEntries(
+  prefs_second_changed.notification_types.map((entry) => [entry.kind, entry.enabled])
+);
+expect(
+  prefs_second_changed.push_enabled === false &&
+    prefs_second_changed.include_body === false &&
+    prefs_second_changed.group_mentions === true &&
+    second_types.friend_request === true &&
+    second_types.group_invite === false,
+  `second device prefs: ${JSON.stringify(prefs_second_changed)}`
+);
+const prefs_primary_after_second = data(await post('getPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: device_b
+}));
+expect(
+  prefs_primary_after_second.push_enabled === true &&
+    prefs_primary_after_second.include_body === true &&
+    prefs_primary_after_second.group_mentions === false &&
+    prefs_primary_after_second.notification_types.find(
+      (entry) => entry.kind === 'friend_request'
+    ).enabled === false,
+  `device isolation failed: ${JSON.stringify(prefs_primary_after_second)}`
+);
+// Restore the second device to defaults so later delivery cases are clear.
+await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: device_b_second,
+  push_enabled: true,
+  dm_from_friends: true,
+  group_mentions: false,
+  include_body: true,
+  notification_types: { friend_request: false }
+});
+log('push preferences are device-scoped and device_id validated');
 
 
 // ── 1. Direct chat: open → send → poll → getMessages ────────────────────────
@@ -492,6 +596,7 @@ for (const endpoint of invalid_endpoints) {
   const rejected = await post('subscribePush', {
     auth: b.auth,
     character_id: b.character_id,
+    device_id: device_b,
     endpoint,
     p256dh: push_subscription.p256dh,
     auth: push_subscription.auth
@@ -506,6 +611,7 @@ log('unsafe push endpoints rejected');
 const subscribed = data(await post('subscribePush', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   endpoint: `http://127.0.0.1:${push_port}/push`,
   p256dh: push_subscription.p256dh,
   auth: push_subscription.auth,
@@ -538,6 +644,7 @@ const no_test_subscription = make_push_subscription();
 const noTestSubscribed = data(await post('subscribePush', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   endpoint: no_test_endpoint,
   p256dh: no_test_subscription.p256dh,
   auth: no_test_subscription.auth,
@@ -560,6 +667,7 @@ log('send_test:false skipped the test ping');
 await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   push_enabled: false
 });
 push_requests.length = 0;
@@ -576,6 +684,7 @@ expect(disabled_push_count === 0, `push_enabled=false produced ${disabled_push_c
 await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   push_enabled: true
 });
 log('push_enabled=false suppressed push');
@@ -628,6 +737,79 @@ expect(
 expect(delivered_push.body.length > 0, 'push body was empty');
 log('unmuted chat delivered one VAPID push');
 
+// Per-device delivery: a second device on the same account has independent
+// preferences. Disabling push on device two suppresses only that device.
+const second_device_endpoint = `http://127.0.0.1:${push_port}/push?device_second=1`;
+const second_device_subscription = make_push_subscription();
+const secondDeviceSubscribed = data(await post('subscribePush', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: device_b_second,
+  endpoint: second_device_endpoint,
+  p256dh: second_device_subscription.p256dh,
+  auth: second_device_subscription.auth,
+  send_test: false
+}));
+expect(
+  secondDeviceSubscribed.subscribed === true,
+  `second device subscribe: ${JSON.stringify(secondDeviceSubscribed)}`
+);
+await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: device_b_second,
+  push_enabled: false
+});
+push_requests.length = 0;
+await pace();
+const deviceScopedSend = data(await post('sendChatMessage', {
+  auth: a.auth,
+  character_id: a.character_id,
+  chat_id: dm,
+  body: 'device scoped push probe'
+}));
+expect(deviceScopedSend.id, `device-scoped probe send: ${JSON.stringify(deviceScopedSend)}`);
+const primaryDeviceCount = await wait_for_push_count_for('/push', 1, 2000);
+const secondDeviceCount = await wait_for_push_count_for('/push?device_second=1', 0, 300);
+expect(primaryDeviceCount === 1, `primary device got ${primaryDeviceCount} pushes`);
+expect(secondDeviceCount === 0, `disabled second device got ${secondDeviceCount} pushes`);
+
+// Re-enable device two with preview off; both devices receive independently.
+await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: device_b_second,
+  push_enabled: true,
+  include_body: false
+});
+push_requests.length = 0;
+await pace();
+const bothDevicesSend = data(await post('sendChatMessage', {
+  auth: a.auth,
+  character_id: a.character_id,
+  chat_id: dm,
+  body: 'two device push probe'
+}));
+expect(bothDevicesSend.id, `both-devices probe send: ${JSON.stringify(bothDevicesSend)}`);
+const bothPrimaryCount = await wait_for_push_count_for('/push', 1, 2000);
+const bothSecondCount = await wait_for_push_count_for('/push?device_second=1', 1, 2000);
+expect(bothPrimaryCount === 1, `primary device got ${bothPrimaryCount} pushes`);
+expect(bothSecondCount === 1, `second device got ${bothSecondCount} pushes`);
+await post('unsubscribePush', {
+  auth: b.auth,
+  character_id: b.character_id,
+  endpoint: second_device_endpoint
+});
+await post('setPushPreferences', {
+  auth: b.auth,
+  character_id: b.character_id,
+  device_id: device_b_second,
+  push_enabled: true,
+  include_body: true
+});
+push_requests.length = 0;
+log('per-device push eligibility/preview routing ok');
+
 // The send path must not wait for a slow push service. The delayed endpoint is
 // a second account subscription, so the message produces one immediate and one
 // delayed request.
@@ -637,6 +819,7 @@ const delayed_subscription = make_push_subscription();
 const delayedSubscribed = data(await post('subscribePush', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   endpoint: delayed_endpoint,
   p256dh: delayed_subscription.p256dh,
   auth: delayed_subscription.auth,
@@ -712,6 +895,7 @@ const retry_subscription = make_push_subscription();
 const retrySubscribed = data(await post('subscribePush', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   endpoint: retry_endpoint,
   p256dh: retry_subscription.p256dh,
   auth: retry_subscription.auth,
@@ -753,6 +937,7 @@ const gone_subscription = make_push_subscription();
 const goneSubscribed = data(await post('subscribePush', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   endpoint: gone_endpoint,
   p256dh: gone_subscription.p256dh,
   auth: gone_subscription.auth,
@@ -856,6 +1041,7 @@ const dedupe_c_subscription = make_push_subscription();
 const dedupe_a_sub = data(await post('subscribePush', {
   auth: a.auth,
   character_id: a.character_id,
+  device_id: device_a,
   endpoint: dedupe_a_endpoint,
   p256dh: dedupe_a_subscription.p256dh,
   auth: dedupe_a_subscription.auth,
@@ -864,6 +1050,7 @@ const dedupe_a_sub = data(await post('subscribePush', {
 const dedupe_c_sub = data(await post('subscribePush', {
   auth: c.auth,
   character_id: c.character_id,
+  device_id: device_c,
   endpoint: dedupe_c_endpoint,
   p256dh: dedupe_c_subscription.p256dh,
   auth: dedupe_c_subscription.auth,
@@ -926,6 +1113,7 @@ for (const character_id of [a.character_id, a2.character_id]) {
   await post('setPushPreferences', {
     auth: a.auth,
     character_id,
+    device_id: device_a,
     group_mentions: true
   });
 }
@@ -991,6 +1179,7 @@ const account_push_subscription = make_push_subscription();
 const account_push_subscribed = data(await post('subscribePush', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   endpoint: mock_endpoint,
   p256dh: account_push_subscription.p256dh,
   auth: account_push_subscription.auth,
@@ -1003,6 +1192,7 @@ expect(
 await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   notification_types: { friend_request: true }
 });
 push_requests.length = 0;
@@ -1034,6 +1224,7 @@ expect(group_id, `createGroupChat: ${JSON.stringify(group)}`);
 await post('setPushPreferences', {
   auth: b.auth,
   character_id: b.character_id,
+  device_id: device_b,
   notification_types: { group_invite: true }
 });
 push_requests.length = 0;

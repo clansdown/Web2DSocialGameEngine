@@ -321,17 +321,25 @@ export function getPushConfigRequest(character_id: number): Promise<push_config>
   return authenticatedPost<push_config>('getPushConfig', { character_id });
 }
 
-export function getPushPreferencesRequest(character_id: number): Promise<push_preferences> {
-  return authenticatedPost<push_preferences>('getPushPreferences', { character_id });
+export function getPushPreferencesRequest(
+  character_id: number,
+  device_id: string
+): Promise<push_preferences> {
+  return authenticatedPost<push_preferences>('getPushPreferences', {
+    character_id,
+    device_id
+  });
 }
 
 export function subscribePushRequest(
   character_id: number,
+  device_id: string,
   subscription: { endpoint: string; p256dh: string; auth: string },
   options: { send_test?: boolean } = {}
 ): Promise<push_subscription_result> {
   return authenticatedPost<push_subscription_result>('subscribePush', {
     character_id,
+    device_id,
     ...subscription,
     send_test: options.send_test ?? false
   });
@@ -349,7 +357,12 @@ export function unsubscribePushRequest(
 
 export function setPushPreferencesRequest(
   character_id: number,
+  device_id: string,
   prefs: push_preferences_patch
 ): Promise<push_preferences> {
-  return authenticatedPost<push_preferences>('setPushPreferences', { character_id, ...prefs });
+  return authenticatedPost<push_preferences>('setPushPreferences', {
+    character_id,
+    device_id,
+    ...prefs
+  });
 }

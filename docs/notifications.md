@@ -29,12 +29,16 @@ belong in support tickets.
   reversal of a moderation action, group invitations, and friend requests.
 - Reversal notifications link to the compensating journal entry and the support
   surface.
-- Every inbox item may also produce one account Web Push. The type registry
-  controls the default; `group_invite` and `friend_request` default off. Support
-  replies/tickets push generic copy and never include the ticket subject or body.
-  Player messages to staff never create notifications or pushes.
-- Account push is suppressed only when every character has notifications off;
-  it is not gated by the chat-only `include_body` preview setting.
+- Every inbox item may also produce one account Web Push per active device. The
+  type registry controls the default; `group_invite` and `friend_request`
+  default off. Support replies/tickets push generic copy and never include the
+  ticket subject or body. Player messages to staff never create notifications or
+  pushes.
+- Push preferences are per device (account+device, plus character for chat
+  eligibility). Account push is suppressed for a device when its kind is off or
+  every character has notifications off on that device; it is not gated by the
+  chat-only `include_body` preview setting. Inbox rows are unaffected by push
+  preferences.
 
 ## Text ids
 

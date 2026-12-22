@@ -59,7 +59,7 @@ Chat follows `docs/minor_content_visibility.md`:
 - Barony chat titles come from the barony's safe/custom identity, never from
   the raw `chats.name` column.
 - Hidden custom messages do not create an unread badge because
-  `apply_unread` / `collect_eligible_push_recipients` use the same visibility
+  `apply_unread` / `collect_chat_push_candidates` use the same visibility
   decision.
 - `requestTranslations` ignores safe messages (server text) and custom messages
   for a minor viewer.
@@ -162,20 +162,20 @@ The encrypted payload is a JSON envelope (`title`, `body`, `summary`,
 `timestamp`, `preview_enabled`, `url`). Direct-chat titles use the sender's
 viewer-relative name; group titles use the chat name; barony/dukedom titles use
 the same viewer-relative projection as the chat list, so minors never receive the
-custom honor name. The representative character is the lowest-id eligible
-character whose source language is enabled, so title/body and translation are
-resolved once per account.
+custom honor name. The representative character is chosen per active
+subscription/device as the lowest-id eligible character whose source language is
+enabled, so title/body and translation are resolved per device.
 
-`include_body` is account-wide and defaults on. When off, the payload body is the
-localized `push_body_hidden` text, `preview_enabled` is false, and no message
-text is serialized or translated for push. The service worker aggregates one
-notification per chat and deep-links to the exact message.
+`include_body` is per device and defaults on. When off for a device, that device's
+payload body is the localized `push_body_hidden` text, `preview_enabled` is
+false, and no message text is serialized or translated for it. The service worker
+aggregates one notification per chat and deep-links to the exact message.
 
 Separately, every `ravenest_staff.notifications` row may produce one
-account-notification push. Account-level `notification_types` controls each kind;
-`group_invite` and `friend_request` default off. Account push is eligible when at
-least one character has `push_enabled = 1`, and it ignores the chat-only
-`include_body` setting. Support replies/tickets use generic copy; player messages
+account-notification push. Per-device `notification_types` controls each kind;
+`group_invite` and `friend_request` default off. Per-device account push is
+eligible when at least one character has `push_enabled = 1` on that device, and
+it ignores the chat-only `include_body` setting. Support replies/tickets use generic copy; player messages
 to staff never create notifications or pushes. Group invites and friend requests
 now create inbox notification kinds and route to `#/activity/chat`.
 
@@ -190,10 +190,10 @@ Setup, key generation, multi-server consistency, and the deploy gate are in
 `server/docs/web_push.md`. Server config/content deploys run
 `tools/check_push_config.py --require-keys` and refuse a missing or invalid
 `game/config/push.json` before any remote write. The chat-mute check is enforced
-in `collect_eligible_push_recipients` (not only unread accounting), matching
-`api/setChatSettings.md`. Per-character push preferences are read there and
-exposed through `getPushPreferences` / `setPushPreferences` in the account
-settings panel.
+in `collect_chat_push_candidates` / `candidate_allowed_for_device_prefs` (not
+only unread accounting), matching `api/setChatSettings.md`. Per-device/per-character push preferences are read
+there and exposed through `getPushPreferences` / `setPushPreferences` in the
+account settings panel; per-chat mute/notify level stays character-wide.
 
 ## Moderation, staff, and admin
 

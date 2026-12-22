@@ -102,6 +102,11 @@ new repositories should target `db::connection_like` / `db::query_executor`.
   failure/tombstone columns, and daily delivery statistics.
 - `chat` migration `0003` adds account-level per-kind notification push
   preferences (`push_notification_preferences`).
+- `chat` migration `0004` replaces the shared push preference tables with
+  per-device tables (`push_device_preferences`,
+  `push_device_character_preferences`, device-scoped
+  `push_notification_preferences`) and adds `push_subscriptions.device_id`;
+  legacy preference rows are dropped (no data transition).
 - Future changes append a new numbered schema/runner step; do not edit an applied baseline in production.
 - There is **no SQLite data migration**. Existing SQLite files are abandoned.
 
