@@ -664,26 +664,19 @@ export async function getRegistrationConfigRequest(): Promise<registration_confi
 
 /**
  * Fetches character data from the server by character ID.
- * Requires authentication via username and session token.
+ * Requires authentication.
  * 
  * @param characterId - Unique identifier of the character to fetch
- * @param auth - Authentication object with username and token
  * @returns Promise<Character> - Character data from server
  * 
  * Usage: Used when loading character details for game play
  */
 export async function getCharacterRequest(
-  characterId: number,
-  auth: { username: string; token: string }
+  characterId: number
 ): Promise<Character> {
-  const res = await apiPost<Character>('getCharacter', {
+  return await authenticatedPost<Character>('getCharacter', {
     character_id: characterId
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as Character;
+  });
 }
 
 /** Partial character-name update used by the Profile activity. */
@@ -1095,7 +1088,6 @@ export type TDRoundResponse = TDRoundKickoffResponse | TDRoundCompleteResponse;
  * Retrieves mini-game configuration data.
  *
  * @param miniGame - Optional mini-game name to filter (returns all if omitted)
- * @param auth - Authentication object with username and token
  * @returns Promise<Record<string, MiniGameConfig>> - Mini-game configurations keyed by name
  *
  * Usage: Called to populate the mini-game selection screen with descriptions
@@ -1238,25 +1230,18 @@ export async function getUITexturesRequest(componentId: string): Promise<UITextu
  *
  * @param characterId - ID of the character to update
  * @param archetype - The archetype to set ('wolf_warden' or 'assarter')
- * @param auth - Authentication object with username and token
  * @returns Promise<Character> - Updated character data with archetype set
  *
  * Usage: Called when player confirms their starting path in PathSelect
  */
 export async function setCharacterArchetypeRequest(
   characterId: number,
-  archetype: string,
-  auth: { username: string; token: string }
+  archetype: string
 ): Promise<Character> {
-  const res = await apiPost<Character>('setCharacterArchetype', {
+  return await authenticatedPost<Character>('setCharacterArchetype', {
     character_id: characterId,
     archetype
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as Character;
+  });
 }
 
 export interface SwitchInitialCampaignResponse {
@@ -1296,25 +1281,18 @@ export async function switchInitialCampaignRequest(
  *
  * @param characterId - ID of the character to update
  * @param sex - 'male' or 'female'
- * @param auth - Authentication object with username and token
  * @returns Promise<Character> - Updated character data with sex set
  *
  * Usage: Called from SexSelect component when player chooses their sex
  */
 export async function setCharacterSexRequest(
   characterId: number,
-  sex: string,
-  auth: { username: string; token: string }
+  sex: string
 ): Promise<Character> {
-  const res = await apiPost<Character>('setCharacterSex', {
+  return await authenticatedPost<Character>('setCharacterSex', {
     character_id: characterId,
     sex
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as Character;
+  });
 }
 
 // ── Barony API types ──────────────────────────────────────────────
@@ -1558,23 +1536,13 @@ export interface StartBaronTrackResponse {
  * Fetches all available baronies from the server.
  * Requires authentication.
  *
- * @param auth - Authentication object with username and token
  * @returns Promise<BaronyInfo[]> - List of baronies
  *
  * Usage: Called to populate the barony selection screen
  */
-export async function getBaroniesRequest(
-  auth: { username: string; token: string }
-): Promise<BaronyInfo[]> {
-  const res = await apiPost<{ baronies: BaronyInfo[] }>('getBaronies', {}, {
-    username: auth.username,
-    token: auth.token
-  });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return (res.data as { baronies: BaronyInfo[] }).baronies;
+export async function getBaroniesRequest(): Promise<BaronyInfo[]> {
+  const data = await authenticatedPost<{ baronies: BaronyInfo[] }>('getBaronies', {});
+  return data.baronies;
 }
 
 /**
@@ -1582,25 +1550,18 @@ export async function getBaroniesRequest(
  *
  * @param characterId - Character to join with
  * @param baronyId - Barony to join
- * @param auth - Authentication object with username and token
  * @returns Promise<JoinBaronyResponse> - New fiefdom and phase info
  *
  * Usage: Called from BaronyJoin screen
  */
 export async function joinBaronyRequest(
   characterId: number,
-  baronyId: number,
-  auth: { username: string; token: string }
+  baronyId: number
 ): Promise<JoinBaronyResponse> {
-  const res = await apiPost<JoinBaronyResponse>('joinBarony', {
+  return await authenticatedPost<JoinBaronyResponse>('joinBarony', {
     character_id: characterId,
     barony_id: baronyId
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as JoinBaronyResponse;
+  });
 }
 
 /**
@@ -1610,7 +1571,6 @@ export async function joinBaronyRequest(
  * @param characterId - Character to create the barony for
  * @param name - Barony name (must be unique)
  * @param description - Optional description
- * @param auth - Authentication object with username and token
  * @returns Promise<CreateBaronyResponse> - New barony and fiefdom info
  *
  * Usage: Called from the barony creation form after baron track completion
@@ -1621,22 +1581,16 @@ export async function createBaronyRequest(
   safe_tag_ids: string[],
   name: string,
   description: string,
-  accepts_minors: boolean,
-  auth: { username: string; token: string }
+  accepts_minors: boolean
 ): Promise<CreateBaronyResponse> {
-  const res = await apiPost<CreateBaronyResponse>('createBarony', {
+  return await authenticatedPost<CreateBaronyResponse>('createBarony', {
     character_id: characterId,
     safe_name_id,
     safe_tag_ids,
     name,
     description,
     accepts_minors
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as CreateBaronyResponse;
+  });
 }
 
 /**
@@ -1644,28 +1598,21 @@ export async function createBaronyRequest(
  * Accepts fiefdom_id or character_id to look up the fiefdom.
  *
  * @param params - fiefdom_id (direct) or character_id (lookup by owner)
- * @param auth - Authentication object with username and token
  * @returns Promise<FiefdomResponse> - Fiefdom data
  *
  * Usage: Called when opening the manor view
  */
 export async function getFiefdomRequest(
-  params: { fiefdom_id?: number; character_id?: number },
-  auth: { username: string; token: string }
+  params: { fiefdom_id?: number; character_id?: number }
 ): Promise<FiefdomResponse> {
-  const res = await apiPost<FiefdomResponse>('getFiefdom', {
+  return await authenticatedPost<FiefdomResponse>('getFiefdom', {
     fiefdom_id: params.fiefdom_id || 0,
     character_id: params.character_id || 0,
     include_buildings: true,
     include_officials: true,
     include_heroes: true,
     include_combatants: true
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as FiefdomResponse;
+  });
 }
 
 /**
@@ -1674,84 +1621,61 @@ export async function getFiefdomRequest(
  * resolves everything through the translation system.
  *
  * @param params - fiefdom_id (direct) or character_id (lookup by owner)
- * @param auth - Authentication object with username and token
  * @returns Promise<ReeveReport> - Overview sections + one recommendation
  *
  * Usage: Called when the manor's Reeve panel opens or refreshes
  */
 export async function getReeveReportRequest(
-  params: { fiefdom_id?: number; character_id?: number },
-  auth: { username: string; token: string }
+  params: { fiefdom_id?: number; character_id?: number }
 ): Promise<ReeveReport> {
-  const res = await apiPost<ReeveReport>('getReeveReport', {
+  const data = await authenticatedPost<ReeveReport>('getReeveReport', {
     fiefdom_id: params.fiefdom_id || 0,
     character_id: params.character_id || 0
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  if (res.needs_auth || res.auth_failed) {
-    throw new Error('Authentication required');
-  }
-  if (!res.data || !(res.data as ReeveReport).advisor) {
+  });
+  if (!data || !data.advisor) {
     throw new Error('Malformed Reeve report');
   }
-  return res.data as ReeveReport;
+  return data;
 }
 
 /**
  * Builds a building in a fiefdom via the /api/Build endpoint.
  *
  * @param params - Build parameters (fiefdom_id, building_type, x, y)
- * @param auth - Authentication object with username and token
  * @returns Promise<BuildResponse> - Building creation response
  *
  * Usage: Called when placing a building on the manor
  */
 export async function buildRequest(
-  params: { fiefdom_id: number; building_type: string; x: number; y: number; character_id: number },
-  auth: { username: string; token: string }
+  params: { fiefdom_id: number; building_type: string; x: number; y: number; character_id: number }
 ): Promise<BuildResponse> {
-  const res = await apiPost<BuildResponse>('Build', {
+  return await authenticatedPost<BuildResponse>('Build', {
     action: 'create',
     fiefdom_id: params.fiefdom_id,
     building_type: params.building_type,
     x: params.x,
     y: params.y,
     character_id: params.character_id
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as BuildResponse;
+  });
 }
 
 /**
  * Upgrades a building to its next level via /api/Build (action 'upgrade').
  *
  * @param params - fiefdom_id, building_id, character_id
- * @param auth - Authentication object with username and token
  * @returns Promise<BuildResponse> - Upgrade response (cost, upgrade_to_level)
  *
  * Usage: Called from the manor building info card
  */
 export async function upgradeBuildingRequest(
-  params: { fiefdom_id: number; building_id: number; character_id: number },
-  auth: { username: string; token: string }
+  params: { fiefdom_id: number; building_id: number; character_id: number }
 ): Promise<BuildResponse> {
-  const res = await apiPost<BuildResponse>('Build', {
+  return await authenticatedPost<BuildResponse>('Build', {
     action: 'upgrade',
     fiefdom_id: params.fiefdom_id,
     building_id: params.building_id,
     character_id: params.character_id
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as BuildResponse;
+  });
 }
 
 /**
@@ -1760,26 +1684,19 @@ export async function upgradeBuildingRequest(
  * cost); the old building's row is transformed in place to the successor.
  *
  * @param params - fiefdom_id, building_id, character_id
- * @param auth - Authentication object with username and token
  * @returns Promise<BuildResponse> - Convert response (building_type, level)
  *
  * Usage: Called from the manor building info card's "Convert to <next>" button
  */
 export async function convertBuildingRequest(
-  params: { fiefdom_id: number; building_id: number; character_id: number },
-  auth: { username: string; token: string }
+  params: { fiefdom_id: number; building_id: number; character_id: number }
 ): Promise<BuildResponse> {
-  const res = await apiPost<BuildResponse>('Build', {
+  return await authenticatedPost<BuildResponse>('Build', {
     action: 'convert',
     fiefdom_id: params.fiefdom_id,
     building_id: params.building_id,
     character_id: params.character_id
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as BuildResponse;
+  });
 }
 
 /**
@@ -1787,26 +1704,19 @@ export async function convertBuildingRequest(
  * its cumulative cost.
  *
  * @param params - fiefdom_id, building_id, character_id
- * @param auth - Authentication object with username and token
  * @returns Promise<BuildResponse> - Demolish response (refund)
  *
  * Usage: Called from the manor building info card
  */
 export async function demolishBuildingRequest(
-  params: { fiefdom_id: number; building_id: number; character_id: number },
-  auth: { username: string; token: string }
+  params: { fiefdom_id: number; building_id: number; character_id: number }
 ): Promise<BuildResponse> {
-  const res = await apiPost<BuildResponse>('Build', {
+  return await authenticatedPost<BuildResponse>('Build', {
     action: 'demolish',
     fiefdom_id: params.fiefdom_id,
     building_id: params.building_id,
     character_id: params.character_id
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as BuildResponse;
+  });
 }
 
 /**
@@ -1814,54 +1724,40 @@ export async function demolishBuildingRequest(
  * of the current level's cost.
  *
  * @param params - fiefdom_id, building_id, x, y, character_id
- * @param auth - Authentication object with username and token
  * @returns Promise<BuildResponse> - Move response (new_x, new_y, cost)
  *
  * Usage: Called from the manor building info card
  */
 export async function moveBuildingRequest(
-  params: { fiefdom_id: number; building_id: number; x: number; y: number; character_id: number },
-  auth: { username: string; token: string }
+  params: { fiefdom_id: number; building_id: number; x: number; y: number; character_id: number }
 ): Promise<BuildResponse> {
-  const res = await apiPost<BuildResponse>('Build', {
+  return await authenticatedPost<BuildResponse>('Build', {
     action: 'move',
     fiefdom_id: params.fiefdom_id,
     building_id: params.building_id,
     x: params.x,
     y: params.y,
     character_id: params.character_id
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as BuildResponse;
+  });
 }
 
 /**
  * Upgrades a mill pond's type (earthen → timber → stone) via /api/Build.
  *
  * @param params - fiefdom_id, building_id, character_id
- * @param auth - Authentication object with username and token
  * @returns Promise<BuildResponse> - Pond type upgrade response (pond_type)
  *
  * Usage: Called from the manor building info card for a mill_pond
  */
 export async function upgradePondTypeRequest(
-  params: { fiefdom_id: number; building_id: number; character_id: number },
-  auth: { username: string; token: string }
+  params: { fiefdom_id: number; building_id: number; character_id: number }
 ): Promise<BuildResponse> {
-  const res = await apiPost<BuildResponse>('Build', {
+  return await authenticatedPost<BuildResponse>('Build', {
     action: 'upgrade_pond_type',
     fiefdom_id: params.fiefdom_id,
     building_id: params.building_id,
     character_id: params.character_id
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as BuildResponse;
+  });
 }
 
 /**
@@ -1870,7 +1766,6 @@ export async function upgradePondTypeRequest(
  * @param fiefdomId - Fiefdom ID
  * @param resource - Resource name (e.g., "steel", "wood")
  * @param autoImport - Whether to auto-import this resource
- * @param auth - Authentication object with username and token
  * @returns Promise<SetFiefdomImportResponse> - Updated import settings
  *
  * Usage: Called from the manor economy panel
@@ -1878,19 +1773,13 @@ export async function upgradePondTypeRequest(
 export async function setFiefdomImportRequest(
   fiefdomId: number,
   resource: string,
-  autoImport: boolean,
-  auth: { username: string; token: string }
+  autoImport: boolean
 ): Promise<SetFiefdomImportResponse> {
-  const res = await apiPost<SetFiefdomImportResponse>('setFiefdomImport', {
+  return await authenticatedPost<SetFiefdomImportResponse>('setFiefdomImport', {
     fiefdom_id: fiefdomId,
     resource,
     auto_import: autoImport
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as SetFiefdomImportResponse;
+  });
 }
 
 export interface SetFiefdomReserveResponse {
@@ -1904,7 +1793,6 @@ export interface SetFiefdomReserveResponse {
  * @param fiefdomId - Fiefdom ID
  * @param resource - Resource name (e.g., "grain", "ironwork")
  * @param reserve - Minimum amount to keep in stock (0 sells all excess)
- * @param auth - Authentication object with username and token
  * @returns Promise<SetFiefdomReserveResponse> - Updated reserve settings
  *
  * Usage: Called from the manor economy panel
@@ -1912,19 +1800,13 @@ export interface SetFiefdomReserveResponse {
 export async function setFiefdomReserveRequest(
   fiefdomId: number,
   resource: string,
-  reserve: number,
-  auth: { username: string; token: string }
+  reserve: number
 ): Promise<SetFiefdomReserveResponse> {
-  const res = await apiPost<SetFiefdomReserveResponse>('setFiefdomReserve', {
+  return await authenticatedPost<SetFiefdomReserveResponse>('setFiefdomReserve', {
     fiefdom_id: fiefdomId,
     resource,
     reserve
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as SetFiefdomReserveResponse;
+  });
 }
 
 export interface SetBuildingOutputRateResponse {
@@ -1939,7 +1821,6 @@ export interface SetBuildingOutputRateResponse {
  * @param buildingId - Building instance ID
  * @param output - Output resource name (e.g., "fancy_ironwork")
  * @param rate - Utilization 0..1 (0 = off, 1 = full)
- * @param auth - Authentication object with username and token
  * @returns Promise<SetBuildingOutputRateResponse> - Updated per-output rates
  *
  * Usage: Called from the manor production panel
@@ -1947,19 +1828,13 @@ export interface SetBuildingOutputRateResponse {
 export async function setBuildingOutputRateRequest(
   buildingId: number,
   output: string,
-  rate: number,
-  auth: { username: string; token: string }
+  rate: number
 ): Promise<SetBuildingOutputRateResponse> {
-  const res = await apiPost<SetBuildingOutputRateResponse>('setBuildingOutputRate', {
+  return await authenticatedPost<SetBuildingOutputRateResponse>('setBuildingOutputRate', {
     building_id: buildingId,
     output,
     rate
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as SetBuildingOutputRateResponse;
+  });
 }
 
 /**
@@ -1969,7 +1844,6 @@ export async function setBuildingOutputRateRequest(
  *
  * @param characterId - Character to start the baron track for
  * @param honorName - The aspiring barony's honor name (required, <= 64 chars)
- * @param auth - Authentication object with username and token
  * @returns Promise<StartBaronTrackResponse> - Updated game phase and honor name
  *
  * Usage: Called from LandPatentPanel when player chooses to start their own barony
@@ -1977,19 +1851,13 @@ export async function setBuildingOutputRateRequest(
 export async function startBaronTrackRequest(
   characterId: number,
   safeBaronyNameId: string,
-  honorName: string,
-  auth: { username: string; token: string }
+  honorName: string
 ): Promise<StartBaronTrackResponse> {
-  const res = await apiPost<StartBaronTrackResponse>('startBaronTrack', {
+  return await authenticatedPost<StartBaronTrackResponse>('startBaronTrack', {
     character_id: characterId,
     safe_barony_name_id: safeBaronyNameId,
     honor_name: honorName
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as StartBaronTrackResponse;
+  });
 }
 
 /** Response from foundFreehold: the unattached manor's id and new phase. */
@@ -2005,23 +1873,16 @@ export interface FoundFreeholdResponse {
  * changes (joining or founding a barony reuses it).
  *
  * @param characterId - Character founding the freehold
- * @param auth - Authentication object with username and token
  * @returns Promise<FoundFreeholdResponse> - New fiefdom id and phase
  *
  * Usage: Called from LandPatentPanel's freehold option
  */
 export async function foundFreeholdRequest(
-  characterId: number,
-  auth: { username: string; token: string }
+  characterId: number
 ): Promise<FoundFreeholdResponse> {
-  const res = await apiPost<FoundFreeholdResponse>('foundFreehold', {
+  return await authenticatedPost<FoundFreeholdResponse>('foundFreehold', {
     character_id: characterId
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as FoundFreeholdResponse;
+  });
 }
 
 /** Response from leaveBarony: the new phase (freehold or freehold_qualified). */
@@ -2037,27 +1898,19 @@ export interface LeaveBaronyResponse {
  *
  * @param characterId - Character leaving
  * @param successorCharacterId - New baron when the leaver is the founder (optional)
- * @param auth - Authentication object with username and token
  * @returns Promise<LeaveBaronyResponse> - New phase
  *
  * Usage: Called from the Barony panel's Leave action
  */
 export async function leaveBaronyRequest(
   characterId: number,
-  successorCharacterId: number | null,
-  auth: { username: string; token: string }
+  successorCharacterId: number | null
 ): Promise<LeaveBaronyResponse> {
   const body: Record<string, unknown> = { character_id: characterId };
   if (successorCharacterId !== null) {
     body.successor_character_id = successorCharacterId;
   }
-  const res = await apiPost<LeaveBaronyResponse>('leaveBarony', body,
-    { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as LeaveBaronyResponse;
+  return await authenticatedPost<LeaveBaronyResponse>('leaveBarony', body);
 }
 
 /** Response from applyForMesneLord: the founded honor (barony) and fiefdom. */
@@ -2074,7 +1927,6 @@ export interface ApplyForMesneLordResponse {
  *
  * @param characterId - Qualified freeholder applying
  * @param name - Honor name (unique, case-insensitive, <= 64 chars)
- * @param auth - Authentication object with username and token
  * @returns Promise<ApplyForMesneLordResponse> - Founded honor info
  *
  * Usage: Called from the Honor panel once the freeholder is eligible
@@ -2082,19 +1934,13 @@ export interface ApplyForMesneLordResponse {
 export async function applyForMesneLordRequest(
   characterId: number,
   safeBaronyNameId: string,
-  name: string,
-  auth: { username: string; token: string }
+  name: string
 ): Promise<ApplyForMesneLordResponse> {
-  const res = await apiPost<ApplyForMesneLordResponse>('applyForMesneLord', {
+  return await authenticatedPost<ApplyForMesneLordResponse>('applyForMesneLord', {
     character_id: characterId,
     safe_barony_name_id: safeBaronyNameId,
     name
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as ApplyForMesneLordResponse;
+  });
 }
 
 /** A barony member row (used for founder succession). */
@@ -2108,23 +1954,17 @@ export interface BaronyMember {
  * Lists a barony's members. Only a member of that barony may call it.
  *
  * @param baronyId - Barony to list
- * @param auth - Authentication object with username and token
  * @returns Promise<BaronyMember[]> - Members in join order
  *
  * Usage: Called from the Barony panel so a founder can pick a successor
  */
 export async function getBaronyMembersRequest(
-  baronyId: number,
-  auth: { username: string; token: string }
+  baronyId: number
 ): Promise<BaronyMember[]> {
-  const res = await apiPost<{ members: BaronyMember[] }>('getBaronyMembers', {
+  const data = await authenticatedPost<{ members: BaronyMember[] }>('getBaronyMembers', {
     barony_id: baronyId
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return (res.data as { members: BaronyMember[] }).members;
+  });
+  return data.members;
 }
 
 /** A received letter (a text-system key + timestamps; 0 read_at = unread). */
@@ -2139,23 +1979,17 @@ export interface Letter {
  * Fetches every letter the character has received, newest first.
  *
  * @param characterId - Character whose letters to fetch
- * @param auth - Authentication object with username and token
  * @returns Promise<Letter[]> - Received letters
  *
  * Usage: Called from the Letters panel and the hub's unread overlay
  */
 export async function getLettersRequest(
-  characterId: number,
-  auth: { username: string; token: string }
+  characterId: number
 ): Promise<Letter[]> {
-  const res = await apiPost<{ letters: Letter[] }>('getLetters', {
+  const data = await authenticatedPost<{ letters: Letter[] }>('getLetters', {
     character_id: characterId
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return (res.data as { letters: Letter[] }).letters;
+  });
+  return data.letters;
 }
 
 /**
@@ -2163,24 +1997,18 @@ export async function getLettersRequest(
  *
  * @param characterId - Owner character
  * @param letterId - Letter to mark read
- * @param auth - Authentication object with username and token
  * @returns Promise<void>
  *
  * Usage: Called when the unread overlay is dismissed or a letter is opened
  */
 export async function markLetterReadRequest(
   characterId: number,
-  letterId: number,
-  auth: { username: string; token: string }
+  letterId: number
 ): Promise<void> {
-  const res = await apiPost<{ result: string }>('markLetterRead', {
+  await authenticatedPost<{ result: string }>('markLetterRead', {
     character_id: characterId,
     letter_id: letterId
-  }, { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
+  });
 }
 
 /**
@@ -2192,7 +2020,6 @@ export async function markLetterReadRequest(
  * @param miniGame - Mini-game name ('tower_defense' or 'weeding')
  * @param difficulty - Chosen difficulty
  * @param size - Chosen size (rounds for TD, grid size for weeding)
- * @param auth - Authentication object with username and token
  * @returns Promise<OngoingRewardEstimate> - Pool-adjusted silver reward estimate
  */
 export async function estimateOngoingRewards(
@@ -2200,7 +2027,6 @@ export async function estimateOngoingRewards(
   miniGame: string,
   difficulty: number,
   size: number | undefined,
-  auth: { username: string; token: string },
   grid_cols?: number,
   grid_rows?: number
 ): Promise<OngoingRewardEstimate> {
@@ -2212,13 +2038,7 @@ export async function estimateOngoingRewards(
   if (size !== undefined) body.size = size;
   if (grid_cols !== undefined) body.grid_cols = grid_cols;
   if (grid_rows !== undefined) body.grid_rows = grid_rows;
-  const res = await apiPost<OngoingRewardEstimate>('estimateOngoingRewards', body,
-    { username: auth.username, token: auth.token });
-
-  if (res.error) {
-    throw new Error(res.error);
-  }
-  return res.data as OngoingRewardEstimate;
+  return await authenticatedPost<OngoingRewardEstimate>('estimateOngoingRewards', body);
 }
 
 // ── Building config types ──────────────────────────────────────────
@@ -2294,15 +2114,13 @@ export interface BuildingTypeConfig {
  * Acknowledges the land patent notification, silencing the flag.
  *
  * @param characterId - Character to acknowledge for
- * @param auth - Authentication object with username and token
  */
 export async function acknowledgeLandPatentRequest(
-  characterId: number,
-  auth: { username: string; token: string }
+  characterId: number
 ): Promise<void> {
-  await apiPost('acknowledgeLandPatent', {
+  await authenticatedPost<void>('acknowledgeLandPatent', {
     character_id: characterId
-  }, { username: auth.username, token: auth.token });
+  });
 }
 
 /**
@@ -2312,40 +2130,30 @@ export async function acknowledgeLandPatentRequest(
  * per character rather than once per browser. Re-acknowledging is a no-op.
  *
  * @param characterId - Character to acknowledge for
- * @param auth - Authentication object with username and token
  */
 export async function acknowledgeManorIntroRequest(
-  characterId: number,
-  auth: { username: string; token: string }
+  characterId: number
 ): Promise<void> {
-  await apiPost('acknowledgeManorIntro', {
+  await authenticatedPost<void>('acknowledgeManorIntro', {
     character_id: characterId
-  }, { username: auth.username, token: auth.token });
+  });
 }
 
 /**
  * Fetches building type configurations from the server.
  * Requires authentication.
  *
- * @param auth - Authentication object with username and token
  * @returns Promise resolving to the building configs keyed by type ID plus the
  *          config-driven build-palette ordering (see manor_ui.json)
  *
  * Usage: Called when opening the manor view to get building metadata
  */
-export async function getBuildingConfigsRequest(
-  auth: { username: string; token: string }
-): Promise<{ configs: Record<string, BuildingTypeConfig>; build_order: string[] }> {
-  const res = await apiPost<Record<string, BuildingTypeConfig | string[]>>('getBuildingConfigs', {}, {
-    username: auth.username,
-    token: auth.token
-  });
-
-  if (res.error || !res.data) {
-    throw new Error(res.error || 'Failed to load building configs');
+export async function getBuildingConfigsRequest(): Promise<{ configs: Record<string, BuildingTypeConfig>; build_order: string[] }> {
+  const data = await authenticatedPost<Record<string, BuildingTypeConfig | string[]>>('getBuildingConfigs', {});
+  if (!data) {
+    throw new Error('Failed to load building configs');
   }
 
-  const data = res.data;
   const buildOrder = Array.isArray(data.build_order) ? (data.build_order as string[]) : [];
   const configs: Record<string, BuildingTypeConfig> = {};
   for (const [key, value] of Object.entries(data)) {
@@ -2660,16 +2468,10 @@ export interface safe_content_dto {
  * Fetches the server-owned safe content catalogs for the current viewer.
  * Minors receive only entries flagged minor-safe.
  *
- * @param auth - Authentication object with username and token
  * @returns Promise<safe_content_dto> - filtered catalogs
  */
-export async function getSafeContentRequest(
-  auth: { username: string; token: string }
-): Promise<safe_content_dto> {
-  const res = await apiPost<safe_content_dto>('getSafeContent', {},
-    { username: auth.username, token: auth.token });
-  if (res.error) throw new Error(res.error);
-  return res.data as safe_content_dto;
+export async function getSafeContentRequest(): Promise<safe_content_dto> {
+  return await authenticatedPost<safe_content_dto>('getSafeContent', {});
 }
 
 /** The rectangle (in frame-image pixels) a portrait image is mapped into. */

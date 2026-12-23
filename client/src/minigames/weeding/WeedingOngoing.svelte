@@ -14,7 +14,6 @@
   import { getMiniGameConfigs } from '../../lib/game_state';
   import { estimateOngoingRewards } from '../../lib/api';
   import type { BoardOption, OngoingGameConfig } from '../../lib/api';
-  import * as auth from '../../lib/auth';
   import { setConfig } from '../../lib/storage';
   import { loadTexts as fetchTexts } from '../../lib/text';
   import GameText from '../../components/GameText.svelte';
@@ -105,16 +104,12 @@
    */
   async function refreshEstimate(): Promise<void> {
     if (!config || !$currentCharacter) return;
-    const creds = auth.getInMemoryCredentials();
-    const token = auth.getSessionToken();
-    if (!creds || !token) return;
     try {
       const estimate = await estimateOngoingRewards(
         $currentCharacter.id,
         'weeding',
         selectedDifficulty,
         undefined,
-        { username: creds.username, token },
         selectedCols,
         selectedRows
       );

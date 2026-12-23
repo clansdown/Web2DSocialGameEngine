@@ -8,7 +8,6 @@
   import { getLettersRequest, markLetterReadRequest, type Letter } from '../lib/api';
   import { loadTexts } from '../lib/text';
   import { asset_url } from '../lib/public_urls';
-  import * as auth from '../lib/auth';
   import { handleError } from '../lib/errors';
   import StoryText from './StoryText.svelte';
 
@@ -38,10 +37,7 @@
     loading = true;
     try {
       texts = await loadTexts(TEXT_IDS);
-      const creds = auth.getInMemoryCredentials();
-      const token = auth.getSessionToken();
-      if (!creds || !token) return;
-      letters = await getLettersRequest($currentCharacter.id, { username: creds.username, token });
+      letters = await getLettersRequest($currentCharacter.id);
     } catch (e) {
       handleError('Failed to load letters', e);
     } finally {
@@ -57,11 +53,8 @@
   async function selectLetter(letter: Letter): Promise<void> {
     selected = letter;
     if (letter.read_at !== 0 || !$currentCharacter) return;
-    const creds = auth.getInMemoryCredentials();
-    const token = auth.getSessionToken();
-    if (!creds || !token) return;
     try {
-      await markLetterReadRequest($currentCharacter.id, letter.id, { username: creds.username, token });
+      await markLetterReadRequest($currentCharacter.id, letter.id);
       const now = Math.floor(Date.now() / 1000);
       letters = letters.map(l => (l.id === letter.id ? { ...l, read_at: now } : l));
       selected = { ...letter, read_at: now };

@@ -106,6 +106,29 @@ Currently enabled for:
 - `swordsman`
 - `alchemist`
 
+### Display size
+
+`width` and `height` are the sprite's displayed board-unit dimensions and do not
+affect placement collision (which uses `exclusion_radius` / `path_clearance`).
+They should preserve the source image's aspect ratio. The human soldier figures
+render at roughly 70–72 board units tall; archer sprites are taller only because
+their bows extend above their heads. The alchemist uses `37 × 71` (371 × 707
+source aspect) so its full-height figure matches the other soldiers rather than
+rendering oversized.
+
+### Ballista
+
+The ballista is a slow single-target siege tower, not an area-damage piece:
+
+- `cost`: `500` copper; `upgrade_cost`: `100`
+- `damage`: `[150, 225]` — level 1 one-shots a boar (68 HP) and a matted wolf
+  (144 HP)
+- `attack_rate`: `0.3` — one shot every ~3.33 seconds
+- `range`: `420`
+- `area_of_effect`: `false`
+- `projectile_id`: `ballista_bolt` (`speed: 800` in `projectiles.json`,
+  reusing `war_arrow.png`); longbow still uses `war_arrow` at `speed: 650`
+
 ## `unit_unlocks.json`
 
 ```json
@@ -131,7 +154,9 @@ Currently enabled for:
   number of distinct completed TD levels.
 - `reward.units` / `reward.towers` must reference real catalog ids.
 - Each newly granted item is returned in `new_unlocks` and shown in the unlock
-  overlay using its `ui_unit_<id>` or `ui_tower_<id>` text key.
+  overlay using its `ui_unit_<id>` or `ui_tower_<id>` text key. On a completion
+  that also earns the Land Patent, the client shows the Land Patent overlay
+  first, then the unlock overlay, then the results card.
 
 ## Validation
 
@@ -141,6 +166,8 @@ Currently enabled for:
 - `path_snap_distance` is a non-negative finite number;
 - `anchor` is an object with finite `x`/`y` values in `[0, 1]`;
 - `path_clearance` is a non-negative finite number;
+- `projectile_id` / `projectile_ids` reference existing entries in
+  `projectiles.json`;
 - starting unit/tower ids exist;
 - milestone ids are unique;
 - milestone conditions use `levels_completed` with a positive count;

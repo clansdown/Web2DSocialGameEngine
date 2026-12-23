@@ -115,6 +115,16 @@ The old body `auth:{username,token}` form is accepted for transitional clients. 
   the player to login.
 - `authenticatedPost` treats `HTTP 401` as an auth rejection even when the body
   is empty/non-JSON, refreshes once, and retries the original request.
+- Every authenticated REST helper in `client/src/lib/api.ts` calls
+  `authenticatedPost`; helpers do not take token snapshots or call `apiPost`
+  directly. Only public/credential-in-body helpers (`login`, `createAccount`,
+  `getRegistrationConfig`, `getTexts`, `getUITextures`) may use `apiPost`.
+  This is enforced by `tools/check_authenticated_api.py` and covered by the
+  mocked-fetch regression `tools/auth_transparent_retry_test.mjs` (both wired
+  into `npm run check`).
+- WebSocket combat auth (`CombatNetClient.send_auth`) and legacy
+  `with_avatar_auth` query-token avatar URLs are not part of the REST refresh
+  path; their token-refresh follow-up is tracked in `TODO.md` (AUTH-1).
 - Token generation prevents a late 401 from starting a second refresh after
   another request already replaced the token; the late request retries with the
   current token.
@@ -172,11 +182,16 @@ Regression tests:
 ```bash
 bash tools/auth_refresh_smoke.sh [PORT]
 node tools/auth_retry_test.mjs
+node tools/auth_transparent_retry_test.mjs
+python3 tools/check_authenticated_api.py
 ```
 
 `auth_refresh_smoke.sh` exercises the server refresh/logout contract;
 `auth_retry_test.mjs` asserts the client treats empty/non-JSON 401s, auth flags,
-and token errors as refreshable while ordinary domain errors are not.
+and token errors as refreshable while ordinary domain errors are not;
+`auth_transparent_retry_test.mjs` verifies migrated helpers refresh once and
+retry through a mocked fetch layer; `check_authenticated_api.py` rejects new
+legacy token-snapshot helpers or direct `apiPost` calls.
 
 ## Deployment note
 

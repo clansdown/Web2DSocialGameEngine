@@ -26,6 +26,15 @@ and prune them once the completion is recorded in the relevant docs or commit.
   and mattock read correctly from both sides of a cell; fix the art or the arc
   `facing` if a tool looks back-handed.
 
+## Auth
+
+- [ ] **AUTH-1 — WebSocket and legacy-avatar token refresh.** REST requests now
+  all use `authenticatedPost`, but `client/src/combat/CombatNetClient.ts`
+  sends `getSessionToken()` in the first `/ws/combat` auth frame without forcing
+  a refresh before connect/reconnect, and `with_avatar_auth` still appends the
+  query token for legacy bare `/api/avatar/<id>` URLs. Handle an expired token
+  there (refresh before auth/retry) or document the deferred path.
+
 ## Chat Web Push
 
 F1–F14, F16, F16b, F17, F18, F19, F20, and F22 are implemented: VAPID

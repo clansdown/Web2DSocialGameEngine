@@ -15,7 +15,6 @@
   import { getMiniGameConfigs, tdRound } from '../../lib/game_state';
   import { estimateOngoingRewards } from '../../lib/api';
   import type { OngoingGameConfig } from '../../lib/api';
-  import * as auth from '../../lib/auth';
   import { setConfig } from '../../lib/storage';
   import { loadTexts as fetchTexts } from '../../lib/text';
   import GameText from '../../components/GameText.svelte';
@@ -94,16 +93,12 @@
    */
   async function refreshEstimate(): Promise<void> {
     if (!config || !$currentCharacter) return;
-    const creds = auth.getInMemoryCredentials();
-    const token = auth.getSessionToken();
-    if (!creds || !token) return;
     try {
       const estimate = await estimateOngoingRewards(
         $currentCharacter.id,
         'tower_defense',
         selectedDifficulty,
-        selectedSize,
-        { username: creds.username, token }
+        selectedSize
       );
       rewardEstimate = estimate.silver_formatted;
       message = '';

@@ -14,7 +14,6 @@
   import { execute_reeve_action } from '../lib/reeve_actions';
   import { reeve_error_text_id } from '../lib/reeve_text';
   import { loadTexts } from '../lib/text';
-  import { getSessionToken, getInMemoryCredentials } from '../lib/auth';
   import { setConfig as setConfigKV, getConfigNumber } from '../lib/storage';
 
   import {
@@ -1227,10 +1226,7 @@
   }
 
   async function placeBuilding(gx: number, gy: number, typeId: string) {
-    if (!fiefdomData) return;
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !$currentCharacter) return;
+    if (!fiefdomData || !$currentCharacter) return;
     let server_x = gx;
     let server_y = gy;
     if (reevePlacementServer &&
@@ -1246,7 +1242,7 @@
         building_type: typeId,
         x: server_x, y: server_y,
         character_id: $currentCharacter.id
-      }, { username: creds.username, token });
+      });
       await loadFiefdomData();
       clearBuildings();
       renderBuildings();
@@ -1258,14 +1254,11 @@
   }
 
   async function loadFiefdomData() {
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !$currentCharacter) return;
+    if (!$currentCharacter) return;
     try {
       let fid = await getConfigNumber('fiefdom_id', 0);
       const data = await getFiefdomRequest(
-        fid ? { fiefdom_id: fid } : { character_id: $currentCharacter.id },
-        { username: creds.username, token }
+        fid ? { fiefdom_id: fid } : { character_id: $currentCharacter.id }
       );
       if (data.id && !fid) await setConfigKV('fiefdom_id', data.id);
       fiefdomData = data;
@@ -1335,10 +1328,7 @@
 
   async function upgradeSelected(): Promise<void> {
     const b = selectedBuilding();
-    if (!b || !fiefdomData) return;
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !$currentCharacter) return;
+    if (!b || !fiefdomData || !$currentCharacter) return;
     buildingCardBusy = true;
     buildingCardError = '';
     try {
@@ -1346,7 +1336,7 @@
         fiefdom_id: fiefdomData.id,
         building_id: b.id,
         character_id: $currentCharacter.id
-      }, { username: creds.username, token });
+      });
       await refreshAfterAction();
     } catch (e) {
       buildingCardError = e instanceof Error ? e.message : 'Failed to upgrade';
@@ -1357,10 +1347,7 @@
 
   async function convertSelected(): Promise<void> {
     const b = selectedBuilding();
-    if (!b || !fiefdomData) return;
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !$currentCharacter) return;
+    if (!b || !fiefdomData || !$currentCharacter) return;
     buildingCardBusy = true;
     buildingCardError = '';
     try {
@@ -1368,7 +1355,7 @@
         fiefdom_id: fiefdomData.id,
         building_id: b.id,
         character_id: $currentCharacter.id
-      }, { username: creds.username, token });
+      });
       await refreshAfterAction();
     } catch (e) {
       buildingCardError = e instanceof Error ? e.message : 'Failed to convert';
@@ -1383,9 +1370,7 @@
     const confirmText = manorTexts['ui_manor_demolish_confirm']
       .replace('{building_name}', getCfg(b.name)?.display_name ?? b.name);
     if (!window.confirm(confirmText)) return;
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !$currentCharacter) return;
+    if (!$currentCharacter) return;
     buildingCardBusy = true;
     buildingCardError = '';
     try {
@@ -1393,7 +1378,7 @@
         fiefdom_id: fiefdomData.id,
         building_id: b.id,
         character_id: $currentCharacter.id
-      }, { username: creds.username, token });
+      });
       closeBuildingCard();
       await refreshAfterAction();
     } catch (e) {
@@ -1405,10 +1390,7 @@
 
   async function upgradePondSelected(): Promise<void> {
     const b = selectedBuilding();
-    if (!b || !fiefdomData) return;
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !$currentCharacter) return;
+    if (!b || !fiefdomData || !$currentCharacter) return;
     buildingCardBusy = true;
     buildingCardError = '';
     try {
@@ -1416,7 +1398,7 @@
         fiefdom_id: fiefdomData.id,
         building_id: b.id,
         character_id: $currentCharacter.id
-      }, { username: creds.username, token });
+      });
       await refreshAfterAction();
     } catch (e) {
       buildingCardError = e instanceof Error ? e.message : 'Failed to upgrade pond type';
@@ -1532,16 +1514,14 @@
    * text ids, never as raw server English.
    */
   async function loadReeveReport(): Promise<void> {
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !$currentCharacter) return;
+    if (!$currentCharacter) return;
     reeveLoading = true;
     reeveError = '';
     try {
       const report = await getReeveReportRequest({
         fiefdom_id: fiefdomData?.id ?? 0,
         character_id: $currentCharacter.id
-      }, { username: creds.username, token });
+      });
       reeveReport = report;
     } catch (e) {
       reeveError = 'reeve_error_load_failed';
@@ -1614,15 +1594,11 @@
    */
   async function handleReeveAccept(action: ReeveAction): Promise<void> {
     if (!fiefdomData || !$currentCharacter) return;
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds) return;
     reeveActionBusy = true;
     reeveActionError = '';
     try {
       const result = await execute_reeve_action(
-        action, fiefdomData.id, $currentCharacter.id,
-        { username: creds.username, token });
+        action, fiefdomData.id, $currentCharacter.id);
       if (!result.ok) {
         reeveActionError = reeve_error_text_id(result.error_code);
         return;
@@ -1668,11 +1644,9 @@
    * output's input requirements. Reloads fiefdom data to reflect server state.
    */
   async function setOutputRate(buildingId: number, output: string, rate: number): Promise<void> {
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !fiefdomData) return;
+    if (!fiefdomData) return;
     try {
-      await setBuildingOutputRateRequest(buildingId, output, rate, { username: creds.username, token });
+      await setBuildingOutputRateRequest(buildingId, output, rate);
       await loadFiefdomData();
     } catch (e) {
       errorMsg = e instanceof Error ? e.message : 'Failed to set output rate';
@@ -1680,12 +1654,10 @@
   }
 
   async function toggleImport(resource: string) {
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !fiefdomData || !fiefdomData.import_settings) return;
+    if (!fiefdomData || !fiefdomData.import_settings) return;
     const next = !fiefdomData.import_settings[resource];
     try {
-      const res = await setFiefdomImportRequest(fiefdomData.id, resource, next, { username: creds.username, token });
+      const res = await setFiefdomImportRequest(fiefdomData.id, resource, next);
       if (fiefdomData) fiefdomData.import_settings = res.import_settings;
       await loadFiefdomData();
     } catch (e) {
@@ -1694,12 +1666,10 @@
   }
 
   async function setReserve(resource: string) {
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !fiefdomData) return;
+    if (!fiefdomData) return;
     const value = reserveInputs[resource] || 0;
     try {
-      const res = await setFiefdomReserveRequest(fiefdomData.id, resource, value, { username: creds.username, token });
+      const res = await setFiefdomReserveRequest(fiefdomData.id, resource, value);
       if (fiefdomData) fiefdomData.reserves = res.reserves;
       await loadFiefdomData();
     } catch (e) {
@@ -1892,9 +1862,7 @@
 
     loading = true;
 
-    const token = getSessionToken();
-    const creds = getInMemoryCredentials();
-    if (!token || !creds || !$currentCharacter) {
+    if (!$currentCharacter) {
       errorMsg = 'Not authenticated';
       loading = false;
       return;
@@ -1902,7 +1870,7 @@
 
     // Fetch building configs from server
     try {
-      const { configs, build_order } = await getBuildingConfigsRequest({ username: creds.username, token });
+      const { configs, build_order } = await getBuildingConfigsRequest();
       buildingConfigs = configs;
       buildingOrder = build_order;
     } catch (e) {
@@ -1955,7 +1923,7 @@
           building_type: 'home_base',
           x: 0, y: 0,
           character_id: $currentCharacter.id
-        }, { username: creds.username, token });
+        });
         await loadFiefdomData();
       } catch (e) {
         console.log('[ManorMenu] Auto-build manor house failed:', e);
@@ -2070,14 +2038,9 @@
     playerGameState.update(state =>
       state ? { ...state, manor_intro_seen: true } : state);
     const character_id = $currentCharacter?.id;
-    const creds = getInMemoryCredentials();
-    const token = getSessionToken();
-    if (character_id && creds && token) {
+    if (character_id) {
       try {
-        await acknowledgeManorIntroRequest(character_id, {
-          username: creds.username,
-          token
-        });
+        await acknowledgeManorIntroRequest(character_id);
       } catch (e) {
         console.log('[ManorMenu] Intro acknowledgement failed:', e);
       }

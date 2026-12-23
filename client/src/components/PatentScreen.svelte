@@ -10,7 +10,6 @@
   import { currentCharacter } from '../lib/stores';
   import { startBaronTrackRequest, getSafeContentRequest } from '../lib/api';
   import { loadTexts as fetchTexts } from '../lib/text';
-  import * as auth from '../lib/auth';
   import { handleError } from '../lib/errors';
 
   interface Props {
@@ -46,17 +45,11 @@
     if (!$currentCharacter || loadingBaronTrack) return;
     loadingBaronTrack = true;
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (!token || !username) {
-        handleError('Not authenticated', new Error('No session'));
-        return;
-      }
       // PatentScreen is not wired into the app; LandPatentPanel is the live
       // component. Pick the first server-owned safe name as a placeholder.
-      const safe = await getSafeContentRequest({ username, token });
+      const safe = await getSafeContentRequest();
       const safe_name_id = safe.barony_names[0]?.id ?? '';
-      await startBaronTrackRequest($currentCharacter.id, safe_name_id, '', { username, token });
+      await startBaronTrackRequest($currentCharacter.id, safe_name_id, '');
       onStartBaronTrack();
     } catch (e) {
       handleError('Failed to start baron track', e);

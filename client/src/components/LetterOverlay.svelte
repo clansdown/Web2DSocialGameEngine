@@ -7,7 +7,6 @@
   import { currentCharacter } from '../lib/stores';
   import { markLetterReadRequest, type UnreadLetter } from '../lib/api';
   import { asset_url } from '../lib/public_urls';
-  import * as auth from '../lib/auth';
   import StoryText from './StoryText.svelte';
 
   interface Props {
@@ -27,11 +26,9 @@
   async function dismiss(): Promise<void> {
     if (dismissing) return;
     dismissing = true;
-    const creds = auth.getInMemoryCredentials();
-    const token = auth.getSessionToken();
-    if (creds && token && $currentCharacter) {
+    if ($currentCharacter) {
       try {
-        await markLetterReadRequest($currentCharacter.id, letter.id, { username: creds.username, token });
+        await markLetterReadRequest($currentCharacter.id, letter.id);
       } catch {
         // best effort — the overlay still closes
       }

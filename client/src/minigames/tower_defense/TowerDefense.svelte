@@ -3180,7 +3180,7 @@
     const pid = t.piece.projectile_id as string | undefined;
     if (pid) return pid;
     if (['shortbow_archer', 'single_archer_tower', 'three_archer_tower'].includes(t.configId)) return 'hunting_arrow';
-    if (['longbow_archer', 'ballista'].includes(t.configId)) return 'war_arrow';
+    if (t.configId === 'longbow_archer') return 'war_arrow';
     return null;
   }
 

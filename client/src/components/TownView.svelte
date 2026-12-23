@@ -1,7 +1,6 @@
 <script lang="ts">
   import { currentCharacter, playerGameState } from '../lib/stores';
   import { getBaroniesRequest } from '../lib/api';
-  import * as auth from '../lib/auth';
 
   interface Props {
     onPlayMiniGame: (miniGame: string) => void;
@@ -17,12 +16,8 @@
 
   async function fetchBaronyInfo(): Promise<void> {
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (!token || !username) return;
-
       // Check which barony this character belongs to
-      const allBaronies = await getBaroniesRequest({ username, token });
+      const allBaronies = await getBaroniesRequest();
       // For now, just show the first barony's info
       // TODO: add a getMyBarony endpoint for the logged-in character
       if (allBaronies.length > 0) {

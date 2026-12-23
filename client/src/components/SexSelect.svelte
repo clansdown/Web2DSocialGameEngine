@@ -7,7 +7,6 @@
   import { currentCharacter } from '../lib/stores';
   import { setCharacterSexRequest } from '../lib/api';
   import { loadTexts as fetchTexts } from '../lib/text';
-  import * as auth from '../lib/auth';
 
   interface Props {
     onConfirm: () => void;
@@ -46,15 +45,9 @@
     if (!selectedSex || !$currentCharacter) return;
 
     submitting = true;
-    const token = auth.getSessionToken();
-    const username = auth.getInMemoryCredentials()?.username;
-    if (!token || !username) {
-      submitting = false;
-      return;
-    }
 
     try {
-      const updated = await setCharacterSexRequest($currentCharacter.id, selectedSex, { username, token });
+      const updated = await setCharacterSexRequest($currentCharacter.id, selectedSex);
       currentCharacter.set(updated);
       onConfirm();
     } catch {

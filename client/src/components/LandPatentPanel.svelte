@@ -18,7 +18,6 @@
   import { currentCharacter } from '../lib/stores';
   import { startBaronTrackRequest, foundFreeholdRequest, getSafeContentRequest, type safe_content_dto } from '../lib/api';
   import { loadTexts as fetchTexts } from '../lib/text';
-  import * as auth from '../lib/auth';
   import { handleError } from '../lib/errors';
   import GameText from './GameText.svelte';
   import DialogOverlay from './DialogOverlay.svelte';
@@ -70,12 +69,8 @@
       texts = {};
     }
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (token && username) {
-        safeContent = await getSafeContentRequest({ username, token });
-        safeNameId = safeContent.barony_names[0]?.id ?? '';
-      }
+      safeContent = await getSafeContentRequest();
+      safeNameId = safeContent.barony_names[0]?.id ?? '';
     } catch {
       safeContent = null;
     }
@@ -113,13 +108,7 @@
     startingTrack = true;
     honorError = null;
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (!token || !username) {
-        handleError('Not authenticated', new Error('No session'));
-        return;
-      }
-      await startBaronTrackRequest($currentCharacter.id, safeNameId, isAdult ? trimmed : '', { username, token });
+      await startBaronTrackRequest($currentCharacter.id, safeNameId, isAdult ? trimmed : '');
       showHonorDialog = false;
       onBaronTrackStarted();
     } catch (e) {
@@ -142,13 +131,7 @@
     if (!$currentCharacter || founding) return;
     founding = true;
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (!token || !username) {
-        handleError('Not authenticated', new Error('No session'));
-        return;
-      }
-      await foundFreeholdRequest($currentCharacter.id, { username, token });
+      await foundFreeholdRequest($currentCharacter.id);
       onFreeholdFounded();
     } catch (e) {
       handleError('Failed to found freehold', e);

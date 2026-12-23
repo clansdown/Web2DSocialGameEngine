@@ -10,7 +10,6 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import { currentCharacter, language, playerGameState } from '../lib/stores';
   import { loadTexts } from '../lib/text';
-  import * as auth from '../lib/auth';
   import { render_markdown } from '../chat/markdown';
   import { with_avatar_auth } from '../lib/avatars';
   import { getSafeContentRequest, type safe_content_dto, type safe_catalog_entry } from '../lib/api';
@@ -285,13 +284,9 @@
         api.getFriendsRequest(cid),
         api.getChatLanguagePrefsRequest(cid)
       ]);
-      const creds = auth.getInMemoryCredentials();
-      const token = auth.getSessionToken();
-      if (creds && token) {
-        getSafeContentRequest({ username: creds.username, token })
-          .then((safe) => { safeContent = safe; })
-          .catch(() => { safeContent = null; });
-      }
+      getSafeContentRequest()
+        .then((safe) => { safeContent = safe; })
+        .catch(() => { safeContent = null; });
       chats = list.chats;
       memberships = Object.fromEntries(list.memberships.map((m) => [m.chat_id, m]));
       lastMessages = list.last_messages || {};

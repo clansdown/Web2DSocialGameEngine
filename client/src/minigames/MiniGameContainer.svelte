@@ -15,6 +15,10 @@
   import { loadTexts, loadText, apply_text_tokens } from '../lib/text';
   import { asset_url } from '../lib/public_urls';
   import type { StartMiniGameResponse, EndMiniGameResponse, UnlockItem } from '../lib/api';
+  import {
+    plan_completion_overlays,
+    type completion_overlay_kind
+  } from './completion_overlay_sequence';
 
   interface QueueItem {
     id: string;
@@ -195,15 +199,20 @@
   // For weeding
   let weedingStarted = $state(false);
 
+  // Completion overlay sequencing state
+  let completion_overlay_sequence = $state<completion_overlay_kind[]>([]);
+  let completion_overlay_index = $state(0);
+  let active_completion_overlay: completion_overlay_kind | null = $derived(
+    completion_overlay_sequence[completion_overlay_index] ?? null
+  );
+
   // King's message overlay state
-  let showKingsMessage = $state(false);
   let unlockQueue: QueueItem[] = $state([]);
   let unlockIndex = $state(0);
   let kingsMsgTemplate = $state('');
   let itemTexts: Record<string, string> = $state({});
 
-  // Land patent overlay state
-  let showLandPatent = $state(false);
+  // Land patent overlay text
   let landPatentText = $state('');
 
   /**
@@ -287,11 +296,13 @@
     }
 
     if (results.land_patent_earned) {
-      await showLandPatentOverlay();
-      return;
+      await prepare_land_patent_text();
     }
-
-    showResults = true;
+    completion_overlay_sequence = plan_completion_overlays({
+      land_patent_earned: !!results.land_patent_earned,
+      unlock_count: 0
+    });
+    completion_overlay_index = 0;
   }
 
   /**
@@ -317,54 +328,78 @@
       loseMessage = texts['td_defeat_message'] || '';
     }
 
-    // Land patent overlay takes priority over unlocks
+    await prepare_unlock_overlays(results);
     if (results.land_patent_earned) {
-      await showLandPatentOverlay();
+      await prepare_land_patent_text();
+    }
+    completion_overlay_sequence = plan_completion_overlays({
+      land_patent_earned: !!results.land_patent_earned,
+      unlock_count: unlockQueue.length
+    });
+    completion_overlay_index = 0;
+  }
+
+  /**
+   * Builds the unlock queue and loads the King's Message texts.
+   *
+   * @param results - Completion results carrying optional new unlocks
+   */
+  async function prepare_unlock_overlays(results: EndMiniGameResponse): Promise<void> {
+    const unlocks = results.new_unlocks;
+    if (!unlocks || (unlocks.new_units.length === 0 && unlocks.new_towers.length === 0)) {
+      unlockQueue = [];
+      unlockIndex = 0;
+      kingsMsgTemplate = '';
+      itemTexts = {};
       return;
     }
 
-    const unlocks = results.new_unlocks;
-    if (unlocks && (unlocks.new_units.length > 0 || unlocks.new_towers.length > 0)) {
-      // Build the unlock queue
-      const queue: QueueItem[] = [];
-      const textKeysToFetch: string[] = ['kings_message_unlock'];
+    const queue: QueueItem[] = [];
+    const textKeysToFetch: string[] = ['kings_message_unlock'];
 
-      for (const u of unlocks.new_units) {
-        queue.push({
-          id: u.id,
-          textKey: u.text_key,
-          imageUrl: asset_url(`/images/tower_defense/units/${u.id}.png`)
-        });
-        textKeysToFetch.push(u.text_key);
-      }
-
-      for (const t of unlocks.new_towers) {
-        queue.push({
-          id: t.id,
-          textKey: t.text_key,
-          imageUrl: asset_url(`/images/tower_defense/towers/${t.id}.png`)
-        });
-        textKeysToFetch.push(t.text_key);
-      }
-
-      // Fetch all text content
-      const texts = await loadTexts(textKeysToFetch);
-
-      kingsMsgTemplate = texts['kings_message_unlock'] || '';
-
-      // Store item texts keyed by text_key
-      const itemMap: Record<string, string> = {};
-      for (const qi of queue) {
-        itemMap[qi.id] = texts[qi.textKey] || '';
-      }
-      itemTexts = itemMap;
-
-      unlockQueue = queue;
-      unlockIndex = 0;
-      showKingsMessage = true;
-    } else {
-      showResults = true;
+    for (const u of unlocks.new_units) {
+      queue.push({
+        id: u.id,
+        textKey: u.text_key,
+        imageUrl: asset_url(`/images/tower_defense/units/${u.id}.png`)
+      });
+      textKeysToFetch.push(u.text_key);
     }
+
+    for (const t of unlocks.new_towers) {
+      queue.push({
+        id: t.id,
+        textKey: t.text_key,
+        imageUrl: asset_url(`/images/tower_defense/towers/${t.id}.png`)
+      });
+      textKeysToFetch.push(t.text_key);
+    }
+
+    const texts = await loadTexts(textKeysToFetch);
+    kingsMsgTemplate = texts['kings_message_unlock'] || '';
+
+    const itemMap: Record<string, string> = {};
+    for (const qi of queue) {
+      itemMap[qi.id] = texts[qi.textKey] || '';
+    }
+    itemTexts = itemMap;
+
+    unlockQueue = queue;
+    unlockIndex = 0;
+  }
+
+  /**
+   * Advances the completion overlay sequence by one step.
+   *
+   * Falls back to showing results when the sequence is exhausted.
+   */
+  function advance_completion_overlay(): void {
+    if (completion_overlay_index < completion_overlay_sequence.length - 1) {
+      completion_overlay_index++;
+      return;
+    }
+    completion_overlay_index = completion_overlay_sequence.length;
+    showResults = true;
   }
 
   /**
@@ -393,29 +428,24 @@
     if (unlockIndex < unlockQueue.length - 1) {
       unlockIndex++;
     } else {
-      showKingsMessage = false;
-      showResults = true;
+      advance_completion_overlay();
     }
   }
 
   async function dismissLandPatent() {
-    const creds = (await import('../lib/auth')).getInMemoryCredentials();
-    const token = (await import('../lib/auth')).getSessionToken();
-    if (creds && token && $currentCharacter) {
+    if ($currentCharacter) {
       try {
-        await acknowledgeLandPatentRequest($currentCharacter.id, { username: creds.username, token });
+        await acknowledgeLandPatentRequest($currentCharacter.id);
       } catch { /* best effort */ }
     }
-    showLandPatent = false;
-    showResults = true;
+    advance_completion_overlay();
   }
 
-  async function showLandPatentOverlay() {
+  async function prepare_land_patent_text() {
     const seal_alt = ui['ui_kings_seal_alt'] ?? '';
     const seal = `<img src="${asset_url('/images/ui/kings_seal.png')}" style="width: 10em; height: auto;" alt="${seal_alt}" />`;
     let raw = await loadText('land_patent_earned');
     landPatentText = raw.replace(/\<seal\>/g, `\n\n${seal}`);
-    showLandPatent = true;
   }
 
   $effect(() => {
@@ -442,11 +472,11 @@
     <div class="container py-5">
       <div class="alert alert-danger">{startError}</div>
     </div>
-  {:else if showKingsMessage && unlockQueue.length > 0}
-    <StoryText overlay on_dismiss={dismissKingsMessage} text={currentFullText()} />
-  {:else if showLandPatent}
+  {:else if active_completion_overlay === 'land_patent'}
     <StoryText overlay on_dismiss={dismissLandPatent} text={landPatentText} />
-  {:else if showResults && gameResults}
+  {:else if active_completion_overlay === 'unlock' && unlockQueue.length > 0}
+    <StoryText overlay on_dismiss={dismissKingsMessage} text={currentFullText()} />
+  {:else if (active_completion_overlay === 'results' || showResults) && gameResults}
     <div class="container py-5">
       <div class="card">
         <div class="card-body text-center p-5">

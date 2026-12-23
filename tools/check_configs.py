@@ -5378,6 +5378,55 @@ class ConfigValidator:
                             Severity.ERROR,
                         )
 
+    def validate_mini_games_tower_defense_levels(
+        self, file: Path, game_config_dir: Path
+    ) -> None:
+        """Validate tower_defense levels declare existing maps."""
+        try:
+            content: str = file.read_text(encoding="utf-8")
+        except Exception as e:
+            self._add_issue(file, 1, None, f"Failed to read file: {e}", Severity.ERROR)
+            return
+
+        data: object = self._validate_json(content, file)
+        if data is None or not isinstance(data, dict):
+            return
+
+        tower_defense: object = data.get("tower_defense")
+        if not isinstance(tower_defense, dict):
+            return
+
+        maps_dir: Path = game_config_dir / "tower_defense" / "maps"
+        for tier_name in ("levels", "baron_levels"):
+            levels_array: object = tower_defense.get(tier_name)
+            if not isinstance(levels_array, list):
+                continue
+            for level_entry in levels_array:
+                if not isinstance(level_entry, dict):
+                    continue
+                level_id: object = level_entry.get("id")
+                map_name: object = level_entry.get("map")
+                if not isinstance(map_name, str) or not map_name.strip():
+                    self._add_issue(
+                        file,
+                        1,
+                        None,
+                        f"tower_defense {tier_name} level {level_id}: "
+                        "'map' must be a non-empty string",
+                        Severity.ERROR,
+                    )
+                    continue
+                map_path: Path = maps_dir / map_name
+                if not map_path.is_file():
+                    self._add_issue(
+                        file,
+                        1,
+                        None,
+                        f"tower_defense {tier_name} level {level_id}: "
+                        f"referenced map not found: tower_defense/maps/{map_name}",
+                        Severity.ERROR,
+                    )
+
     def validate_weeding_level_config(self, file: Path) -> None:
         """Validate a weeding level config file (wildlands_marche.json / great_wildlands_marche.json)."""
         try:
@@ -5934,6 +5983,19 @@ class ConfigValidator:
         td_dir: Path = game_config_dir / "tower_defense"
         catalogs: dict[str, set[str]] = {"units": set(), "towers": set()}
 
+        projectile_ids: set[str] | None = None
+        projectiles_file: Path = td_dir / "projectiles.json"
+        if projectiles_file.exists():
+            try:
+                projectiles_content: str = projectiles_file.read_text(encoding="utf-8")
+                projectiles_data: object = self._validate_json(projectiles_content, projectiles_file)
+                if isinstance(projectiles_data, dict):
+                    projectiles_entries: object = projectiles_data.get("projectiles")
+                    if isinstance(projectiles_entries, dict):
+                        projectile_ids = set(projectiles_entries.keys())
+            except Exception as e:
+                self._add_issue(projectiles_file, 1, None, f"Failed to read file: {e}", Severity.ERROR)
+
         for root_key in ("units", "towers"):
             file_path: Path = td_dir / f"{root_key}.json"
             if not file_path.exists():
@@ -6037,6 +6099,52 @@ class ConfigValidator:
                             f"{root_key}['{entry_id}'].path_clearance must be a non-negative finite number",
                             Severity.ERROR,
                         )
+                if "projectile_id" in entry:
+                    projectile_id: object = entry["projectile_id"]
+                    if not isinstance(projectile_id, str) or not projectile_id:
+                        self._add_issue(
+                            file_path,
+                            1,
+                            None,
+                            f"{root_key}['{entry_id}'].projectile_id must be a non-empty string",
+                            Severity.ERROR,
+                        )
+                    elif projectile_ids is not None and projectile_id not in projectile_ids:
+                        self._add_issue(
+                            file_path,
+                            1,
+                            None,
+                            f"{root_key}['{entry_id}'].projectile_id references unknown projectile '{projectile_id}'",
+                            Severity.ERROR,
+                        )
+                if "projectile_ids" in entry:
+                    projectile_id_list: object = entry["projectile_ids"]
+                    if not isinstance(projectile_id_list, list):
+                        self._add_issue(
+                            file_path,
+                            1,
+                            None,
+                            f"{root_key}['{entry_id}'].projectile_ids must be an array",
+                            Severity.ERROR,
+                        )
+                    else:
+                        for index, projectile_id in enumerate(projectile_id_list):
+                            if not isinstance(projectile_id, str) or not projectile_id:
+                                self._add_issue(
+                                    file_path,
+                                    1,
+                                    None,
+                                    f"{root_key}['{entry_id}'].projectile_ids[{index}] must be a non-empty string",
+                                    Severity.ERROR,
+                                )
+                            elif projectile_ids is not None and projectile_id not in projectile_ids:
+                                self._add_issue(
+                                    file_path,
+                                    1,
+                                    None,
+                                    f"{root_key}['{entry_id}'].projectile_ids[{index}] references unknown projectile '{projectile_id}'",
+                                    Severity.ERROR,
+                                )
 
         unlocks_file: Path = td_dir / "unit_unlocks.json"
         if not unlocks_file.exists():
@@ -8798,6 +8906,9 @@ class ConfigValidator:
             if mini_games_file.exists():
                 self.validate_mini_games_weeding_levels(mini_games_file)
                 self.validate_mini_games_starting_gold(mini_games_file)
+                self.validate_mini_games_tower_defense_levels(
+                    mini_games_file, game_config_dir
+                )
 
             # Validate weeding level config files referenced in mini_games.json
             if mini_games_file.exists():

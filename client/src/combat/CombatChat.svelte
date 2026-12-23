@@ -7,7 +7,6 @@
   import { onMount } from 'svelte';
   import { currentCharacter } from '../lib/stores';
   import { getSafeContentRequest, type safe_catalog_entry } from '../lib/api';
-  import * as auth from '../lib/auth';
   import { loadTexts } from '../lib/text';
   import type { CombatNetClient } from './CombatNetClient';
   import type { combat_chat_payload } from './protocol';
@@ -82,17 +81,13 @@
       texts = loaded;
     });
     if (is_minor) {
-      const creds = auth.getInMemoryCredentials();
-      const token = auth.getSessionToken();
-      if (creds && token) {
-        getSafeContentRequest({ username: creds.username, token })
-          .then((safe) => {
-            safe_messages = safe.messages.filter(
-              (entry) => !entry.contexts || entry.contexts.includes('combat')
-            );
-          })
-          .catch(() => {});
-      }
+      getSafeContentRequest()
+        .then((safe) => {
+          safe_messages = safe.messages.filter(
+            (entry) => !entry.contexts || entry.contexts.includes('combat')
+          );
+        })
+        .catch(() => {});
     }
   });
 

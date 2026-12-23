@@ -260,17 +260,9 @@
     if (!$currentCharacter) return;
 
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (!token || !username) {
-        handleError('Authentication required', new Error('No session'));
-        return;
-      }
-
       const updatedChar = await setCharacterArchetypeRequest(
         $currentCharacter.id,
-        archetype,
-        { username, token }
+        archetype
       );
 
       currentCharacter.set(updatedChar);
@@ -399,11 +391,9 @@
    * Dismisses the land patent notification and acknowledges it server-side.
    */
   async function dismissLandPatent(): Promise<void> {
-    const creds = auth.getInMemoryCredentials();
-    const token = auth.getSessionToken();
-    if (creds && token && $currentCharacter) {
+    if ($currentCharacter) {
       try {
-        await acknowledgeLandPatentRequest($currentCharacter.id, { username: creds.username, token });
+        await acknowledgeLandPatentRequest($currentCharacter.id);
       } catch { /* best effort */ }
     }
     showLandPatent = false;

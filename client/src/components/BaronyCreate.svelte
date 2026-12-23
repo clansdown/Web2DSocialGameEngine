@@ -6,7 +6,6 @@
 
   import { currentCharacter, playerGameState } from '../lib/stores';
   import { createBaronyRequest, getSafeContentRequest, type safe_content_dto } from '../lib/api';
-  import * as auth from '../lib/auth';
   import { handleError } from '../lib/errors';
   import { loadTexts as fetchTexts } from '../lib/text';
 
@@ -51,11 +50,8 @@
   }
 
   async function loadSafeContent(): Promise<void> {
-    const token = auth.getSessionToken();
-    const username = auth.getInMemoryCredentials()?.username;
-    if (!token || !username) return;
     try {
-      safeContent = await getSafeContentRequest({ username, token });
+      safeContent = await getSafeContentRequest();
       const honorName = $playerGameState?.honor_name?.trim().toLowerCase();
       const match = safeContent.barony_names.find(
         (entry) => (entry.name ?? '').trim().toLowerCase() === honorName
@@ -81,17 +77,13 @@
     loading = true;
     error = null;
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (!token || !username) return;
       await createBaronyRequest(
         $currentCharacter.id,
         safeNameId,
         safeTagIds,
         isAdult ? name.trim() : '',
         isAdult ? description.trim() : '',
-        isAdult ? acceptsMinors : true,
-        { username, token }
+        isAdult ? acceptsMinors : true
       );
       onCreated();
     } catch (e) {

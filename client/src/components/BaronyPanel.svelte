@@ -8,7 +8,6 @@
   import { currentCharacter, playerGameState } from '../lib/stores';
   import { getBaronyMembersRequest, leaveBaronyRequest, type BaronyMember } from '../lib/api';
   import { loadTexts } from '../lib/text';
-  import * as auth from '../lib/auth';
   import { handleError } from '../lib/errors';
   import DialogOverlay from './DialogOverlay.svelte';
 
@@ -64,12 +63,8 @@
     if (!barony || !needsSuccessor) return;
     loadingMembers = true;
     try {
-      const creds = auth.getInMemoryCredentials();
-      const token = auth.getSessionToken();
-      if (creds && token) {
-        const all = await getBaronyMembersRequest(barony.id, { username: creds.username, token });
-        members = all.filter(m => m.character_id !== $currentCharacter?.id);
-      }
+      const all = await getBaronyMembersRequest(barony.id);
+      members = all.filter(m => m.character_id !== $currentCharacter?.id);
     } catch (e) {
       handleError('Failed to load members', e);
     } finally {
@@ -85,16 +80,7 @@
     if (needsSuccessor && successorId === null) return;
     leaving = true;
     try {
-      const creds = auth.getInMemoryCredentials();
-      const token = auth.getSessionToken();
-      if (!creds || !token) {
-        handleError('Not authenticated', new Error('No session'));
-        return;
-      }
-      await leaveBaronyRequest($currentCharacter.id, needsSuccessor ? successorId : null, {
-        username: creds.username,
-        token
-      });
+      await leaveBaronyRequest($currentCharacter.id, needsSuccessor ? successorId : null);
       showConfirm = false;
       onLeft();
     } catch (e) {

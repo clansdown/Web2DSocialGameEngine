@@ -7,7 +7,6 @@
 
   import { language, currentCharacter } from '../lib/stores';
   import { getBaroniesRequest, joinBaronyRequest } from '../lib/api';
-  import * as auth from '../lib/auth';
   import { handleError } from '../lib/errors';
 
   interface Props {
@@ -27,10 +26,7 @@
     loading = true;
     loadError = null;
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (!token || !username) return;
-      baronies = await getBaroniesRequest({ username, token });
+      baronies = await getBaroniesRequest();
     } catch (e) {
       loadError = e instanceof Error ? e.message : 'Failed to load baronies';
     } finally {
@@ -42,10 +38,7 @@
     if (!$currentCharacter || joiningBaronyId !== null) return;
     joiningBaronyId = baronyId;
     try {
-      const token = auth.getSessionToken();
-      const username = auth.getInMemoryCredentials()?.username;
-      if (!token || !username) return;
-      await joinBaronyRequest($currentCharacter.id, baronyId, { username, token });
+      await joinBaronyRequest($currentCharacter.id, baronyId);
       onJoined();
     } catch (e) {
       handleError('Failed to join barony', e);

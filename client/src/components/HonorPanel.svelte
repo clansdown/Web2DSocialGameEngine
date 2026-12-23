@@ -8,7 +8,6 @@
   import { currentCharacter } from '../lib/stores';
   import { applyForMesneLordRequest, getSafeContentRequest, type safe_content_dto } from '../lib/api';
   import { loadTexts } from '../lib/text';
-  import * as auth from '../lib/auth';
   import { handleError } from '../lib/errors';
   import GameText from './GameText.svelte';
 
@@ -34,16 +33,12 @@
 
   $effect(() => {
     loadTexts(TEXT_IDS).then(t => { texts = t; }).catch(() => {});
-    const creds = auth.getInMemoryCredentials();
-    const token = auth.getSessionToken();
-    if (creds && token) {
-      getSafeContentRequest({ username: creds.username, token })
-        .then((safe) => {
-          safeContent = safe;
-          safeNameId = safe.barony_names[0]?.id ?? '';
-        })
-        .catch(() => {});
-    }
+    getSafeContentRequest()
+      .then((safe) => {
+        safeContent = safe;
+        safeNameId = safe.barony_names[0]?.id ?? '';
+      })
+      .catch(() => {});
   });
 
   /**
@@ -56,13 +51,7 @@
     submitting = true;
     error = null;
     try {
-      const creds = auth.getInMemoryCredentials();
-      const token = auth.getSessionToken();
-      if (!creds || !token) {
-        handleError('Not authenticated', new Error('No session'));
-        return;
-      }
-      await applyForMesneLordRequest($currentCharacter.id, safeNameId, isAdult ? trimmed : '', { username: creds.username, token });
+      await applyForMesneLordRequest($currentCharacter.id, safeNameId, isAdult ? trimmed : '');
       onApplied();
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Failed to apply';

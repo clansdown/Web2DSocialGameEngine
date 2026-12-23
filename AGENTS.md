@@ -770,6 +770,26 @@ repository root).
 token errors are refreshable while ordinary domain errors are not. Wired into
 `npm run check`.
 
+**Authenticated API guard** (`tools/check_authenticated_api.py`): scans
+`client/src/lib/api.ts` and the client tree to fail if an authenticated helper
+takes a `{username, token}` snapshot or calls `apiPost` directly outside the
+public/credential allowlist. Wired into `npm run check` as `npm run
+test:api-auth`.
+
+**Transparent auth retry test** (`tools/auth_transparent_retry_test.mjs`):
+bundles `client/src/lib/api.ts` with mocked `fetch` and asserts expired-token
+helpers refresh once and retry, concurrent requests share one refresh, domain
+errors throw `ApiDomainError` without refreshing, missing tokens refresh from
+the cookie, invalid refresh cookies throw `SessionExpiredError`, non-JSON 401s
+refresh, and Reeve actions preserve `error_code`. Run from `client/` with
+`npm run test:auth-transparent`. Wired into `npm run check`.
+
+**Completion overlay sequencing test** (`tools/completion_overlay_sequence_test.mjs`):
+bundles `client/src/minigames/completion_overlay_sequence.ts` and asserts the
+completion overlay order for Land Patent + unlock, unlock-only, Land-Patent-only,
+and results-only outcomes. Run from `client/` with
+`npm run test:completion-overlays`. Wired into `npm run check`.
+
 **Guided-tour auto-start test** (`tools/tour_auto_start_test.mjs`): bundles
 `client/src/lib/tours/tour_auto_start.ts` and asserts no-row/older-version
 re-arm, same-version `started` reload re-arm, terminal `completed`/`skipped`
@@ -998,6 +1018,18 @@ The client is a Vite + Svelte 5 + TypeScript application that provides the game 
 - Bootstrap 5.3.8 integration with dark mode
 - Available storage functions and config storage API
 
+### Authenticated REST requests
+
+Every authenticated REST helper in `client/src/lib/api.ts` must call
+`authenticatedPost` so expired access tokens refresh transparently and retry.
+Do not add `{ username, token }` helper parameters, read `getSessionToken()` in
+components for REST auth, or call `apiPost` directly outside the public/
+credential-in-body helpers (`login`, `createAccount`, `getRegistrationConfig`,
+`getTexts`, `getUITextures`). `tools/check_authenticated_api.py` enforces this
+and `tools/auth_transparent_retry_test.mjs` covers the refresh-and-retry path;
+both run in `npm run check`. WebSocket combat auth and legacy `with_avatar_auth`
+query-token URLs remain outside this REST rule (tracked in `TODO.md` AUTH-1).
+
 ### PWA installation
 
 The Pages shell is installable as a PWA. `client/public/manifest.webmanifest` is
@@ -1191,7 +1223,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `portrait_frames.json` `frames` entries must carry `image` (a served `/images/...` path), positive integer `image_width`/`image_height`, and a `portrait` rect (`x,y >= 0`, `width,height > 0`, contained within the image); a missing frame image is a WARN until the art is authored
 - `ui_textures.json` component padding values must be non-negative integers; `texture_slice_px` is an optional object keyed by exact image filename whose `vertical`/`horizontal` values are positive integers (CSS `border-image` slices); the optional `book` block must supply positive image dimensions, page rectangles contained in the opened image, a `single_page.crop` contained in the image, and `single_page.page` as `left`/`right`
 - `progression.json` must carry a `mesne_lord.requirements` object (`manor_level` a non-negative integer, `milestones` an array of non-empty strings); `milestones` (optional) is an array of counter-based conditions (`{id, counter, min}`; a `slain.<class>` counter is cross-checked against `enemy_combatants.json`, unknown class = WARN); `barony.join_cooldown_days` (optional) a non-negative integer; `intro_campaign_switch` (optional) is `{mode: "switch"|"abandon", repeatable: bool}`
-- `mini_games.json` `tower_defense.starting_gold` and per-level `starting_gold` (campaign and baron levels) must be non-negative integers when present; resolution is level override → `tower_defense.starting_gold` → `100`. `tower_defense.round_gold_limit` and per-level overrides (campaign and baron levels) must be non-negative integers when present; resolution is level override → `tower_defense.round_gold_limit` → `1000`. `tower_defense.cost_suffix` must be a non-empty string and is the display suffix for picker costs (currently `c`)
+- `mini_games.json` `tower_defense.starting_gold` and per-level `starting_gold` (campaign and baron levels) must be non-negative integers when present; resolution is level override → `tower_defense.starting_gold` → `100`. `tower_defense.round_gold_limit` and per-level overrides (campaign and baron levels) must be non-negative integers when present; resolution is level override → `tower_defense.round_gold_limit` → `1000`. `tower_defense.cost_suffix` must be a non-empty string and is the display suffix for picker costs (currently `c`). Every Tower Defense `levels[]` and `baron_levels[]` entry must declare a `map` that exists under `tower_defense/maps/`.
 - `registration.json` `mode` must be `off`/`global_code`/`invite_only`; `global_code` a string (non-empty in `global_code` mode); `players_can_generate` a bool; both player limits non-negative ints (either `0` disables generation); `create_account_rate_limit` an object with bool `enabled`, positive `window_seconds`/`max_attempts_per_network`/`max_entries`/`prune_interval_seconds`, and `ipv6_prefix_bits` in 1..128. `max_entries` has **no upper bound**.
 - `reeve.json` `default_style` must exist in `styles`; each style carries numeric `category_weights` (safety/continuity/constraint/growth/polish), numeric `action_weights` (build/upgrade/convert/build_road_link/set_reserve/set_import/set_output_rate), positive `road_first_weight`, `corridor_spacing >= 1`, and `max_road_link` within `hard_limits.max_road_link`; `producer_chains` values are non-empty arrays of real building ids; `tracked_resources` are valid fiefdom resources; `breadth_target` is a positive integer; thresholds are numeric.
 
@@ -1200,7 +1232,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/player_combatants.json` - Player unit definitions (level arrays follow the `m(L) = 1 + 0.1·(L−1)` curve: `√m` on `damage` and `max_hp`, flat defense/range/interval/speed)
 - `game/config/enemy_combatants.json` - Enemy unit definitions (includes the boss-tier `ettin`, source of the `ettin_slain` milestone); the same level curve, plus optional `requires: [{unit_class, count}]` prerequisites that warband assembly rolls up recursively
 - `game/config/progression.json` - Progression gates: `mesne_lord.requirements` (`manor_level` + `milestones`), counter-based `milestones` (`{id, counter, min}`; `slain.<class>` cross-checked against `enemy_combatants.json`), `barony.join_cooldown_days`, and `intro_campaign_switch` (`mode` switch/abandon, `repeatable`)
-- `game/config/mini_games.json` - Campaign level grids/maps/rewards plus Tower Defense starting gold, per-wave bounty cap, and picker suffix: `tower_defense.starting_gold` (optional non-negative integer, normal-play default), `tower_defense.round_gold_limit` (optional non-negative integer, default `1000`), optional per-level `levels[].starting_gold` / `baron_levels[].starting_gold`, optional per-level `round_gold_limit`, and `tower_defense.cost_suffix` (required non-empty display string); gold resolution is level override → mini-game default → `100`, bounty resolution is level override → mini-game default → `1000`
+- `game/config/mini_games.json` - Campaign level grids/maps/rewards plus Tower Defense starting gold, per-wave bounty cap, and picker suffix: every Tower Defense `levels[]` and `baron_levels[]` entry carries a required `map` resolved against `tower_defense/maps/`; `tower_defense.starting_gold` (optional non-negative integer, normal-play default), `tower_defense.round_gold_limit` (optional non-negative integer, default `1000`), optional per-level `levels[].starting_gold` / `baron_levels[].starting_gold`, optional per-level `round_gold_limit`, and `tower_defense.cost_suffix` (required non-empty display string); gold resolution is level override → mini-game default → `100`, bounty resolution is level override → mini-game default → `1000`
 - `game/config/tours.json` - Guided-tour catalog: unique snake_case tour IDs, `game`, positive `version`, `priority`, `auto_start`, `pause`, optional `level_ids` (positive level IDs that scope the tour; absent applies to every level of the game), optional `controls` (`back`/`next`/`skip`/`progress` visibility and label text IDs), theme/camera, and non-empty steps. Steps carry `id`, `text_id`, optional target (`target_id` or `board_rect`/`screen_rect`), placement/interaction/keyboard enums, camera/highlight/pointer config, target bounds, and optional per-step `controls`. Target IDs use `game.category[:instance]`; composite IDs such as `td.unit:swordsman` use a game-config ID suffix. Step and control-label text files must exist at `game/text/en/<text_id>.txt`; rect dimensions must be finite and positive. Validated by `validate_tours` in `tools/check_configs.py`.
 - `game/config/registration.json` - Registration gate: `mode` (`off`/`global_code`/`invite_only`), shared `global_code`, player-generation flag + UTC daily/lifetime limits, and the bounded in-memory `create_account_rate_limit` block (IPv6 prefix, max entries, prune interval). Server-only: never included in `getGameInfo`/`getAllConfigs`.
 - `game/config/reeve.json` - Server-only Reeve advisor config: `default_style`, `hard_limits` (`max_road_link`, `max_site_scan_radius`), `tracked_resources`, `breadth_target`, `thresholds`, `producer_chains` (resource → building stage chain), and `styles` (category/action weights, `road_first_weight`, `corridor_spacing`, `max_road_link`, style text ids). Producer chains are cross-checked against `fiefdom_building_types.json`. Never included in `getGameInfo`/`getAllConfigs`.
@@ -1208,8 +1240,8 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/heroes.json` - Hero definitions with equipment, skills, and status effects
 - `game/config/fiefdom_officials.json` - Fiefdom official templates with stats and roles
 - `game/config/tower_defense/mobs.json` - Mob definitions (sprite local frame: `forward_vector` + `sprite_up_vector`)
-- `game/config/tower_defense/projectiles.json` - Projectile definitions (sprite local frame: `forward_vector` + `sprite_up_vector`)
-- `game/config/tower_defense/units.json` / `towers.json` - Tower Defense piece catalogs. Optional `path_snap_distance` is a non-negative board-unit engage distance; `0`/absent disables near-path snapping. Optional `anchor` is a normalized sprite anchor `{x, y}` defaulting to bottom-centre `{0.5, 1.0}`; the anchor is the logical placement/snap point. Optional `path_clearance` overrides the path-centreline distance used by both placement collision and snapping (otherwise derived from the path buffer and `exclusion_radius`).
+- `game/config/tower_defense/projectiles.json` - Projectile definitions (sprite local frame: `forward_vector` + `sprite_up_vector`); includes `ballista_bolt` (`speed: 800`, reusing `war_arrow.png`) alongside longbow's `war_arrow` (`speed: 650`)
+- `game/config/tower_defense/units.json` / `towers.json` - Tower Defense piece catalogs. Optional `path_snap_distance` is a non-negative board-unit engage distance; `0`/absent disables near-path snapping. Optional `anchor` is a normalized sprite anchor `{x, y}` defaulting to bottom-centre `{0.5, 1.0}`; the anchor is the logical placement/snap point. Optional `path_clearance` overrides the path-centreline distance used by both placement collision and snapping (otherwise derived from the path buffer and `exclusion_radius`). Optional `projectile_id` / `projectile_ids` must reference entries in `projectiles.json`. The ballista is single-target (`area_of_effect: false`), cost `500`, damage `[150, 225]`, `attack_rate: 0.3`, range `420`, and uses `projectile_id: "ballista_bolt"`.
 - `game/config/tower_defense/unit_unlocks.json` - Tower Defense starting units/towers and `levels_completed` milestone rewards; IDs cross-check against `units.json`/`towers.json`. See `server/docs/tower_defense_units.md`.
 - `game/config/tower_defense/ui_theme.json` - Tower Defense-scoped HUD text ink + cost-badge theme: semantic `ink` roles (`primary`/`money`/`danger`) with outline/shadow paint and a `surfaces` map; dimensions are canvas units, and the theme never participates in browser-resize relayout. See `server/docs/tower_defense_ui_theme.md`.
 - `game/config/manor_ui.json` - Manor UI config (`build_order` governs the build-palette button order only — it never overrides the client's display/level/affordability filters)
