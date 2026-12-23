@@ -43,6 +43,19 @@ Precedence for the one-time completion bonus:
 An explicit zero map is still an override; it does not fall through to the
 default table. Omitting the quest fields keeps the `mini_games.json` behavior.
 
+## Tower Defense spawn schedule fallback
+
+A Tower Defense quest level may author enemy waves in `levels.<id>.rounds` or
+omit them. A level authors enemies only when `rounds` is an array containing at
+least one spawn entry; missing `rounds`, `rounds: []`, or all-empty rounds all
+mean "use the general wave template". The server still reads the quest file's
+display name and reward overrides in that case. The general generator uses
+`tower_defense/wave_templates.json` with the level's `difficulty` and the
+character's completed-level count for mob unlocks, while the total wave count
+comes from the matching `mini_games.json` `levels[]` / `baron_levels[]`
+`rounds` field. Great Wolf Marche levels 10–25 use this default so its schedule
+file carries only metadata and zero reward overrides.
+
 ## Current campaign content
 
 All four campaign quest files configure zero level rewards and zero completion

@@ -2945,9 +2945,30 @@ static int query_td_completed_count(sqlite::database& db, int character_id) {
 }
 
 /**
+ * Whether a schedule level actually authors any enemies.
+ *
+ * Missing/empty `rounds` or rounds containing only empty arrays means the
+ * level uses the general wave-template generator instead.
+ */
+static bool has_authored_td_enemies(const json& level) {
+    if (!level.is_object() || !level.contains("rounds") ||
+        !level["rounds"].is_array()) {
+        return false;
+    }
+    for (const auto& round : level["rounds"]) {
+        if (round.is_array() && !round.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Load spawn schedule for a specific round from a schedule file.
- * Falls back to procedural generation if file/level/round not found.
- * Overrides out_total_rounds and out_display_name_key from the schedule data.
+ * Falls back to procedural generation if file/level/round not found or the
+ * level authors no enemies. Authored enemy rounds override out_total_rounds
+ * and out_display_name_key; procedural levels keep the configured total rounds
+ * and still pick up the schedule file's display name.
  */
 static json load_spawn_schedule_for_round(
     GameConfigCache& config_cache,
@@ -2971,14 +2992,15 @@ static json load_spawn_schedule_for_round(
     }
 
     const json& data = *schedule_opt;
+    out_display_name_key = data.value("display_name_key", std::string());
     std::string level_key = std::to_string(level_id);
 
-    if (data.contains("levels") && data["levels"].contains(level_key)) {
+    if (data.contains("levels") && data["levels"].is_object() &&
+        data["levels"].contains(level_key)) {
         const json& level = data["levels"][level_key];
-        if (level.contains("rounds") && level["rounds"].is_array()) {
+        if (has_authored_td_enemies(level)) {
             int total = static_cast<int>(level["rounds"].size());
             out_total_rounds = total;
-            out_display_name_key = data.value("display_name_key", std::string());
 
             if (round_index >= 0 && round_index < total) {
                 json round = level["rounds"][round_index];
@@ -2992,11 +3014,24 @@ static json load_spawn_schedule_for_round(
                 }
                 return round;
             }
+
+            std::cerr << "[tdRound] Schedule file '" << schedule_file
+                      << "' missing level " << level_key << " round " << round_index
+                      << ", falling back to procedural" << std::endl;
+            return generate_td_spawn_schedule(
+                config_cache, difficulty, round_index, completed_count, spawn_points);
         }
+
+        std::cerr << "[tdRound] Schedule file '" << schedule_file
+                  << "' level " << level_key
+                  << " has no authored enemies, using general template"
+                  << std::endl;
+        return generate_td_spawn_schedule(
+            config_cache, difficulty, round_index, completed_count, spawn_points);
     }
 
     std::cerr << "[tdRound] Schedule file '" << schedule_file
-              << "' missing level " << level_key << " round " << round_index
+              << "' missing level " << level_key
               << ", falling back to procedural" << std::endl;
     return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_points);
 }

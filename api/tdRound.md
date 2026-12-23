@@ -58,6 +58,27 @@ Manages tower defense round lifecycle — creates a new game session or complete
 }
 ```
 
+### Spawn schedule and wave count
+
+Tower Defense wave content is resolved per level:
+
+1. If the level's spawn-schedule file (`schedule_file` or
+   `baron_schedule_file`) has authored enemy `rounds` with at least one spawn
+   entry, those rounds are returned verbatim and the authored round count
+   becomes `total_rounds`.
+2. Otherwise, including when the schedule file or level key is missing, missing
+   or empty `rounds`, or only empty rounds, the server generates the requested
+   wave from `tower_defense/wave_templates.json` using the level's `difficulty`,
+   the character's completed Tower Defense count for mob unlocks, and the map's
+   spawn points.
+3. On the general-template path, `total_rounds` stays at the matching
+   `mini_games.json` `levels[]` / `baron_levels[]` positive integer `rounds`
+   value (baron levels 10–25 use 10). The schedule file's `display_name_key` is
+   still returned.
+
+Great Wolf Marche levels 10–25 author no enemies and therefore use the general
+template while retaining their zero reward and completion-bonus overrides.
+
 ### Starting gold
 
 The `gold` value in the kickoff response is resolved per new session:

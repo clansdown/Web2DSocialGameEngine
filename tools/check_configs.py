@@ -4949,12 +4949,9 @@ class ConfigValidator:
                         schedule_file, f"Level '{level_key}'.reward", level_data.get("reward")
                     )
 
+                # A level with no authored enemy rounds uses the general
+                # wave-template generator. Only validate authored rounds.
                 if "rounds" not in level_data:
-                    self._add_issue(
-                        schedule_file, 1, None,
-                        f"Level '{level_key}' missing required key: rounds",
-                        Severity.ERROR
-                    )
                     continue
 
                 rounds_obj: object = level_data["rounds"]
@@ -5381,7 +5378,7 @@ class ConfigValidator:
     def validate_mini_games_tower_defense_levels(
         self, file: Path, game_config_dir: Path
     ) -> None:
-        """Validate tower_defense levels declare existing maps."""
+        """Validate tower_defense levels declare maps and total wave counts."""
         try:
             content: str = file.read_text(encoding="utf-8")
         except Exception as e:
@@ -5405,6 +5402,20 @@ class ConfigValidator:
                 if not isinstance(level_entry, dict):
                     continue
                 level_id: object = level_entry.get("id")
+                rounds_value: object = level_entry.get("rounds")
+                if (
+                    isinstance(rounds_value, bool)
+                    or not isinstance(rounds_value, int)
+                    or rounds_value < 1
+                ):
+                    self._add_issue(
+                        file,
+                        1,
+                        None,
+                        f"tower_defense {tier_name} level {level_id}: "
+                        "'rounds' must be a positive integer",
+                        Severity.ERROR,
+                    )
                 map_name: object = level_entry.get("map")
                 if not isinstance(map_name, str) or not map_name.strip():
                     self._add_issue(

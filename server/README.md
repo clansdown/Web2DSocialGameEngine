@@ -701,7 +701,7 @@ On startup, the server loads game configuration and image data from the
    - `fiefdom_officials.json` - Fiefdom official templates
     - `wall_config.json` - Wall configuration definitions
     - `mini_games.json` - Mini-game definitions including level grids, default campaign rewards, replay config, and an optional `image` field (client-facing card image path)
-    - `tower_defense/spawn_schedules/` and `weeding/*_marche.json` - Campaign quest files. They may override the default level reward (`levels.<id>.reward` then `default_level_reward`) and the one-time `completion_bonus`; see `docs/mini_game_rewards.md`
+    - `tower_defense/spawn_schedules/` and `weeding/*_marche.json` - Campaign quest files. They may override the default level reward (`levels.<id>.reward` then `default_level_reward`) and the one-time `completion_bonus`; Tower Defense schedule levels may also author enemy `rounds`, while missing or empty rounds use the general `wave_templates.json` generator; see `docs/mini_game_rewards.md`
     - `tower_defense/ongoing.json` - Ongoing-mode options for Tower Defense (difficulty/size availability + silver reward tables)
     - `weeding/board.json` - Global Assarter board-generation settings (aspect tolerance, dimension bounds, rock probability, bottom-entry minimum, and the rock art keys `rock_image_file` + `rock_sprite` — the authored render frame that sizes the rock like a plant)
     - `weeding/ongoing.json` - Ongoing-mode options for Assarting (difficulty, generated board rules, tile-count silver rewards)
