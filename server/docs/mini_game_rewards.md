@@ -56,6 +56,14 @@ comes from the matching `mini_games.json` `levels[]` / `baron_levels[]`
 `rounds` field. Great Wolf Marche levels 10–25 use this default so its schedule
 file carries only metadata and zero reward overrides.
 
+`wave_templates.json` is authoritative: the server has no internal TD mob
+fallback. Missing or invalid template data makes the wave generation return an
+error instead of synthesizing enemies. Template groups must keep early waves
+single-mob; multi-mob groups start at wave 5 using only low-tier mobs for that
+wave (`dire_rat`/`wolf`/`great_wolf` at waves 5–6, adding `boar` from wave 7),
+while higher-tier mobs stay on solo groups. The early curve is tuned to give
+decent copper via extra `dire_rat` streams without stacking tough groups.
+
 ## Current campaign content
 
 All four campaign quest files configure zero level rewards and zero completion

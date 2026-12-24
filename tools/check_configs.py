@@ -5,7 +5,8 @@ Validates all JSON config files against their schema rules.
 
 Usage:
     ./tools/check_configs.py          # Show errors and warnings
-    ./tools/check_configs.py --no-warnings  # Show errors only
+    ./tools/check_configs.py --no-warnings  # Show warnings suppressed, errors still shown
+    ./tools/check_configs.py --quiet  # Quiet success; print errors only
     ./tools/check_configs.py -h       # Show help
 
 Exit codes:
@@ -5055,24 +5056,64 @@ class ConfigValidator:
             self._add_issue(wt_file, 1, None, "Expected a JSON object", Severity.ERROR)
             return
 
+        valid_enemy_ids: set[str] = set()
+        mobs_file: Path = game_config_dir / "tower_defense" / "mobs.json"
+        if mobs_file.exists():
+            try:
+                mobs_content: str = mobs_file.read_text(encoding="utf-8")
+                mobs_data: object = self._validate_json(mobs_content, mobs_file)
+                if isinstance(mobs_data, dict) and isinstance(mobs_data.get("mobs"), dict):
+                    valid_enemy_ids = set(mobs_data["mobs"].keys())
+            except Exception:
+                pass
+        else:
+            self._add_issue(
+                mobs_file, 1, None,
+                "Can't find mobs.json for wave template mob cross-reference; skipping cross-reference checks",
+                Severity.WARN
+            )
+
         # Validate mob_unlocks
+        unlock_mob_ids: set[str] = set()
+        has_threshold_zero: bool = False
         if "mob_unlocks" in data:
             mu: object = data["mob_unlocks"]
             if isinstance(mu, dict):
+                if len(mu) == 0:
+                    self._add_issue(wt_file, 1, None, "mob_unlocks must not be empty", Severity.ERROR)
                 for key, val in mu.items():
                     try:
-                        int(key)
+                        threshold: int = int(key)
                     except ValueError:
                         self._add_issue(wt_file, 1, None, f"mob_unlocks key '{key}' must be an integer", Severity.ERROR)
+                        threshold = -1
+                    if threshold < 0:
+                        self._add_issue(wt_file, 1, None, f"mob_unlocks key '{key}' must be a non-negative integer", Severity.ERROR)
                     if not isinstance(val, list):
                         self._add_issue(wt_file, 1, None, f"mob_unlocks.{key} must be an array of mob IDs", Severity.ERROR)
+                        continue
+                    if key == "0" and len(val) > 0:
+                        has_threshold_zero = True
+                    for mob_idx, mob_id in enumerate(val):
+                        if not isinstance(mob_id, str) or not mob_id:
+                            self._add_issue(wt_file, 1, None, f"mob_unlocks.{key}[{mob_idx}] must be a non-empty string", Severity.ERROR)
+                            continue
+                        unlock_mob_ids.add(mob_id)
+                        if valid_enemy_ids and mob_id not in valid_enemy_ids:
+                            self._add_issue(wt_file, 1, None, f"mob_unlocks.{key}[{mob_idx}]: unknown mob '{mob_id}'", Severity.ERROR)
+                if not has_threshold_zero:
+                    self._add_issue(wt_file, 1, None, "mob_unlocks must define at least one mob at threshold 0", Severity.ERROR)
             else:
                 self._add_issue(wt_file, 1, None, "mob_unlocks must be an object", Severity.ERROR)
+        else:
+            self._add_issue(wt_file, 1, None, "Missing required top-level key: mob_unlocks", Severity.ERROR)
 
         # Validate difficulty_templates
         if "difficulty_templates" in data:
             dt: object = data["difficulty_templates"]
             if isinstance(dt, dict):
+                if len(dt) == 0:
+                    self._add_issue(wt_file, 1, None, "difficulty_templates must not be empty", Severity.ERROR)
                 for diff_key, diff_val in dt.items():
                     try:
                         int(diff_key)
@@ -5085,15 +5126,17 @@ class ConfigValidator:
                         continue
 
                     rounds_val: object = diff_val.get("rounds")
-                    if not isinstance(rounds_val, list):
-                        self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds must be an array", Severity.ERROR)
+                    if not isinstance(rounds_val, list) or len(rounds_val) == 0:
+                        self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds must be a non-empty array", Severity.ERROR)
                         continue
 
                     for round_idx, round_val in enumerate(rounds_val):
+                        wave_number: int = round_idx + 1
                         if not isinstance(round_val, list):
                             self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}] must be an array", Severity.ERROR)
                             continue
 
+                        has_mob_group: bool = False
                         for entry_idx, entry in enumerate(round_val):
                             if not isinstance(entry, dict):
                                 self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}] must be an object", Severity.ERROR)
@@ -5110,6 +5153,36 @@ class ConfigValidator:
                                 mobs_val: object = entry["mobs"]
                                 if not isinstance(mobs_val, list) or len(mobs_val) == 0:
                                     self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].mobs must be a non-empty array", Severity.ERROR)
+                                    mobs_val = []
+                                else:
+                                    has_mob_group = True
+                                    allowed_multi: set[str] = {"dire_rat", "wolf"}
+                                    if round_idx >= 4:
+                                        allowed_multi.add("great_wolf")
+                                    if round_idx >= 6:
+                                        allowed_multi.add("boar")
+                                    if len(mobs_val) > 1 and round_idx < 4:
+                                        self._add_issue(
+                                            wt_file, 1, None,
+                                            f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}]: "
+                                            f"multi-mob groups are not allowed before wave 5 (wave {wave_number})",
+                                            Severity.ERROR,
+                                        )
+                                    for mob_idx, mob_id in enumerate(mobs_val):
+                                        if not isinstance(mob_id, str) or not mob_id:
+                                            self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].mobs[{mob_idx}] must be a non-empty string", Severity.ERROR)
+                                            continue
+                                        if valid_enemy_ids and mob_id not in valid_enemy_ids:
+                                            self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].mobs[{mob_idx}]: unknown mob '{mob_id}'", Severity.ERROR)
+                                        if unlock_mob_ids and mob_id not in unlock_mob_ids:
+                                            self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].mobs[{mob_idx}]: mob '{mob_id}' is not in mob_unlocks", Severity.ERROR)
+                                        if len(mobs_val) > 1 and round_idx >= 4 and mob_id not in allowed_multi:
+                                            self._add_issue(
+                                                wt_file, 1, None,
+                                                f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}]: "
+                                                f"high-tier mob '{mob_id}' cannot share a multi-mob group at wave {wave_number}",
+                                                Severity.ERROR,
+                                            )
 
                                 for field in ("count", "interval_ms", "initial_delay_ms"):
                                     if field not in entry:
@@ -5142,6 +5215,11 @@ class ConfigValidator:
                                             if isinstance(efv, dict):
                                                 if "min" not in efv or "max" not in efv:
                                                     self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].escalation.{ef} must have min and max", Severity.ERROR)
+
+                        if not has_mob_group:
+                            self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}] must contain at least one mob group", Severity.ERROR)
+            else:
+                self._add_issue(wt_file, 1, None, "difficulty_templates must be an object", Severity.ERROR)
         else:
             self._add_issue(wt_file, 1, None, "Missing required top-level key: difficulty_templates", Severity.ERROR)
 
@@ -8961,6 +9039,7 @@ def parse_args() -> argparse.Namespace:
 Examples:
   ./tools/check_configs.py                    # Show errors and warnings
   ./tools/check_configs.py --no-warnings      # Show errors only
+  ./tools/check_configs.py --quiet            # Print errors only; no success/warning output
   ./tools/check_configs.py -h                 # Show this help
   ./tools/check_configs.py --verbose          # Show validated files on success
   ./tools/check_configs.py -c game/config -g game/config     # Explicit paths
@@ -8975,6 +9054,11 @@ Exit codes:
         "--no-warnings", "-w",
         action="store_true",
         help="Suppress warnings, only show errors"
+    )
+    parser.add_argument(
+        "--quiet", "-q",
+        action="store_true",
+        help="Suppress warnings and success output; still print errors"
     )
     parser.add_argument(
         "--verbose", "-v",
@@ -9018,7 +9102,7 @@ def main() -> Literal[0, 1]:
     errors, warnings = validator.validate_all(
         config_dir,
         game_config_dir=game_config_dir,
-        show_warnings=not args.no_warnings
+        show_warnings=not args.no_warnings and not args.quiet
     )
 
     has_output: bool = False
@@ -9035,7 +9119,7 @@ def main() -> Literal[0, 1]:
         print("", file=sys.stderr)
 
     error_count: int = len(errors)
-    warning_count: int = len(warnings) if not args.no_warnings else 0
+    warning_count: int = len(warnings) if (not args.no_warnings and not args.quiet) else 0
 
     if error_count > 0:
         print(f"Summary: {error_count} error(s), {warning_count} warning(s)", file=sys.stderr)
@@ -9048,11 +9132,12 @@ def main() -> Literal[0, 1]:
         print(f"Summary: {error_count} error(s), {warning_count} warning(s)", file=sys.stderr)
         return 1
 
-    print("All configs present and valid ✓")
+    if not args.quiet:
+        print("All configs present and valid ✓")
 
-    if args.verbose:
-        for file in validator.validated_files:
-            print(f"  - {file.name}")
+        if args.verbose:
+            for file in validator.validated_files:
+                print(f"  - {file.name}")
 
     return 0
 

@@ -513,6 +513,25 @@ GameConfigCache::prepareReload(bool force_all, config_reload_result& result) {
             return nullptr;
         }
 
+        // Reuse the previous snapshot when the loaded content is unchanged.
+        // This makes SIGHUP content-driven even if mtime was preserved by a
+        // sync tool or two writes landed in the same timestamp tick.
+        if (previous) {
+            const auto previous_file_it = previous->files.find(name);
+            if (previous_file_it != previous->files.end() &&
+                previous_file_it->second &&
+                *previous_file_it->second == *loaded) {
+                next->files[name] = previous_file_it->second;
+                next->mtimes[name] = st.st_mtime;
+                const auto previous_gen_it = previous->generations.find(name);
+                next->generations[name] =
+                    (previous_gen_it == previous->generations.end())
+                        ? 0
+                        : previous_gen_it->second;
+                continue;
+            }
+        }
+
         next->files[name] = std::move(loaded);
         next->mtimes[name] = st.st_mtime;
         next->generations[name] = ++next_generation;

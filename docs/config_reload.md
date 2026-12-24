@@ -26,8 +26,10 @@ implementation replaces the old `RAVENEST_CONFIG_HOT_RELOAD=1` in-place path
 `ConfigReloadService` runs a 250 ms worker. SIGHUP sets a `sig_atomic_t`; the
 worker prepares every cache before committing any:
 
-1. `GameConfigCache::prepareReload(false, result)` builds a complete new
-   `config_state` (changed files re-read, unchanged files shared).
+1. `GameConfigCache::prepareReload(true, result)` builds a complete new
+   `config_state` (all files re-read and compared by content; unchanged
+   content reuses the previous snapshot, so mtime changes or preserved mtimes
+   cannot hide a template/config edit).
 2. `TowerDefenseMapCache::prepareReload(result)` and
    `CombatMapCache::prepareReload(result)` do the same for map JSONs.
 3. If any prepare fails, nothing is committed; the previous state stays active.

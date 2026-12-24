@@ -2493,39 +2493,44 @@ static json generate_td_spawn_schedule(
 {
     const auto& wt = config.getTowerDefenseWaveTemplates();
 
-    auto fallback = [&]() -> json {
-        json entry;
-        entry["enemy_id"] = "dire_rat";
-        entry["count"] = 5 + difficulty;
-        entry["interval_ms"] = 2000;
-        entry["initial_delay_ms"] = 1000;
-        json fb = json::array();
-        fb.push_back(entry);
-        return fb;
+    auto fail = [](const std::string& reason) -> json {
+        std::cerr << "[tdRound] TD wave template error: " << reason << std::endl;
+        return json::array();
     };
 
-    if (wt.is_null() || !wt.contains("difficulty_templates")) {
-        return fallback();
+    if (wt.is_null() || !wt.is_object() || !wt.contains("difficulty_templates")) {
+        return fail("tower_defense/wave_templates.json missing or has no difficulty_templates");
     }
 
-    // Build unlocked mob set from completed_count
+    // Build unlocked mob set from completed_count. All enemy ids come from
+    // wave_templates.json; there is no hardcoded fallback mob.
+    if (!wt.contains("mob_unlocks") || !wt["mob_unlocks"].is_object()) {
+        return fail("wave_templates.json missing mob_unlocks");
+    }
     std::set<std::string> unlocked_mobs;
-    if (wt.contains("mob_unlocks")) {
+    try {
         for (auto& [key, val] : wt["mob_unlocks"].items()) {
             int threshold = std::stoi(key);
-            if (completed_count >= threshold) {
+            if (completed_count >= threshold && val.is_array()) {
                 for (auto& m : val) {
-                    unlocked_mobs.insert(m.get<std::string>());
+                    if (m.is_string()) {
+                        unlocked_mobs.insert(m.get<std::string>());
+                    }
                 }
             }
         }
+    } catch (const std::exception& e) {
+        return fail(std::string("invalid mob_unlocks: ") + e.what());
     }
     if (unlocked_mobs.empty()) {
-        unlocked_mobs.insert("dire_rat");
+        return fail("wave_templates.json mob_unlocks produced no unlocked mobs");
     }
 
     // Find the template for this difficulty
     const auto& templates = wt["difficulty_templates"];
+    if (!templates.is_object() || templates.empty()) {
+        return fail("wave_templates.json difficulty_templates is empty");
+    }
     const json* tmpl = nullptr;
     for (int d = difficulty; d >= 1; --d) {
         std::string dk = std::to_string(d);
@@ -2538,8 +2543,9 @@ static json generate_td_spawn_schedule(
         tmpl = &templates.begin().value();
     }
 
-    if (!tmpl->contains("rounds") || !(*tmpl)["rounds"].is_array()) {
-        return fallback();
+    if (!tmpl->contains("rounds") || !(*tmpl)["rounds"].is_array() ||
+        (*tmpl)["rounds"].empty()) {
+        return fail("wave_templates.json difficulty template has no rounds");
     }
 
     const auto& rounds = (*tmpl)["rounds"];
@@ -2558,7 +2564,7 @@ static json generate_td_spawn_schedule(
             }
         }
         if (escalation_cfg.is_null()) {
-            return fallback();
+            return fail("wave_templates.json escalation round has no escalation config");
         }
 
         int extra = round_number - escalation_base_round;
@@ -2573,12 +2579,12 @@ static json generate_td_spawn_schedule(
 
     const auto& round_groups = rounds[template_index];
     if (!round_groups.is_array()) {
-        return fallback();
+        return fail("wave_templates.json round is not an array");
     }
 
     json result = resolve_template_round(round_groups, unlocked_mobs, spawn_points);
     if (result.empty()) {
-        return fallback();
+        return fail("wave_templates.json round produced no spawns");
     }
     return result;
 }
@@ -3353,6 +3359,10 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                         next_schedule = generate_td_spawn_schedule(config_cache, session->difficulty, new_round, advance_completed, advance_spawn_points, schedule, total);
                     }
                 }
+                if (session->mini_game == "tower_defense" && next_schedule.empty()) {
+                    response.error = "Tower Defense wave template missing or invalid";
+                    return response;
+                }
 
                 response.data["session_id"] = session_id;
                 response.data["next_round"] = true;
@@ -3556,6 +3566,10 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                         }
                     }
 
+                    if (mini_game == "tower_defense" && resume_spawn_schedule.empty()) {
+                        response.error = "Tower Defense wave template missing or invalid";
+                        return response;
+                    }
                     if (resume_schedule_was_missing && !resume_spawn_schedule.empty()) {
                         player_state_db::store_spawn_schedule(
                             db, existing->id, resume_spawn_schedule);
@@ -3818,6 +3832,11 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
             if (character_id > 0) kickoff_completed = query_td_completed_count(db, character_id);
             spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, 0, kickoff_completed, empty_sp);
         }
+        }
+
+        if (mini_game == "tower_defense" && spawn_schedule.empty()) {
+            response.error = "Tower Defense wave template missing or invalid";
+            return response;
         }
 
         auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());

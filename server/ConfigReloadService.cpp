@@ -89,7 +89,9 @@ bool ConfigReloadService::reloadAll(config_reload_result& result) {
     config_reload_result combat_result;
 
     // Prepare everything first. Any failure leaves every cache untouched.
-    auto next_config = config_->prepareReload(false, config_result);
+    // Re-read all config files on SIGHUP; prepareReload keeps the previous
+    // snapshot for files whose loaded content is unchanged.
+    auto next_config = config_->prepareReload(true, config_result);
     if (!next_config) {
         std::cerr << "[GameConfigCache] Reload aborted: "
                   << config_result.error << std::endl;

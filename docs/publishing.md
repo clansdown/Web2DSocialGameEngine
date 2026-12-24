@@ -29,7 +29,7 @@ of the full pipeline:
 | `tools/push_app.sh` | Builds the client and publishes only the Pages shell; takes no arguments. |
 | `tools/push_server.sh` | Full server deploy: image pull, all content, env/compose, tools, restart; takes no arguments. |
 | `tools/push_r2_assets.sh` | Uploads R2 assets only (`images`, `sounds`, `music`); no server mirror or restart; takes no arguments. |
-| `tools/push_config_files.sh` | Mirrors `game/config/` and reloads (SIGHUP). |
+| `tools/push_config_files.sh` | Validates configs first (`check_configs.py --quiet`; refuses to push on errors), mirrors `game/config/`, and reloads (SIGHUP). |
 | `tools/push_assets.sh` | Uploads R2 assets (`images`, `sounds`, `music`) and mirrors `game/images/` to the server. |
 | `tools/push_text.sh` | Mirrors `game/text/` and reloads (clears the text cache). |
 | `tools/push_server_content.sh` | Mirrors all `game/` content and reloads; no image pull/env/compose changes. |

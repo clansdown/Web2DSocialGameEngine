@@ -1187,7 +1187,8 @@ Validates all JSON configuration files against their schema rules. Written in Py
 **Usage:**
 ```bash
 ./tools/check_configs.py              # Show errors and warnings
-./tools/check_configs.py --no-warnings  # Show errors only
+./tools/check_configs.py --no-warnings  # Show warnings suppressed, errors still shown
+./tools/check_configs.py --quiet      # Quiet success; print errors only
 ./tools/check_configs.py -h           # Show help
 ```
 
@@ -1251,6 +1252,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/tower_defense/unit_unlocks.json` - Tower Defense starting units/towers and `levels_completed` milestone rewards; IDs cross-check against `units.json`/`towers.json`. See `server/docs/tower_defense_units.md`.
 - `game/config/tower_defense/ui_theme.json` - Tower Defense-scoped HUD text ink + cost-badge theme: semantic `ink` roles (`primary`/`money`/`danger`) with outline/shadow paint and a `surfaces` map; dimensions are canvas units, and the theme never participates in browser-resize relayout. See `server/docs/tower_defense_ui_theme.md`.
 - `game/config/tower_defense/spawn_schedules/*.json` - Campaign quest metadata and optional authored enemy rounds (`display_name_key` and `levels` required; top-level rewards/completion bonus overrides validated; any present `rounds` entries validated against `mobs.json`). A level with no authored enemies (missing/empty `rounds` or only empty rounds) falls back to `wave_templates.json` general generation while retaining the configured total wave count and schedule metadata. Great Wolf Marche levels 10–25 use this fallback.
+- `game/config/tower_defense/wave_templates.json` - General Tower Defense wave templates: required non-empty `mob_unlocks` with at least one mob at threshold 0; every template mob must exist in `mobs.json` and appear in `mob_unlocks`; non-empty `difficulty_templates` with non-empty rounds containing mob groups. Multi-mob groups are disallowed before wave 5; waves 5–6 may mix only `dire_rat`/`wolf`/`great_wolf`, wave 7+ may also mix `boar`; `matted_wolf`/`triboar`/`dire_wolf` remain single-mob groups. The server has no internal TD mob fallback: missing/invalid template data returns a `Tower Defense wave template missing or invalid` error.
 - `game/config/manor_ui.json` - Manor UI config (`build_order` governs the build-palette button order only — it never overrides the client's display/level/affordability filters)
 - `game/config/ui_textures.json` - Textured text-panel padding + optional per-file `texture_slice_px` border-image insets for `StoryText`/`GameText`, plus the required `book` geometry block (opened/trigger images, page rectangles, single-page crop, width threshold) used by the shared bestiary; there are no runtime geometry fallbacks
 - `game/config/manor_river.json` - River templates (meandering polylines `points` + band `width`; seeded per-fiefdom with 0/90/180/270° rotation — see `server/tables/fiefdom_river.md`)
@@ -1798,7 +1800,7 @@ Build the full game progression and content system with a working tower defense 
 - `tools/push_app.sh` - no-argument client build + Pages-only deploy
 - `tools/push_server.sh` - no-argument full server deploy (no client/R2/Pages)
 - `tools/push_r2_assets.sh` - no-argument R2-only asset upload
-- `tools/push_config_files.sh` - `game/config/` mirror + reload
+- `tools/push_config_files.sh` - config validation preflight (`check_configs.py --quiet`, refuses to push on errors) + `game/config/` mirror + reload
 - `tools/push_assets.sh` - R2 assets (`images`, `sounds`, `music`) + server `game/images/`
 - `tools/push_text.sh` - `game/text/` mirror + reload (clears the text cache)
 - `tools/push_server_content.sh` - all `game/` content mirror + reload
