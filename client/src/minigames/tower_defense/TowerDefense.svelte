@@ -38,6 +38,7 @@
   import { loadMap } from '../../lib/tower_defense_map';
   import type { BoardMapData, BoardMapExclusionZone } from '../../lib/tower_defense_map';
   import { compute_destination_area, compute_spawn_area } from './tour_areas';
+  import { order_picker_piece_ids } from './picker_order';
   import {
     probe_path_side,
     resolve_path_snap,
@@ -2370,7 +2371,12 @@
     ucol.setGutter(10);
     unitColumn = ucol;
 
-    for (const id of Object.keys(allPieces)) {
+    // Picker columns run top-to-bottom in introduction order (oldest first).
+    const orderedPieceIds = order_picker_piece_ids(
+      Object.keys(allPieces),
+      data.piece_order
+    );
+    for (const id of orderedPieceIds) {
       const p = allPieces[id];
       const isUnit = soldierIds.has(id);
       const cX = isUnit ? cX_unit : cX_tower;

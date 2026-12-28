@@ -3641,6 +3641,7 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     response.data["projectiles"] = config_cache.getTowerDefenseProjectiles();
                     response.data["cost_suffix"] = config_cache.getTowerDefenseCostSuffix();
                     response.data["ui_theme"] = config_cache.getTowerDefenseUiTheme();
+                    response.data["piece_order"] = UnitUnlockCalculator::get_piece_order(config_cache.snapshot());
 
                     // Filter towers/units by player unlocks
                     {
@@ -3913,6 +3914,7 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
         response.data["projectiles"] = config_cache.getTowerDefenseProjectiles();
         response.data["cost_suffix"] = config_cache.getTowerDefenseCostSuffix();
         response.data["ui_theme"] = config_cache.getTowerDefenseUiTheme();
+        response.data["piece_order"] = UnitUnlockCalculator::get_piece_order(config_cache.snapshot());
 
         // Filter towers/units by player unlocks
         {

@@ -10,6 +10,18 @@ The server forwards the unlocked piece entries to the client in the TD kickoff
 response. The client renders the picker from that filtered catalog, so a unit
 that is not unlocked simply has no button.
 
+## Picker column order
+
+Picker buttons are ordered by introduction order, top = oldest and bottom =
+newest within each column. The source of truth is `unit_unlocks.json`:
+`starting.units`/`starting.towers` first, then each milestone sorted by its
+required completed-level count (file order breaks ties), taking reward units
+then towers. The server sends this flat id list as `piece_order` on kickoff and
+resume; the client orders the pieces it received by that list and appends any
+unlisted catalog ids in catalog order (or uses catalog order when the field is
+absent). This matters because the JSON catalogs are objects whose keys are
+serialized alphabetically, so object key order cannot carry the unlock sequence.
+
 ## `units.json` / `towers.json`
 
 Each catalog is an object under its root key:

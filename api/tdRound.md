@@ -53,7 +53,16 @@ Manages tower defense round lifecycle — creates a new game session or complete
         "map_metadata": { ... },
         "mobs": { ... },
         "towers": { ... },
-        "units": { ... }
+        "units": { ... },
+        "piece_order": [
+            "swordsman",
+            "shortbow_archer",
+            "longbow_archer",
+            "single_archer_tower",
+            "alchemist",
+            "three_archer_tower",
+            "ballista"
+        ]
     }
 }
 ```
@@ -125,6 +134,15 @@ stops increasing the copper readout once the wave's bounty reaches the limit.
   in-wave placements are charged by the same diff.
 - Loss/forfeit does not persist copper across attempts; the next attempt starts
   at wave 1 with the level's starting gold.
+
+### Picker order
+
+`piece_order` is a flat array of unit/tower ids in introduction order, derived
+from `unit_unlocks.json` (`starting` first, then milestones sorted by required
+completed-level count, file order breaking ties). It is included on both kickoff
+and resume responses. The client renders each picker column top-to-bottom from
+this order — oldest piece at the top, newest at the bottom — after filtering to
+the unlocked catalogs it received. Missing payloads fall back to catalog order.
 
 ### Cost suffix
 

@@ -251,6 +251,8 @@ export interface KickoffResponse {
   towers?: KickoffTowers;
   units?: KickoffUnits;
   ui_theme?: td_ui_theme;
+  /** Picker piece ids in introduction order (oldest first). */
+  piece_order?: string[];
   resumed?: boolean;
 }
 

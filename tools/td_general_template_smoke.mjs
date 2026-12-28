@@ -137,6 +137,22 @@ try {
     new Set(['dire_rat', 'wolf', 'great_wolf']),
     'wave 1'
   );
+  const expected_piece_order = [
+    'swordsman',
+    'shortbow_archer',
+    'longbow_archer',
+    'single_archer_tower',
+    'alchemist',
+    'three_archer_tower',
+    'ballista'
+  ];
+  if (
+    JSON.stringify(kickoff.data.piece_order) !== JSON.stringify(expected_piece_order)
+  ) {
+    throw new Error(
+      `expected piece_order ${JSON.stringify(expected_piece_order)}, got ${JSON.stringify(kickoff.data.piece_order)}`
+    );
+  }
 
   let final_result = null;
   for (let wave = 1; wave <= 10; wave++) {
@@ -192,6 +208,14 @@ try {
               total_rounds: resumed.data.total_rounds,
               round_number: resumed.data.round_number
             })}`
+          );
+        }
+        if (
+          JSON.stringify(resumed.data.piece_order) !==
+          JSON.stringify(expected_piece_order)
+        ) {
+          throw new Error(
+            `resume piece_order mismatch: ${JSON.stringify(resumed.data.piece_order)}`
           );
         }
       }

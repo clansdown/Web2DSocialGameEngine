@@ -1,7 +1,10 @@
 #include "UnitUnlockCalculator.hpp"
 #include "GameConfigCache.hpp"
 #include "JsonHelpers.hpp"
+#include <algorithm>
 #include <iostream>
+#include <set>
+#include <vector>
 
 void UnitUnlockCalculator::grant_starting_unlocks(
     const config_snapshot& config_cache,
@@ -64,6 +67,66 @@ nlohmann::json UnitUnlockCalculator::get_player_unlocks(
         };
 
     return result;
+}
+
+nlohmann::json UnitUnlockCalculator::get_piece_order(
+    const config_snapshot& config_cache)
+{
+    nlohmann::json order = nlohmann::json::array();
+    const auto unlocks_config = config_cache.getTowerDefenseUnitUnlocks();
+    if (!unlocks_config.is_object()) {
+        return order;
+    }
+
+    std::set<std::string> seen;
+    auto append_id = [&](const nlohmann::json& id_value) {
+        if (!id_value.is_string()) return;
+        const std::string id = id_value.get<std::string>();
+        if (id.empty() || !seen.insert(id).second) return;
+        order.push_back(id);
+    };
+    auto append_list = [&](const nlohmann::json& object, const char* key) {
+        for (const auto& id_value : json_helpers::json_array_or_empty(object, key)) {
+            append_id(id_value);
+        }
+    };
+
+    if (unlocks_config.contains("starting") && unlocks_config["starting"].is_object()) {
+        const nlohmann::json starting = unlocks_config["starting"];
+        append_list(starting, "units");
+        append_list(starting, "towers");
+    }
+
+    struct milestone_entry {
+        int count;
+        std::size_t index;
+        const nlohmann::json* milestone;
+    };
+    std::vector<milestone_entry> milestones;
+    const nlohmann::json raw_milestones =
+        json_helpers::json_array_or_empty(unlocks_config, "milestones");
+    for (std::size_t i = 0; i < raw_milestones.size(); ++i) {
+        const nlohmann::json& milestone = raw_milestones[i];
+        if (!milestone.is_object()) continue;
+        const nlohmann::json condition =
+            json_helpers::json_object_or_empty(milestone, "condition");
+        const int count =
+            json_helpers::json_field_or_default<int>(condition, "count", 0);
+        milestones.push_back({count, i, &milestone});
+    }
+    std::stable_sort(
+        milestones.begin(), milestones.end(),
+        [](const milestone_entry& a, const milestone_entry& b) {
+            if (a.count != b.count) return a.count < b.count;
+            return a.index < b.index;
+        });
+    for (const auto& entry : milestones) {
+        const nlohmann::json reward =
+            json_helpers::json_object_or_empty(*entry.milestone, "reward");
+        append_list(reward, "units");
+        append_list(reward, "towers");
+    }
+    return order;
 }
 
 nlohmann::json UnitUnlockCalculator::check_and_grant_milestones(

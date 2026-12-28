@@ -1055,6 +1055,7 @@ export interface TDRoundKickoffResponse {
   towers?: unknown;
   units?: unknown;
   ui_theme?: td_ui_theme;
+  piece_order?: string[];
   [key: string]: unknown;
 }
 

@@ -765,6 +765,13 @@ and the 80% refund. Run from `client/` with
 `npm run test:td-wave-gold` (or `node tools/td_wave_gold_test.mjs` from the
 repository root).
 
+**TD picker order test** (`tools/td_picker_order_test.mjs`): bundles
+`client/src/minigames/tower_defense/picker_order.ts` and asserts introduction
+ordering from the server `piece_order`, missing/duplicate id handling, and
+catalog-order fallback. Run from `client/` with
+`npm run test:td-picker-order` (or `node tools/td_picker_order_test.mjs` from
+the repository root). Wired into `npm run check`.
+
 **Auth retry classification test** (`tools/auth_retry_test.mjs`): bundles
 `client/src/lib/auth_retry.ts` and asserts empty/non-JSON 401s, auth flags, and
 token errors are refreshable while ordinary domain errors are not. Wired into
@@ -869,6 +876,16 @@ starts a scratch server, enters `baron_track`, kicks off Great Wolf Marche
 level 10, and verifies it uses `wave_templates.json` with 10 rounds, 120
 starting copper, preserved display metadata, template waves through advance and
 resume, and zero Great Wolf reward overrides. Exits 0 on pass, 2 on failure.
+
+**TD wave progression checker** (`tools/td_wave_progression_check.py [--samples N]`):
+DB/network-free checker for `game/config/tower_defense/wave_templates.json`.
+Verifies frozen wave 1/2 canonical snapshots, grouping allowlists, per-unit
+interval floors (`dire_rat` 650, `wolf` 800, `great_wolf` 550, `boar` 1000,
+`matted_wolf` 1200, `triboar` 2000, `dire_wolf` 3000 ms), W3–W13 typical group
+size/interval progression, strictly increasing duration, non-decreasing median
+bounty below 1000, and sampled proportional-support/board coverage for heavy
+units (default 2000 samples/wave; exits 0 on pass, 1 on breach). Run from the
+repository root.
 
 **Config reload stress test** (`tools/config_reload_stress.sh [PORT] [SECONDS]`):
 runs 8 concurrent config readers while sending SIGHUP at 10 Hz against a
@@ -1252,7 +1269,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/tower_defense/unit_unlocks.json` - Tower Defense starting units/towers and `levels_completed` milestone rewards; IDs cross-check against `units.json`/`towers.json`. See `server/docs/tower_defense_units.md`.
 - `game/config/tower_defense/ui_theme.json` - Tower Defense-scoped HUD text ink + cost-badge theme: semantic `ink` roles (`primary`/`money`/`danger`) with outline/shadow paint and a `surfaces` map; dimensions are canvas units, and the theme never participates in browser-resize relayout. See `server/docs/tower_defense_ui_theme.md`.
 - `game/config/tower_defense/spawn_schedules/*.json` - Campaign quest metadata and optional authored enemy rounds (`display_name_key` and `levels` required; top-level rewards/completion bonus overrides validated; any present `rounds` entries validated against `mobs.json`). A level with no authored enemies (missing/empty `rounds` or only empty rounds) falls back to `wave_templates.json` general generation while retaining the configured total wave count and schedule metadata. Great Wolf Marche levels 10–25 use this fallback.
-- `game/config/tower_defense/wave_templates.json` - General Tower Defense wave templates: required non-empty `mob_unlocks` with at least one mob at threshold 0; every template mob must exist in `mobs.json` and appear in `mob_unlocks`; non-empty `difficulty_templates` with non-empty rounds containing mob groups. Multi-mob groups are disallowed before wave 5; waves 5–6 may mix only `dire_rat`/`wolf`/`great_wolf`, wave 7+ may also mix `boar`; `matted_wolf`/`triboar`/`dire_wolf` remain single-mob groups. The server has no internal TD mob fallback: missing/invalid template data returns a `Tower Defense wave template missing or invalid` error.
+- `game/config/tower_defense/wave_templates.json` - General Tower Defense wave templates: required non-empty `mob_unlocks` with at least one mob at threshold 0; every template mob must exist in `mobs.json` and appear in `mob_unlocks`; non-empty `difficulty_templates` with non-empty rounds containing mob groups. Multi-mob groups are disallowed before wave 5; waves 5–6 may mix only `dire_rat`/`wolf`/`great_wolf`, wave 7+ may also mix `boar`; `matted_wolf`/`triboar`/`dire_wolf` remain single-mob groups. Difficulty template `1` keeps waves 1–2 frozen and follows the Wolf Marche level 9 progression from wave 3: per-unit interval non-increasing to hard floors (`dire_rat` 650, `wolf` 800, `great_wolf` 550, `boar` 1000, `matted_wolf` 1200, `triboar` 2000, `dire_wolf` 3000 ms), typical group size non-decreasing, waves longer and median bounty non-decreasing below the 1000 cap, and every heavy spawn supported by proportional lower tiers on the board with no heavy-only board seconds. `tools/td_wave_progression_check.py` verifies these invariants (including the frozen wave 1/2 snapshot hashes); see `server/docs/mini_game_rewards.md`. The server has no internal TD mob fallback: missing/invalid template data returns a `Tower Defense wave template missing or invalid` error.
 - `game/config/manor_ui.json` - Manor UI config (`build_order` governs the build-palette button order only — it never overrides the client's display/level/affordability filters)
 - `game/config/ui_textures.json` - Textured text-panel padding + optional per-file `texture_slice_px` border-image insets for `StoryText`/`GameText`, plus the required `book` geometry block (opened/trigger images, page rectangles, single-page crop, width threshold) used by the shared bestiary; there are no runtime geometry fallbacks
 - `game/config/manor_river.json` - River templates (meandering polylines `points` + band `width`; seeded per-fiefdom with 0/90/180/270° rotation — see `server/tables/fiefdom_river.md`)

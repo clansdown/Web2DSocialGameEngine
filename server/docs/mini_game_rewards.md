@@ -61,8 +61,44 @@ fallback. Missing or invalid template data makes the wave generation return an
 error instead of synthesizing enemies. Template groups must keep early waves
 single-mob; multi-mob groups start at wave 5 using only low-tier mobs for that
 wave (`dire_rat`/`wolf`/`great_wolf` at waves 5–6, adding `boar` from wave 7),
-while higher-tier mobs stay on solo groups. The early curve is tuned to give
-decent copper via extra `dire_rat` streams without stacking tough groups.
+while higher-tier mobs stay on solo groups.
+
+### Wave progression and support rules
+
+Difficulty template `1` (the "easy"/general template used by Great Wolf Marche
+levels 10–25) keeps wave 1 and wave 2 frozen and follows the Wolf Marche
+level 9 progression from wave 3 onward:
+
+- Every unit type's within-group `interval_ms` is non-increasing across waves
+  down to a hard floor; after hitting the floor, progression continues through
+  group size and overlapping streams.
+- Every unit type's typical group size is non-decreasing across waves. Stream
+  counts drop late (larger groups, fewer streams) to stay under the per-wave
+  bounty cap.
+- Hard interval floors (ms): `dire_rat` 650, `wolf` 800, `great_wolf` 550,
+  `boar` 1000, `matted_wolf` 1200, `triboar` 2000, `dire_wolf` 3000. No group
+  may declare `interval_ms` below its unit's floor.
+- `great_wolf` is a regular/support mob from wave 4 (fast-spaced overlapping
+  streams) rather than a spaced heavy. `boar` progresses from clustered single
+  groups (wave 3) to small spaced groups (wave 4), large groups (wave 5), then
+  mass streams with shrinking intervals.
+- Proportional support: every heavy spawn must have lower-tier units alive on
+  the board — `boar` needs `dire_rat` plus `wolf` or `great_wolf`;
+  `matted_wolf` needs `dire_rat` plus `boar` or `great_wolf`; `triboar` needs
+  `dire_rat`, `matted_wolf` or `boar`, and `great_wolf` or `wolf`; `dire_wolf`
+  needs `dire_rat`, one of `triboar`/`matted_wolf`/`boar`, `great_wolf`, and
+  `wolf`. Light streams cover the whole wave; late waves start heavies inside
+  the later rat stream. No board second may contain only heavy enemies
+  (`boar`, `matted_wolf`, `triboar`, `dire_wolf`).
+- Waves get longer each step (roughly 90s at wave 3 to ~208s at wave 13) and
+  median bounty rises smoothly while staying below the 1000 per-wave cap.
+  Wave 13 keeps its escalation block.
+
+`tools/td_wave_progression_check.py` verifies the frozen wave 1/2 snapshots,
+grouping rules, floors, per-unit progression, duration/bounty pacing, and
+sampled support/board coverage (enemy lifetimes assume a conservative 1600 px
+reference path). It is DB/network-free and takes about 7 seconds at the default
+2000 samples/wave.
 
 ## Current campaign content
 
