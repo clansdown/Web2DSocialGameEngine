@@ -3638,7 +3638,7 @@
    * @param override_lives_lost - Optional forced lives total (e.g. 100 on loss)
    * @returns Current lives lost, leaked-enemy map, and despawned-enemy map
    */
-  function wave_completion_counts(override_lives_lost?: number): wave_completion_counts {
+  function build_wave_completion_counts(override_lives_lost?: number): wave_completion_counts {
     return {
       lives_lost: override_lives_lost ?? livesLostThisWave,
       leaked_enemies: leakedEnemies,
@@ -3672,7 +3672,7 @@
 
       let ar: AdvanceResponse | null = null;
       let request_attempt = 0;
-      const completion_counts = wave_completion_counts();
+      const completion_counts = build_wave_completion_counts();
       while (!ar && request_attempt < 3) {
         request_attempt += 1;
         try {
@@ -3752,7 +3752,7 @@
 
     let cr: TDRoundCompleteResponse | null = null;
     let request_attempt = 0;
-    const completion_counts = wave_completion_counts(forceLoss ? 100 : undefined);
+    const completion_counts = build_wave_completion_counts(forceLoss ? 100 : undefined);
     while (!cr && request_attempt < 3) {
       request_attempt += 1;
       try {
