@@ -8,7 +8,12 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
 - interval floors per unit (no group may spawn faster than its floor);
 - grouping rules (single-mob W1-W4, allowed mixed sets W5-6/W7+, solo
   matted_wolf/triboar/dire_wolf);
-- frozen wave 1 / wave 2 canonical snapshots;
+- frozen wave 1 / wave 2 / wave 3 canonical snapshots;
+- wave-relative low-level classification: great_wolf becomes low-level on
+  wave 4 (matted_wolf debut) and boar on wave 6 (triboar debut);
+- expected first appearance waves and intro spacing (matted_wolf W4,
+  triboar W6, dire_wolf W7; each continues through W13);
+- W5+ every group containing a low-level mob uses `spawn_point_mode: "each"`;
 - `spawn_point_mode: "each"` expansion on 2- and 3-spawn-point Great Wolf maps
   with independently sampled per-lane count/interval/delay and biased
   least-used spawn-point allocation;
@@ -16,18 +21,24 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
   typical interval non-increasing; "each" effective size counts all lanes on
   the largest spawn-point map);
 - strictly increasing wave duration and non-decreasing median bounty below
-  the per-wave cap (1000), with W13 escalation preserved;
-- sampled support coverage, low-level lane concurrency on distinct spawn
-  points, pacing (no dead-air gaps, prompt first non-rat spawn, bounded
-  rat-only stretches, no solitary rat tail, heavy margin), and no heavy-only
-  board seconds.
+  the per-wave cap (1000) for every modeled spawn-point count, with W13
+  escalation preserved;
+- effective-lifetime heuristic (half the reference crossing path to represent
+  reaching the kill zone) for support/board-presence checks;
+- sampled composite support, dynamic low-level lane concurrency on distinct
+  spawn points, multi-type concurrency, wolf/great_wolf/boar triad overlap,
+  and no trailing solitary/low-tier-only tail;
+- pacing (no dead-air gaps, prompt first non-rat spawn, bounded rat-only
+  stretches, no solitary rat tail, heavy margin), no top-tier-only board
+  seconds, and per-spawn-point low-level spawn coverage.
 
 Board lifetime is approximated with a reference path length of 2000 px
 (within the 1828-4045 px routes of the Great Wolf Marche maps) so support is
-required even on the shorter routes.
+required even on the shorter routes; effective alive time is half that crossing
+time because earlier runs are normally killed before reaching the exit.
 
 Usage:
-    python3 tools/td_wave_progression_check.py [--samples N]
+    python3 tools/td_wave_progression_check.py [--samples N] [--template-path FILE]
 
 Exits 0 on success, 1 on any invariant breach.
 """
@@ -42,7 +53,7 @@ import random
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 WAVE_TEMPLATE_PATH: Path = (
@@ -55,6 +66,7 @@ MAPS_DIR: Path = REPO_ROOT / "game" / "config" / "tower_defense" / "maps"
 DIFFICULTY_KEY: str = "1"
 WAVE_COUNT: int = 13
 REFERENCE_PATH_PX: float = 2000.0
+KILL_ZONE_PATH_FRACTION: float = 0.5
 DEFAULT_SAMPLES: int = 2000
 BOUNTY_CAP: float = 1000.0
 
@@ -64,7 +76,13 @@ MAX_SPAWN_GAP_S: float = 3.0
 MAX_FIRST_NONRAT_S: float = 20.0
 MAX_RAT_ONLY_S: float = 15.0
 MAX_TRAILING_RAT_ONLY_S: float = 3.0
+MAX_TRAILING_SINGLE_TYPE_S: float = 3.0
+MAX_TRAILING_LOW_TIER_ONLY_S: float = 3.0
+MAX_LOW_LEVEL_LANE_GAP_S: float = 8.0
 MIN_HEAVY_MARGIN_S: float = 5.0
+MIN_CONCURRENT_TYPES: int = 4
+MIN_CONCURRENT_TYPE_S: float = 20.0
+MIN_TRIAD_CONCURRENCY_S: float = 15.0
 
 INTERVAL_FLOORS_MS: dict[str, int] = {
     "dire_rat": 650,
@@ -79,12 +97,36 @@ INTERVAL_FLOORS_MS: dict[str, int] = {
 EXPECTED_FROZEN_HASHES: dict[int, str] = {
     1: "73830f99743b31a59ba06669dfa22d0a1a2dd69920ba2a1164343890f9e660f2",
     2: "29d9efeea370996300f60747c5df0803ac3ccedb2bdb7efe2d48807c7402aa15",
+    3: "11079c6c47078eba6601c970520c059d62d5fd1861cd90d0299c8b383f86af78",
 }
 
-HEAVY_MOBS: frozenset[str] = frozenset(
+# Low-level mobs appear from all spawn points once the wave reaches their
+# "low-level from" wave. Great_wolf becomes low-level when matted_wolf debuts
+# (W4); boar becomes low-level when triboar debuts (W6).
+LOW_LEVEL_FROM_WAVE: dict[str, int] = {
+    "dire_rat": 1,
+    "wolf": 1,
+    "great_wolf": 4,
+    "boar": 6,
+}
+
+EXPECTED_FIRST_WAVE: dict[str, int] = {
+    "matted_wolf": 4,
+    "triboar": 6,
+    "dire_wolf": 7,
+}
+
+INTRO_MIN_INTERVAL_MS: dict[str, int] = {
+    "matted_wolf": 10000,
+    "triboar": 12000,
+}
+
+SUPPORT_REQUIRED_MOBS: frozenset[str] = frozenset(
     {"boar", "matted_wolf", "triboar", "dire_wolf"}
 )
-LOW_LEVEL_MOBS: frozenset[str] = frozenset({"dire_rat"})
+TRIAD_CONCURRENCY_MOBS: frozenset[str] = frozenset(
+    {"wolf", "great_wolf", "boar"}
+)
 SOLO_ONLY_MOBS: frozenset[str] = frozenset(
     {"matted_wolf", "triboar", "dire_wolf"}
 )
@@ -107,13 +149,18 @@ class check_report:
 class wave_sim_result:
     support_failures: int
     low_level_failures: int
-    heavy_only_seconds: float
+    top_tier_only_seconds: float
     allocator_balance_failures: int
     max_gap_s: float
     max_first_start_s: float
     max_first_nonrat_s: float
     max_rat_only_s: float
     max_trailing_rat_only_s: float
+    max_trailing_single_type_s: float
+    max_trailing_low_tier_only_s: float
+    max_low_level_lane_gap_s: float
+    min_concurrent_type_s: float
+    min_triad_concurrency_s: float
     min_heavy_margin_s: float | None
     examples: list[str]
 
@@ -133,6 +180,23 @@ def canonical_hash(value: Any) -> str:
         "utf-8"
     )
     return hashlib.sha256(encoded).hexdigest()
+
+
+def low_level_mobs_for_wave(wave_number: int) -> frozenset[str]:
+    """Returns mob ids that are low-level on the given wave."""
+    return frozenset(
+        mob_id
+        for mob_id, first_wave in LOW_LEVEL_FROM_WAVE.items()
+        if wave_number >= first_wave
+    )
+
+
+def top_tier_mobs_for_wave(
+    wave_number: int, valid_mobs: Iterable[str]
+) -> frozenset[str]:
+    """Returns mob ids that are not low-level on the given wave."""
+    low_level = low_level_mobs_for_wave(wave_number)
+    return frozenset(mob_id for mob_id in valid_mobs if mob_id not in low_level)
 
 
 def group_mode(group: dict[str, Any]) -> str:
@@ -225,7 +289,6 @@ def validate_frozen_and_structure(
         if not isinstance(wave, list) or not wave:
             errors.append(f"wave {wave_index}: must be a non-empty array")
             continue
-        has_each_rat: bool = False
         for group_index, group in enumerate(wave):
             if not group_has_valid_shape(group):
                 errors.append(
@@ -246,8 +309,6 @@ def validate_frozen_and_structure(
                         f"wave {wave_index}[{group_index}]: unknown mob "
                         f"'{mob_id}'"
                     )
-            if group_mode(group) == "each" and "dire_rat" in mobs:
-                has_each_rat = True
             if len(mobs) > 1:
                 if wave_index <= 4:
                     errors.append(
@@ -278,11 +339,6 @@ def validate_frozen_and_structure(
                     f"{interval['min']}-{interval['max']}ms below floor "
                     f"({', '.join(f'{m}={INTERVAL_FLOORS_MS[m]}' for m in mobs)})"
                 )
-        if 5 <= wave_index <= 13 and not has_each_rat:
-            errors.append(
-                f"wave {wave_index}: must contain at least one "
-                "spawn_point_mode='each' dire_rat group"
-            )
 
     for wave_number, expected_hash in EXPECTED_FROZEN_HASHES.items():
         actual_hash = canonical_hash(rounds[wave_number - 1])
@@ -302,22 +358,111 @@ def validate_frozen_and_structure(
                 errors.append("wave 13: escalation block missing fields")
 
 
+def validate_wave_introductions(
+    rounds: list[list[dict[str, Any]]],
+    errors: list[str],
+) -> None:
+    """Checks expected first appearance waves, continuity, and intro spacing."""
+    present_by_wave: dict[int, set[str]] = {}
+    for wave_number, wave in enumerate(rounds, start=1):
+        found: set[str] = set()
+        if isinstance(wave, list):
+            for group in wave:
+                if not isinstance(group, dict):
+                    continue
+                mobs = group.get("mobs")
+                if isinstance(mobs, list):
+                    for mob_id in mobs:
+                        if isinstance(mob_id, str):
+                            found.add(mob_id)
+        present_by_wave[wave_number] = found
+
+    for mob_id, expected_wave in EXPECTED_FIRST_WAVE.items():
+        first_wave: int | None = None
+        for wave_number in range(1, min(WAVE_COUNT, len(rounds)) + 1):
+            if mob_id in present_by_wave.get(wave_number, set()):
+                first_wave = wave_number
+                break
+        if first_wave != expected_wave:
+            errors.append(
+                f"introduction {mob_id}: expected first appearance on wave "
+                f"{expected_wave}, found {first_wave}"
+            )
+        for wave_number in range(expected_wave, min(WAVE_COUNT, len(rounds)) + 1):
+            if mob_id not in present_by_wave.get(wave_number, set()):
+                errors.append(
+                    f"introduction {mob_id}: missing from wave {wave_number} "
+                    f"(introduced wave {expected_wave})"
+                )
+
+        min_intro_interval = INTRO_MIN_INTERVAL_MS.get(mob_id)
+        if min_intro_interval is None:
+            continue
+        wave = rounds[expected_wave - 1] if expected_wave <= len(rounds) else []
+        if not isinstance(wave, list):
+            continue
+        for group_index, group in enumerate(wave):
+            if not isinstance(group, dict):
+                continue
+            mobs = group.get("mobs")
+            if not isinstance(mobs, list) or mob_id not in mobs:
+                continue
+            interval = group.get("interval_ms")
+            if not isinstance(interval, dict):
+                continue
+            interval_min = interval.get("min", 0)
+            if int(interval_min) < min_intro_interval:
+                errors.append(
+                    f"introduction {mob_id}: wave {expected_wave} group "
+                    f"{group_index} interval min {interval_min}ms < intro "
+                    f"spacing {min_intro_interval}ms"
+                )
+
+
+def validate_spawn_point_modes(
+    rounds: list[list[dict[str, Any]]],
+    errors: list[str],
+) -> None:
+    """Checks W5+ low-level groups expand to every spawn point."""
+    for wave_number in range(5, min(WAVE_COUNT, len(rounds)) + 1):
+        wave = rounds[wave_number - 1]
+        if not isinstance(wave, list):
+            continue
+        low_level = low_level_mobs_for_wave(wave_number)
+        for group_index, group in enumerate(wave):
+            if not isinstance(group, dict):
+                continue
+            mobs = group.get("mobs")
+            if not isinstance(mobs, list):
+                continue
+            if not set(mobs) & low_level:
+                continue
+            if group_mode(group) != "each":
+                errors.append(
+                    f"wave {wave_number}[{group_index}] {mobs}: low-level "
+                    "group must use spawn_point_mode 'each'"
+                )
+
+
 def mob_reward_total(mobs: dict[str, Any], mob_id: str) -> float:
     """Returns a mob's reward including recursive spawn_on_death rewards."""
-    visited: set[str] = set()
+    memo: dict[str, float] = {}
 
-    def total(current_id: str) -> float:
-        if current_id in visited:
+    def total(current_id: str, path: frozenset[str]) -> float:
+        if current_id in path:
             return 0.0
-        visited.add(current_id)
+        if current_id in memo:
+            return memo[current_id]
         entry = mobs.get(current_id, {})
         amount = float(entry.get("reward_gold", 0))
+        next_path = path | {current_id}
         for spawned_id in entry.get("spawn_on_death") or []:
             if isinstance(spawned_id, str):
-                amount += total(spawned_id)
+                amount += total(spawned_id, next_path)
+        memo[current_id] = amount
         return amount
 
-    return total(mob_id)
+    return total(mob_id, frozenset())
 
 
 def wave_duration_ms(wave: list[dict[str, Any]]) -> float:
@@ -432,35 +577,38 @@ def validate_progression(
                 )
 
     durations: list[tuple[int, float]] = []
-    bounties: list[tuple[int, float]] = []
     for wave_number in range(2, WAVE_COUNT + 1):
         wave = rounds[wave_number - 1]
         durations.append((wave_number, wave_duration_ms(wave)))
-        bounties.append(
-            (
-                wave_number,
-                wave_bounty_mid(wave, mobs, max_spawn_points),
-            )
-        )
     for prev, cur in zip(durations, durations[1:]):
         if cur[1] <= prev[1] + 1e-9:
             errors.append(
                 f"pacing: wave {cur[0]} duration {cur[1] / 1000:.2f}s not "
                 f"longer than wave {prev[0]} ({prev[1] / 1000:.2f}s)"
             )
-    for prev, cur in zip(bounties, bounties[1:]):
-        if cur[1] < prev[1] - 1e-9:
-            errors.append(
-                f"pacing: wave {cur[0]} median bounty {cur[1]:.0f} below "
-                f"wave {prev[0]} ({prev[1]:.0f})"
+
+    for spawn_point_count in spawn_point_counts:
+        bounties: list[tuple[int, float]] = []
+        for wave_number in range(2, WAVE_COUNT + 1):
+            wave = rounds[wave_number - 1]
+            bounties.append(
+                (
+                    wave_number,
+                    wave_bounty_mid(wave, mobs, spawn_point_count),
+                )
             )
-    for wave_number, bounty in bounties:
-        if wave_number >= 3 and bounty >= BOUNTY_CAP:
-            errors.append(
-                f"pacing: wave {wave_number} median bounty {bounty:.0f} "
-                f"reaches/exceeds cap {BOUNTY_CAP:.0f} "
-                f"({max_spawn_points}-point maps)"
-            )
+        for prev, cur in zip(bounties, bounties[1:]):
+            if cur[1] < prev[1] - 1e-9:
+                errors.append(
+                    f"pacing ({spawn_point_count}pt): wave {cur[0]} median "
+                    f"bounty {cur[1]:.0f} below wave {prev[0]} ({prev[1]:.0f})"
+                )
+        for wave_number, bounty in bounties:
+            if wave_number >= 3 and bounty >= BOUNTY_CAP:
+                errors.append(
+                    f"pacing ({spawn_point_count}pt): wave {wave_number} median "
+                    f"bounty {bounty:.0f} reaches/exceeds cap {BOUNTY_CAP:.0f}"
+                )
 
 
 def merge_intervals(
@@ -551,6 +699,152 @@ def heavy_support_ok(mob_id: str, alive: set[str]) -> bool:
     return True
 
 
+def effective_lifetimes(mobs: dict[str, Any]) -> dict[str, float]:
+    """Returns effective alive time per mob (time to the kill zone)."""
+    return {
+        mob_id: (
+            REFERENCE_PATH_PX
+            * KILL_ZONE_PATH_FRACTION
+            / (float(entry.get("speed", 1.0)) * 60.0)
+        )
+        for mob_id, entry in mobs.items()
+    }
+
+
+def merged_type_intervals(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    allowed_mobs: frozenset[str] | None = None,
+) -> dict[str, list[tuple[float, float]]]:
+    """Returns merged effectively-alive intervals for each mob type."""
+    by_type: dict[str, list[tuple[float, float]]] = {}
+    for entry in timed_entries:
+        enemy_id = entry["enemy_id"]
+        if allowed_mobs is not None and enemy_id not in allowed_mobs:
+            continue
+        alive_end = entry["last_s"] + mob_lifetimes.get(enemy_id, 0.0)
+        if alive_end <= entry["start_s"] + 1e-9:
+            continue
+        by_type.setdefault(enemy_id, []).append(
+            (entry["start_s"], alive_end)
+        )
+    return {
+        enemy_id: merge_intervals(intervals)
+        for enemy_id, intervals in by_type.items()
+    }
+
+
+def concurrent_type_seconds(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    min_types: int,
+    allowed_mobs: frozenset[str] | None = None,
+) -> float:
+    """Returns total seconds with at least min_types distinct mobs alive."""
+    by_type = merged_type_intervals(
+        timed_entries, mob_lifetimes, allowed_mobs
+    )
+    events: list[tuple[float, int]] = []
+    for intervals in by_type.values():
+        for start, end in intervals:
+            events.append((start, 1))
+            events.append((end, -1))
+    if not events:
+        return 0.0
+    events.sort(key=lambda item: (item[0], item[1]))
+    active = 0
+    total = 0.0
+    previous = events[0][0]
+    index = 0
+    while index < len(events):
+        time = events[index][0]
+        if time > previous and active >= min_types:
+            total += time - previous
+        while index < len(events) and abs(events[index][0] - time) < 1e-9:
+            active += events[index][1]
+            index += 1
+        previous = time
+    return total
+
+
+def trailing_single_type_seconds(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+) -> float:
+    """Returns the trailing seconds where fewer than two mob types are alive."""
+    by_type = merged_type_intervals(timed_entries, mob_lifetimes)
+    if not by_type:
+        return 0.0
+    events: list[tuple[float, int]] = []
+    total_end = 0.0
+    for intervals in by_type.values():
+        for start, end in intervals:
+            events.append((start, 1))
+            events.append((end, -1))
+            total_end = max(total_end, end)
+    events.sort(key=lambda item: (item[0], item[1]))
+    active = 0
+    last_multi_end = 0.0
+    previous = events[0][0]
+    index = 0
+    while index < len(events):
+        time = events[index][0]
+        if time > previous and active >= 2:
+            last_multi_end = max(last_multi_end, time)
+        while index < len(events) and abs(events[index][0] - time) < 1e-9:
+            active += events[index][1]
+            index += 1
+        if active >= 2:
+            last_multi_end = max(last_multi_end, time)
+        previous = time
+    return max(0.0, total_end - last_multi_end)
+
+
+def trailing_low_tier_only_seconds(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    top_tier_mobs: frozenset[str],
+) -> float:
+    """Returns trailing seconds after the last top-tier mob has expired."""
+    by_type = merged_type_intervals(timed_entries, mob_lifetimes)
+    if not by_type:
+        return 0.0
+    total_end = 0.0
+    last_top_end = 0.0
+    for enemy_id, intervals in by_type.items():
+        for _start, end in intervals:
+            total_end = max(total_end, end)
+            if enemy_id in top_tier_mobs:
+                last_top_end = max(last_top_end, end)
+    return max(0.0, total_end - last_top_end)
+
+
+def max_low_level_lane_gap(
+    timed_entries: list[dict[str, Any]],
+    spawn_point_count: int,
+    low_level_mobs: frozenset[str],
+) -> float:
+    """Returns the worst low-level spawn-window gap across spawn points."""
+    if spawn_point_count <= 0:
+        return 0.0
+    worst = 0.0
+    for point_index in range(spawn_point_count):
+        intervals = [
+            (entry["start_s"], entry["last_s"])
+            for entry in timed_entries
+            if entry["point"] == point_index
+            and entry["enemy_id"] in low_level_mobs
+        ]
+        merged = merge_intervals(intervals)
+        if not merged:
+            return float("inf")
+        for (_prev_start, prev_end), (next_start, _next_end) in zip(
+            merged, merged[1:]
+        ):
+            worst = max(worst, max(0.0, next_start - prev_end))
+    return worst
+
+
 def expand_group_sample(
     group: dict[str, Any],
     rng: random.Random,
@@ -577,19 +871,23 @@ def simulate_wave(
     wave_number: int,
 ) -> wave_sim_result:
     """Samples resolved schedules for a wave and aggregates invariants."""
-    lifetimes: dict[str, float] = {
-        mob_id: REFERENCE_PATH_PX / (float(entry.get("speed", 1.0)) * 60.0)
-        for mob_id, entry in mobs.items()
-    }
+    lifetimes = effective_lifetimes(mobs)
+    low_level = low_level_mobs_for_wave(wave_number)
+    top_tier = top_tier_mobs_for_wave(wave_number, mobs.keys())
     support_failures = 0
     low_level_failures = 0
-    heavy_only_seconds = 0.0
+    top_tier_only_seconds = 0.0
     allocator_balance_failures = 0
     max_gap_s = 0.0
     max_first_start_s = 0.0
     max_first_nonrat_s = 0.0
     max_rat_only_s = 0.0
     max_trailing_rat_only_s = 0.0
+    max_trailing_single_type_s = 0.0
+    max_trailing_low_tier_only_s = 0.0
+    max_low_level_lane_gap_s = 0.0
+    min_concurrent_type_s: float | None = None
+    min_triad_concurrency_s: float | None = None
     min_heavy_margin_s: float | None = None
     examples: list[str] = []
 
@@ -723,8 +1021,44 @@ def simulate_wave(
         )
         max_trailing_rat_only_s = max(max_trailing_rat_only_s, trailing)
 
+        max_trailing_single_type_s = max(
+            max_trailing_single_type_s,
+            trailing_single_type_seconds(timed_entries, lifetimes),
+        )
+        max_trailing_low_tier_only_s = max(
+            max_trailing_low_tier_only_s,
+            trailing_low_tier_only_seconds(timed_entries, lifetimes, top_tier),
+        )
+        max_low_level_lane_gap_s = max(
+            max_low_level_lane_gap_s,
+            max_low_level_lane_gap(
+                timed_entries, spawn_point_count, low_level
+            ),
+        )
+        concurrent_type_s = concurrent_type_seconds(
+            timed_entries, lifetimes, MIN_CONCURRENT_TYPES
+        )
+        min_concurrent_type_s = (
+            concurrent_type_s
+            if min_concurrent_type_s is None
+            else min(min_concurrent_type_s, concurrent_type_s)
+        )
+        triad_s = concurrent_type_seconds(
+            timed_entries,
+            lifetimes,
+            len(TRIAD_CONCURRENCY_MOBS),
+            TRIAD_CONCURRENCY_MOBS,
+        )
+        min_triad_concurrency_s = (
+            triad_s
+            if min_triad_concurrency_s is None
+            else min(min_triad_concurrency_s, triad_s)
+        )
+
         heavy_entries = [
-            entry for entry in timed_entries if entry["enemy_id"] in HEAVY_MOBS
+            entry
+            for entry in timed_entries
+            if entry["enemy_id"] in SUPPORT_REQUIRED_MOBS
         ]
         if heavy_entries:
             margin = total_end - max(
@@ -753,7 +1087,7 @@ def simulate_wave(
             intervals = [
                 (entry["start_s"], entry["alive_end_s"])
                 for entry in timed_entries
-                if entry["enemy_id"] in LOW_LEVEL_MOBS
+                if entry["enemy_id"] in low_level
                 and entry["point"] == point_index
             ]
             if intervals:
@@ -793,57 +1127,71 @@ def simulate_wave(
                                 f"{enemy_id} low-level points={active_points}"
                             )
 
-        # Heavy-only board time sweep over entry alive intervals.
+        # Top-tier-only board time sweep over entry alive intervals.
         events: list[tuple[float, int, bool]] = []
         for entry in timed_entries:
-            is_heavy = entry["enemy_id"] in HEAVY_MOBS
-            events.append((entry["start_s"], 1, is_heavy))
-            events.append((entry["alive_end_s"], -1, is_heavy))
+            is_top = entry["enemy_id"] in top_tier
+            events.append((entry["start_s"], 1, is_top))
+            events.append((entry["alive_end_s"], -1, is_top))
         if events:
             events.sort(key=lambda item: (item[0], item[1]))
-            heavy_alive = 0
-            non_heavy_alive = 0
+            top_alive = 0
+            non_top_alive = 0
             previous_time = events[0][0]
             index = 0
             while index < len(events):
                 time = events[index][0]
                 if (
                     time > previous_time
-                    and heavy_alive > 0
-                    and non_heavy_alive == 0
+                    and top_alive > 0
+                    and non_top_alive == 0
                 ):
-                    heavy_only_seconds += time - previous_time
+                    top_tier_only_seconds += time - previous_time
                 while (
                     index < len(events)
                     and abs(events[index][0] - time) < 1e-9
                 ):
-                    _, delta, is_heavy = events[index]
-                    if is_heavy:
-                        heavy_alive = max(0, heavy_alive + delta)
+                    _, delta, is_top = events[index]
+                    if is_top:
+                        top_alive = max(0, top_alive + delta)
                     else:
-                        non_heavy_alive = max(0, non_heavy_alive + delta)
+                        non_top_alive = max(0, non_top_alive + delta)
                     index += 1
                 previous_time = time
 
     return wave_sim_result(
         support_failures=support_failures,
         low_level_failures=low_level_failures,
-        heavy_only_seconds=heavy_only_seconds,
+        top_tier_only_seconds=top_tier_only_seconds,
         allocator_balance_failures=allocator_balance_failures,
         max_gap_s=max_gap_s,
         max_first_start_s=max_first_start_s,
         max_first_nonrat_s=max_first_nonrat_s,
         max_rat_only_s=max_rat_only_s,
         max_trailing_rat_only_s=max_trailing_rat_only_s,
+        max_trailing_single_type_s=max_trailing_single_type_s,
+        max_trailing_low_tier_only_s=max_trailing_low_tier_only_s,
+        max_low_level_lane_gap_s=max_low_level_lane_gap_s,
+        min_concurrent_type_s=(
+            min_concurrent_type_s if min_concurrent_type_s is not None else 0.0
+        ),
+        min_triad_concurrency_s=(
+            min_triad_concurrency_s
+            if min_triad_concurrency_s is not None
+            else 0.0
+        ),
         min_heavy_margin_s=min_heavy_margin_s,
         examples=examples,
     )
 
 
-def run_checks(samples: int) -> check_report:
+def run_checks(
+    samples: int,
+    template_path: Path = WAVE_TEMPLATE_PATH,
+) -> check_report:
     """Runs all wave-template checks and returns a structured report."""
     errors: list[str] = []
-    template = load_json(WAVE_TEMPLATE_PATH)
+    template = load_json(template_path)
     mobs_doc = load_json(MOBS_PATH)
     mobs = mobs_doc.get("mobs", {})
     if not isinstance(mobs, dict) or not mobs:
@@ -855,15 +1203,16 @@ def run_checks(samples: int) -> check_report:
     )
     if not isinstance(rounds, list):
         raise ValueError(
-            f"{WAVE_TEMPLATE_PATH}: missing difficulty_templates.{DIFFICULTY_KEY}.rounds"
+            f"{template_path}: missing difficulty_templates.{DIFFICULTY_KEY}.rounds"
         )
     spawn_point_counts = load_spawn_point_counts()
 
     validate_frozen_and_structure(rounds, set(mobs.keys()), errors)
+    validate_wave_introductions(rounds, errors)
+    validate_spawn_point_modes(rounds, errors)
     validate_progression(rounds, mobs, spawn_point_counts, errors)
 
     wave_rows: dict[int, list[dict[str, Any]]] = {}
-    max_spawn_points = max(spawn_point_counts)
     for spawn_point_count in spawn_point_counts:
         rows: list[dict[str, Any]] = []
         for wave_number in range(1, WAVE_COUNT + 1):
@@ -897,10 +1246,15 @@ def run_checks(samples: int) -> check_report:
                 "first_nonrat_s": 0.0,
                 "rat_only_s": 0.0,
                 "trail_s": 0.0,
+                "tail1_s": 0.0,
+                "tail_low_s": 0.0,
+                "ll_gap_s": 0.0,
+                "conc_s": 0.0,
+                "triad_s": 0.0,
                 "heavy_margin_s": 0.0,
                 "support_failures": 0,
                 "low_failures": 0,
-                "heavy_only_s": 0.0,
+                "top_only_s": 0.0,
                 "allocator_failures": 0,
             }
             if wave_number >= 5:
@@ -914,6 +1268,11 @@ def run_checks(samples: int) -> check_report:
                         "first_nonrat_s": sim.max_first_nonrat_s,
                         "rat_only_s": sim.max_rat_only_s,
                         "trail_s": sim.max_trailing_rat_only_s,
+                        "tail1_s": sim.max_trailing_single_type_s,
+                        "tail_low_s": sim.max_trailing_low_tier_only_s,
+                        "ll_gap_s": sim.max_low_level_lane_gap_s,
+                        "conc_s": sim.min_concurrent_type_s,
+                        "triad_s": sim.min_triad_concurrency_s,
                         "heavy_margin_s": (
                             sim.min_heavy_margin_s
                             if sim.min_heavy_margin_s is not None
@@ -921,7 +1280,7 @@ def run_checks(samples: int) -> check_report:
                         ),
                         "support_failures": sim.support_failures,
                         "low_failures": sim.low_level_failures,
-                        "heavy_only_s": sim.heavy_only_seconds,
+                        "top_only_s": sim.top_tier_only_seconds,
                         "allocator_failures": sim.allocator_balance_failures,
                     }
                 )
@@ -937,10 +1296,10 @@ def run_checks(samples: int) -> check_report:
                         "with fewer than 2 low-level streams on distinct "
                         "spawn points"
                     )
-                if sim.heavy_only_seconds > 1e-6:
+                if sim.top_tier_only_seconds > 1e-6:
                     errors.append(
-                        f"{prefix}: {sim.heavy_only_seconds:.2f}s of "
-                        "heavy-only board time"
+                        f"{prefix}: {sim.top_tier_only_seconds:.2f}s of "
+                        "top-tier-only board time"
                     )
                 if sim.allocator_balance_failures:
                     errors.append(
@@ -974,6 +1333,40 @@ def run_checks(samples: int) -> check_report:
                         f"{sim.max_trailing_rat_only_s:.2f}s "
                         f"(> {MAX_TRAILING_RAT_ONLY_S:.1f}s)"
                     )
+                if sim.max_trailing_single_type_s > MAX_TRAILING_SINGLE_TYPE_S:
+                    errors.append(
+                        f"{prefix}: trailing single-type tail "
+                        f"{sim.max_trailing_single_type_s:.2f}s "
+                        f"(> {MAX_TRAILING_SINGLE_TYPE_S:.1f}s)"
+                    )
+                if (
+                    sim.max_trailing_low_tier_only_s
+                    > MAX_TRAILING_LOW_TIER_ONLY_S
+                ):
+                    errors.append(
+                        f"{prefix}: trailing low-tier-only tail "
+                        f"{sim.max_trailing_low_tier_only_s:.2f}s "
+                        f"(> {MAX_TRAILING_LOW_TIER_ONLY_S:.1f}s)"
+                    )
+                if sim.max_low_level_lane_gap_s > MAX_LOW_LEVEL_LANE_GAP_S:
+                    errors.append(
+                        f"{prefix}: low-level spawn lane gap "
+                        f"{sim.max_low_level_lane_gap_s:.2f}s "
+                        f"(> {MAX_LOW_LEVEL_LANE_GAP_S:.1f}s)"
+                    )
+                if sim.min_concurrent_type_s < MIN_CONCURRENT_TYPE_S:
+                    errors.append(
+                        f"{prefix}: minimum time with "
+                        f"{MIN_CONCURRENT_TYPES} concurrent mob types "
+                        f"{sim.min_concurrent_type_s:.2f}s "
+                        f"(< {MIN_CONCURRENT_TYPE_S:.1f}s)"
+                    )
+                if sim.min_triad_concurrency_s < MIN_TRIAD_CONCURRENCY_S:
+                    errors.append(
+                        f"{prefix}: minimum wolf/great_wolf/boar overlap "
+                        f"{sim.min_triad_concurrency_s:.2f}s "
+                        f"(< {MIN_TRIAD_CONCURRENCY_S:.1f}s)"
+                    )
                 if (
                     sim.min_heavy_margin_s is not None
                     and sim.min_heavy_margin_s < MIN_HEAVY_MARGIN_S
@@ -998,12 +1391,14 @@ def print_report(report: check_report, samples: int) -> None:
     print(
         f"TD wave progression check "
         f"({samples} samples/wave, reference path {REFERENCE_PATH_PX:.0f}px, "
+        f"kill-zone fraction {KILL_ZONE_PATH_FRACTION:.2f}, "
         f"spawn point counts {report.spawn_point_counts})"
     )
     header = (
         f"{'Wave':>4} {'Grps':>4} {'Entries':>7} {'Count':>9} {'Dur':>7} "
         f"{'Bounty':>8} {'Gap':>5} {'1stNR':>6} {'RatOnly':>7} {'Trail':>5} "
-        f"{'HMarg':>6} {'Sup':>4} {'Low':>4} {'HOnly':>6}"
+        f"{'Tail1':>5} {'TLow':>5} {'LLGap':>5} {'Conc':>5} {'Triad':>5} "
+        f"{'HMarg':>6} {'Sup':>4} {'Low':>4} {'TopOnly':>7}"
     )
     for spawn_point_count in report.spawn_point_counts:
         print(f"\n--- spawn points: {spawn_point_count} ---")
@@ -1016,12 +1411,21 @@ def print_report(report: check_report, samples: int) -> None:
                 f"{row['duration_s']:>6.1f}s {row['bounty_mid']:>8.0f} "
                 f"{row['gap_s']:>5.1f} {row['first_nonrat_s']:>6.1f} "
                 f"{row['rat_only_s']:>7.1f} {row['trail_s']:>5.1f} "
+                f"{row['tail1_s']:>5.1f} {row['tail_low_s']:>5.1f} "
+                f"{row['ll_gap_s']:>5.1f} {row['conc_s']:>5.1f} "
+                f"{row['triad_s']:>5.1f} "
                 f"{row['heavy_margin_s']:>6.1f} "
                 f"{row['support_failures']:>4} {row['low_failures']:>4} "
-                f"{row['heavy_only_s']:>6.2f}"
+                f"{row['top_only_s']:>7.2f}"
             )
-    print("\nSup = composite support failures, Low = low-level lane "
-          "concurrency failures, HOnly = heavy-only board seconds")
+    print(
+        "\nSup = composite support failures, Low = low-level lane "
+        "concurrency failures, TopOnly = top-tier-only board seconds, "
+        "Conc = min time with >=4 concurrent mob types, Triad = min "
+        "wolf/great_wolf/boar overlap, Tail1/TLow = worst trailing "
+        "single-type/low-tier-only seconds, LLGap = worst low-level lane "
+        "spawn gap"
+    )
     if report.errors:
         print(f"\nFAILED ({len(report.errors)} issue(s)):", file=sys.stderr)
         for error in report.errors:
@@ -1039,12 +1443,18 @@ def main() -> int:
         default=DEFAULT_SAMPLES,
         help=f"samples per wave per spawn-point count (default {DEFAULT_SAMPLES})",
     )
+    parser.add_argument(
+        "--template-path",
+        type=Path,
+        default=WAVE_TEMPLATE_PATH,
+        help="wave template JSON path (default: shipped game config)",
+    )
     args = parser.parse_args()
     if args.samples <= 0:
         print("error: --samples must be positive", file=sys.stderr)
         return 1
     try:
-        report = run_checks(args.samples)
+        report = run_checks(args.samples, args.template_path)
     except Exception as exc:  # noqa: BLE001 - report file/parse errors cleanly
         print(f"error: {exc}", file=sys.stderr)
         return 1
