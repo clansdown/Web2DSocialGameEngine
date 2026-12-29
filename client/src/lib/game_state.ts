@@ -82,7 +82,7 @@ export async function endMiniGame(
 
 export async function tdRound(
   characterId: number,
-  options: { mini_game?: string; level_id?: number; session_id?: number; request_id?: string; lives_lost?: number; leaked_enemies?: Record<string, number>; placements?: { id: string; config_id: string; x: number; y: number; level?: number; targeting?: string; flask_id?: string }[]; rounds?: number; difficulty?: number }
+  options: { mini_game?: string; level_id?: number; session_id?: number; request_id?: string; lives_lost?: number; leaked_enemies?: Record<string, number>; despawned_enemies?: Record<string, number>; placements?: { id: string; config_id: string; x: number; y: number; level?: number; targeting?: string; flask_id?: string }[]; rounds?: number; difficulty?: number }
 ): Promise<TDRoundResponse> {
   const body: Record<string, unknown> = { character_id: characterId };
 
@@ -90,6 +90,7 @@ export async function tdRound(
     body.session_id = options.session_id;
     body.lives_lost = options.lives_lost ?? 0;
     body.leaked_enemies = options.leaked_enemies ?? {};
+    body.despawned_enemies = options.despawned_enemies ?? {};
     body.placements = options.placements ?? [];
     if (options.request_id) body.request_id = options.request_id;
   } else {

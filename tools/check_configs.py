@@ -5531,6 +5531,331 @@ class ConfigValidator:
                         Severity.ERROR,
                     )
 
+    def validate_tower_defense_maps(self, game_config_dir: Path) -> None:
+        """Validate every Tower Defense map's route topology."""
+        maps_dir: Path = game_config_dir / "tower_defense" / "maps"
+        if not maps_dir.is_dir():
+            self._add_issue(
+                maps_dir, 1, None,
+                "Tower Defense maps directory not found",
+                Severity.ERROR,
+            )
+            return
+        for map_file in sorted(maps_dir.glob("*.json")):
+            self.validate_tower_defense_map(map_file)
+
+    def validate_tower_defense_map(self, map_file: Path) -> None:
+        """Validate a single Tower Defense map's paths, branches, and exits.
+
+        A map must route every spawn through valid path references to an
+        end point or a valid map-edge open exit. Intersection branches must
+        have a real continuation waypoint beyond the intersection itself; a
+        dead-end branch parks enemies in the client forever.
+        """
+        try:
+            content: str = map_file.read_text(encoding="utf-8")
+        except Exception as e:
+            self._add_issue(map_file, 1, None, f"Failed to read file: {e}", Severity.ERROR)
+            return
+
+        data: object = self._validate_json(content, map_file)
+        if not isinstance(data, dict):
+            return
+
+        def error(message: str) -> None:
+            self._add_issue(map_file, 1, None, message, Severity.ERROR)
+
+        def warn(message: str) -> None:
+            self._add_issue(map_file, 1, None, message, Severity.WARN)
+
+        def is_finite_number(value: object) -> bool:
+            return (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(float(value))
+            )
+
+        def collect_by_id(raw_items: object, collection_name: str) -> dict[str, dict[str, Any]]:
+            result: dict[str, dict[str, Any]] = {}
+            if not isinstance(raw_items, list):
+                error(f"'{collection_name}' must be an array")
+                return result
+            for index, item in enumerate(raw_items):
+                if not isinstance(item, dict):
+                    error(f"{collection_name}[{index}] must be an object")
+                    continue
+                item_id: object = item.get("id")
+                if not isinstance(item_id, str) or not item_id:
+                    error(f"{collection_name}[{index}] must have a non-empty string 'id'")
+                    continue
+                if item_id in result:
+                    error(f"duplicate {collection_name} id '{item_id}'")
+                    continue
+                result[item_id] = item
+            return result
+
+        def label_for(item: dict[str, Any], fallback: str) -> str:
+            label_value: object = item.get("label")
+            return label_value if isinstance(label_value, str) and label_value else fallback
+
+        paths: dict[str, dict[str, Any]] = collect_by_id(data.get("paths"), "paths")
+        spawn_points: dict[str, dict[str, Any]] = collect_by_id(
+            data.get("spawnPoints"), "spawnPoints"
+        )
+        intersections: dict[str, dict[str, Any]] = collect_by_id(
+            data.get("intersections"), "intersections"
+        )
+        end_points: dict[str, dict[str, Any]] = collect_by_id(
+            data.get("endPoints"), "endPoints"
+        )
+
+        # Validate spawn points and endpoint coordinates.
+        for spawn_id, spawn in spawn_points.items():
+            spawn_label: str = label_for(spawn, spawn_id)
+            if not is_finite_number(spawn.get("x")) or not is_finite_number(spawn.get("y")):
+                error(f"spawn point '{spawn_label}' must have finite numeric x and y")
+            target_path_id: object = spawn.get("targetPathId")
+            if not isinstance(target_path_id, str) or target_path_id not in paths:
+                error(
+                    f"spawn point '{spawn_label}' references missing targetPathId "
+                    f"'{target_path_id}'"
+                )
+
+        for end_id, end_point in end_points.items():
+            end_label: str = label_for(end_point, end_id)
+            if not is_finite_number(end_point.get("x")) or not is_finite_number(
+                end_point.get("y")
+            ):
+                error(f"end point '{end_label}' must have finite numeric x and y")
+
+        # Validate path waypoints and terminal references.
+        waypoints_by_path: dict[str, list[tuple[float, float]]] = {}
+        for path_id, path in paths.items():
+            path_label: str = label_for(path, path_id)
+            raw_waypoints: object = path.get("waypoints")
+            points: list[tuple[float, float]] = []
+            if not isinstance(raw_waypoints, list) or not raw_waypoints:
+                error(f"path '{path_label}' must have a non-empty 'waypoints' array")
+            else:
+                for waypoint_index, waypoint in enumerate(raw_waypoints):
+                    if (
+                        not isinstance(waypoint, dict)
+                        or not is_finite_number(waypoint.get("x"))
+                        or not is_finite_number(waypoint.get("y"))
+                    ):
+                        error(
+                            f"path '{path_label}' waypoint {waypoint_index} must have "
+                            "finite numeric x and y"
+                        )
+                        continue
+                    points.append((float(waypoint["x"]), float(waypoint["y"])))
+            waypoints_by_path[path_id] = points
+
+            end_at_intersection: object = path.get("endAtIntersectionId")
+            end_at_end_point: object = path.get("endAtEndPointId")
+            if end_at_intersection is not None and not isinstance(end_at_intersection, str):
+                error(f"path '{path_label}' endAtIntersectionId must be a string")
+            if end_at_end_point is not None and not isinstance(end_at_end_point, str):
+                error(f"path '{path_label}' endAtEndPointId must be a string")
+            if end_at_intersection and end_at_end_point:
+                error(
+                    f"path '{path_label}' cannot set both endAtIntersectionId and "
+                    "endAtEndPointId"
+                )
+            if (
+                isinstance(end_at_intersection, str)
+                and end_at_intersection
+                and end_at_intersection not in intersections
+            ):
+                error(
+                    f"path '{path_label}' references missing endAtIntersectionId "
+                    f"'{end_at_intersection}'"
+                )
+            if (
+                isinstance(end_at_end_point, str)
+                and end_at_end_point
+                and end_at_end_point not in end_points
+            ):
+                error(
+                    f"path '{path_label}' references missing endAtEndPointId "
+                    f"'{end_at_end_point}'"
+                )
+
+            if any(
+                x < 0.0 or x > 1.0 or y < 0.0 or y > 1.0 for x, y in points
+            ) and (end_at_intersection or end_at_end_point):
+                warn(f"path '{path_label}' has waypoint coordinates outside 0..1")
+
+        # Validate intersections and branch continuations.
+        for intersection_id, intersection in intersections.items():
+            intersection_label: str = label_for(intersection, intersection_id)
+            ix: object = intersection.get("x")
+            iy: object = intersection.get("y")
+            intersection_has_coords: bool = is_finite_number(ix) and is_finite_number(iy)
+            if not intersection_has_coords:
+                error(f"intersection '{intersection_label}' must have finite numeric x and y")
+            branches: object = intersection.get("branches")
+            if not isinstance(branches, list) or not branches:
+                error(f"intersection '{intersection_label}' must have a non-empty 'branches' array")
+                continue
+            for branch_index, branch in enumerate(branches):
+                if not isinstance(branch, dict):
+                    error(f"intersection '{intersection_label}' branch {branch_index} must be an object")
+                    continue
+                branch_path_id: object = branch.get("pathId")
+                branch_weight: object = branch.get("weight")
+                if (
+                    not is_finite_number(branch_weight)
+                    or float(branch_weight) <= 0.0
+                ):
+                    error(
+                        f"intersection '{intersection_label}' branch {branch_index} weight "
+                        "must be a positive number"
+                    )
+                if not isinstance(branch_path_id, str) or branch_path_id not in paths:
+                    error(
+                        f"intersection '{intersection_label}' branch {branch_index} references "
+                        f"missing pathId '{branch_path_id}'"
+                    )
+                    continue
+                branch_path: dict[str, Any] = paths[branch_path_id]
+                branch_label: str = label_for(branch_path, branch_path_id)
+                if intersection_has_coords:
+                    branch_points: list[tuple[float, float]] = waypoints_by_path.get(
+                        branch_path_id, []
+                    )
+                    has_continuation: bool = any(
+                        math.hypot((px - float(ix)) * 1400.0, (py - float(iy)) * 780.0) > 5.0
+                        for px, py in branch_points[1:]
+                    )
+                    if not has_continuation:
+                        error(
+                            f"path '{branch_label}' referenced by intersection "
+                            f"'{intersection_label}' has no continuation waypoint beyond "
+                            "the intersection (dead-end branch)"
+                        )
+
+        # Open-ended paths must have at least two waypoints and leave at the
+        # map edge (or outside the board). Unreferenced single-waypoint stubs
+        # are ignored.
+        def is_map_edge_point(point: tuple[float, float]) -> bool:
+            x, y = point
+            edge_tolerance: float = 0.02
+            return (
+                x <= edge_tolerance
+                or x >= 1.0 - edge_tolerance
+                or y <= edge_tolerance
+                or y >= 1.0 - edge_tolerance
+                or x < 0.0
+                or x > 1.0
+                or y < 0.0
+                or y > 1.0
+            )
+
+        # Compute all paths reachable from spawn targets through intersections.
+        reachable_paths: set[str] = set()
+        reach_stack: list[str] = [
+            target
+            for spawn in spawn_points.values()
+            for target in [spawn.get("targetPathId")]
+            if isinstance(target, str) and target in paths
+        ]
+        while reach_stack:
+            current_id: str = reach_stack.pop()
+            if current_id in reachable_paths:
+                continue
+            reachable_paths.add(current_id)
+            current_path: dict[str, Any] = paths[current_id]
+            end_intersection_id: object = current_path.get("endAtIntersectionId")
+            if isinstance(end_intersection_id, str) and end_intersection_id in intersections:
+                raw_branches: object = intersections[end_intersection_id].get("branches")
+                if isinstance(raw_branches, list):
+                    for branch in raw_branches:
+                        if not isinstance(branch, dict):
+                            continue
+                        next_path_id: object = branch.get("pathId")
+                        if isinstance(next_path_id, str) and next_path_id in paths:
+                            reach_stack.append(next_path_id)
+
+        for path_id in sorted(reachable_paths):
+            path: dict[str, Any] = paths[path_id]
+            if path.get("endAtIntersectionId") or path.get("endAtEndPointId"):
+                continue
+            path_label: str = label_for(path, path_id)
+            points: list[tuple[float, float]] = waypoints_by_path.get(path_id, [])
+            if len(points) < 2:
+                error(
+                    f"open-ended path '{path_label}' must have at least 2 waypoints "
+                    "to leave the map"
+                )
+            elif not is_map_edge_point(points[-1]):
+                error(
+                    f"open-ended path '{path_label}' last waypoint is not at the map edge"
+                )
+
+        # Detect route cycles reachable from a spawn; a cycle with no exit
+        # would trap enemies forever.
+        visit_state: dict[str, int] = {}
+        reported_cycles: set[frozenset[str]] = set()
+
+        def walk_route(path_id: str, trail: list[str]) -> None:
+            state: int = visit_state.get(path_id, 0)
+            if state == 2:
+                return
+            if state == 1:
+                cycle_start: int = trail.index(path_id) if path_id in trail else 0
+                cycle: list[str] = trail[cycle_start:]
+                cycle_key: frozenset[str] = frozenset(cycle)
+                if cycle_key not in reported_cycles:
+                    reported_cycles.add(cycle_key)
+                    cycle_labels: str = ", ".join(
+                        label_for(paths[item], item) for item in cycle
+                    )
+                    error(f"route cycle with no exit: {cycle_labels}")
+                return
+            visit_state[path_id] = 1
+            trail.append(path_id)
+            path: dict[str, Any] = paths[path_id]
+            end_intersection_id: object = path.get("endAtIntersectionId")
+            if isinstance(end_intersection_id, str) and end_intersection_id in intersections:
+                raw_branches: object = intersections[end_intersection_id].get("branches")
+                if isinstance(raw_branches, list):
+                    for branch in raw_branches:
+                        if not isinstance(branch, dict):
+                            continue
+                        next_path_id: object = branch.get("pathId")
+                        if isinstance(next_path_id, str) and next_path_id in paths:
+                            walk_route(next_path_id, trail)
+            trail.pop()
+            visit_state[path_id] = 2
+
+        for path_id in sorted(reachable_paths):
+            walk_route(path_id, [])
+
+        # Unreferenced multi-waypoint paths are usually orphaned branches.
+        referenced_paths: set[str] = set()
+        for spawn in spawn_points.values():
+            target_path_id: object = spawn.get("targetPathId")
+            if isinstance(target_path_id, str):
+                referenced_paths.add(target_path_id)
+        for intersection in intersections.values():
+            raw_branches: object = intersection.get("branches")
+            if isinstance(raw_branches, list):
+                for branch in raw_branches:
+                    if isinstance(branch, dict):
+                        branch_path_id: object = branch.get("pathId")
+                        if isinstance(branch_path_id, str):
+                            referenced_paths.add(branch_path_id)
+        for path_id, path in paths.items():
+            if path_id in referenced_paths:
+                continue
+            if len(waypoints_by_path.get(path_id, [])) > 1:
+                path_label: str = label_for(path, path_id)
+                warn(
+                    f"path '{path_label}' is not reachable from any spawn or "
+                    "intersection branch"
+                )
+
     def validate_weeding_level_config(self, file: Path) -> None:
         """Validate a weeding level config file (wildlands_marche.json / great_wildlands_marche.json)."""
         try:
@@ -8773,6 +9098,7 @@ class ConfigValidator:
             else:
                 self.validate_spawn_schedules(game_config_dir)
                 self.validate_wave_templates(game_config_dir)
+                self.validate_tower_defense_maps(game_config_dir)
                 self.validate_tower_defense_sprites(game_config_dir)
                 self.validate_tower_defense_pieces(game_config_dir)
 

@@ -185,6 +185,7 @@ back to a readable built-in theme.
     "request_id": "td-advance-9d8c...",
     "lives_lost": 2,
     "leaked_enemies": { "dire_rat": 2 },
+    "despawned_enemies": { "dire_rat": 1 },
     "placements": [
         { "id": "p_1", "config_id": "swordsman", "x": 700, "y": 400, "level": 0 }
     ]
@@ -198,14 +199,19 @@ back to a readable built-in theme.
 | `request_id` | string | no | Idempotency id for this completion; retries reuse it |
 | `lives_lost` | int | yes | Enemies that reached endpoints **this wave** |
 | `leaked_enemies` | object | no | Escaped counts by enemy id, used by the server's reward tree |
+| `despawned_enemies` | object | no | Safety-despawned counts by enemy id (off-board or unrecoverable route failure); pays no bounty, spawns no death children, and does not affect lives |
 | `placements` | array | no | Current placements; each row carries `id`, `config_id`, `x`, `y`, and `level` |
 
 The server ignores a client-supplied `gold_earned`; it recomputes the bounty
-from the session's schedule and persisted limit. If present, `lives_lost` must
-be an integer, `leaked_enemies` must be an object, and `placements` must be an
-array; a JSON `null` for any of them is treated as absent. The request is
-rejected when a placement is grossly invalid (unknown config, out of bounds,
-inside a map exclusion zone or path corridor, or overlapping another placement).
+from the session's schedule and persisted limit. Killed counts are
+`spawned - leaked_enemies - despawned_enemies` (clamped at zero), then the
+`spawn_on_death` tree is expanded from killed counts only. If present,
+`lives_lost` must be an integer, `leaked_enemies` and `despawned_enemies` must
+be objects, and `placements` must be an array; a JSON `null` for any of them is
+treated as absent (missing `despawned_enemies` is compatible with older
+clients). The request is rejected when a placement is grossly invalid (unknown
+config, out of bounds, inside a map exclusion zone or path corridor, or
+overlapping another placement).
 
 If `request_id` matches the session's last applied completion and a stored
 response exists, the server returns that exact response and does **not** advance

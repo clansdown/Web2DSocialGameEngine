@@ -25,7 +25,7 @@
     EnemyVar, ProjectileVar, PoolObjVar, DragObjVar,
     MobConfig, ProjectileConfig, PieceConfig, AreaEffectConfig,
     KickoffResponse, AdvanceResponse, TdServerPlacement,
-    td_ink_style, td_ui_theme
+    td_ink_style, td_ui_theme, wave_completion_counts
   } from '../../lib/tower_defense_types';
   import {
     TD_UI_THEME_FALLBACK,
@@ -36,9 +36,19 @@
     draw_td_text_with_ink
   } from './ui_theme';
   import { loadMap } from '../../lib/tower_defense_map';
-  import type { BoardMapData, BoardMapExclusionZone } from '../../lib/tower_defense_map';
+  import type {
+    BoardMapData,
+    BoardMapExclusionZone,
+    BoardMapIntersectionBranch,
+    BoardMapPath
+  } from '../../lib/tower_defense_map';
   import { compute_destination_area, compute_spawn_area } from './tour_areas';
   import { order_picker_piece_ids } from './picker_order';
+  import {
+    compute_mob_off_board_margin,
+    is_position_off_board,
+    type mob_off_board_check
+  } from './mob_bounds';
   import {
     probe_path_side,
     resolve_path_snap,
@@ -193,6 +203,13 @@
   let roundInTransition = false;
   let nextRoundSpawnSchedule: SpawnScheduleEntry[] | null = null;
   let leakedEnemies: Record<string, number> = {};
+  let despawnedEnemies: Record<string, number> = {};
+  // Initialized with 1400×780 (BW/BH are declared later in this script).
+  let mob_off_board_bounds: mob_off_board_check = {
+    board_width: 1400,
+    board_height: 780,
+    margin: 80
+  };
   let selectedTower: { obj: GameObject; configId: string } | null = null;
   let placementMode: string | null = null;
   let boardDragActive = false;
@@ -2154,6 +2171,155 @@
   }
 
   // ============================================================
+    // Off-board / route-failure safety
+  // ============================================================
+
+  /**
+   * Computes the off-board safety margin from the loaded mob configs.
+   * Called after the mob classes are created so BW/BH are available.
+   */
+  function init_mob_off_board_check(): void {
+    mob_off_board_bounds = {
+      board_width: BW,
+      board_height: BH,
+      margin: compute_mob_off_board_margin(mobConfigs.values())
+    };
+  }
+
+  /**
+   * Removes a mob without awarding bounty, losing lives, or spawning children.
+   *
+   * @param e - Enemy to remove
+   * @param reason - Why the mob is being removed (logged for diagnostics)
+   */
+  function despawn_enemy_without_reward(
+    e: Enemy,
+    reason: 'off_board' | 'no_route_continuation' | 'invalid_spawn_path'
+  ): void {
+    if (!enemies.has(e)) return;
+    const ev = e.var as EnemyVar | undefined;
+    const eid = ev?.enemyId;
+    if (eid) despawnedEnemies[eid] = (despawnedEnemies[eid] || 0) + 1;
+    console.log(
+      `[TD] despawn: ${eid ?? 'unknown'} reason=${reason} at (${e.x.toFixed(1)}, ${e.y.toFixed(1)})`
+    );
+    enemies.delete(e);
+    e.destroy();
+  }
+
+  /**
+   * Removes active enemies that have left the board beyond the safety margin.
+   * Runs each tick after movement/combat and before the wave-win check.
+   */
+  function sweep_off_board_enemies(): void {
+    for (const e of Array.from(enemies)) {
+      if (!enemies.has(e)) continue;
+      if (is_position_off_board(e.x, e.y, mob_off_board_bounds)) {
+        despawn_enemy_without_reward(e, 'off_board');
+      }
+    }
+  }
+
+  /**
+   * Reports whether a branch path has a usable waypoint after the intersection.
+   *
+   * @param branch_path - Candidate branch path
+   * @param from_x - Enemy X at the intersection
+   * @param from_y - Enemy Y at the intersection
+   * @returns True when the branch moves the enemy onward
+   */
+  function branch_has_continuation(
+    branch_path: BoardMapPath,
+    from_x: number,
+    from_y: number
+  ): boolean {
+    return (
+      find_next_waypoint(branch_path.waypoints, 1, from_x, from_y) <
+      branch_path.waypoints.length
+    );
+  }
+
+  /**
+   * Selects a weighted branch among branches that have a real continuation.
+   *
+   * @param branches - Intersection branches
+   * @param from_x - Enemy X at the intersection
+   * @param from_y - Enemy Y at the intersection
+   * @returns A valid branch, or null when none can move the enemy
+   */
+  function select_valid_branch(
+    branches: BoardMapIntersectionBranch[],
+    from_x: number,
+    from_y: number
+  ): BoardMapIntersectionBranch | null {
+    const valid_branches: BoardMapIntersectionBranch[] = branches.filter((branch) => {
+      const branch_path = pathMap.get(branch.pathId);
+      return (
+        !!branch_path &&
+        branch_path.waypoints.length > 0 &&
+        branch_has_continuation(branch_path, from_x, from_y)
+      );
+    });
+    if (valid_branches.length === 0) return null;
+    if (valid_branches.length === 1) return valid_branches[0];
+    return pick_weighted_branch(valid_branches);
+  }
+
+  /**
+   * Handles the end of a path after its last waypoint is exhausted.
+   *
+   * @param e - Enemy that finished the current path
+   * @param ev - Enemy runtime state (path id and waypoint index)
+   */
+  function resolve_after_path_end(e: Enemy, ev: EnemyVar): void {
+    const current_path = pathMap.get(ev.pathId);
+    if (!current_path) {
+      despawn_enemy_without_reward(e, 'no_route_continuation');
+      return;
+    }
+    if (current_path.endAtEndPointId) {
+      enemyEscaped(e);
+      return;
+    }
+    if (current_path.endAtIntersectionId) {
+      const intersection = intersectionMap.get(current_path.endAtIntersectionId);
+      if (!intersection?.branches?.length) {
+        despawn_enemy_without_reward(e, 'no_route_continuation');
+        return;
+      }
+      const chosen = select_valid_branch(intersection.branches, e.x, e.y);
+      if (!chosen) {
+        despawn_enemy_without_reward(e, 'no_route_continuation');
+        return;
+      }
+      const next_path = pathMap.get(chosen.pathId);
+      if (!next_path?.waypoints?.length) {
+        despawn_enemy_without_reward(e, 'no_route_continuation');
+        return;
+      }
+      const first_idx = find_next_waypoint(next_path.waypoints, 1, e.x, e.y);
+      if (first_idx >= next_path.waypoints.length) {
+        despawn_enemy_without_reward(e, 'no_route_continuation');
+        return;
+      }
+      ev.pathId = chosen.pathId;
+      ev.waypointIndex = first_idx;
+      const first_waypoint = next_path.waypoints[first_idx];
+      const speed = mobConfigs.get(ev.enemyId)?.speed || 1.0;
+      const dx = first_waypoint.x - e.x;
+      const dy = first_waypoint.y - e.y;
+      e.moveTo(
+        { x: first_waypoint.x, y: first_waypoint.y },
+        Math.hypot(dx, dy) / (speed * 60)
+      );
+      ev.baseVelocity = e.velocity;
+      return;
+    }
+    // No end marker: per map format, the enemy leaves at the last waypoint.
+    enemyEscaped(e);
+  }
+
+  // ============================================================
     // Game Setup (called by initEngine as the 4th arg)
   // ============================================================
 
@@ -2176,6 +2342,7 @@
     currentLives = data.lives;
     livesLostThisWave = 0;
     leakedEnemies = {};
+    despawnedEnemies = {};
     allSpawned = false;
     roundStarted = false;
     roundInTransition = false;
@@ -2289,6 +2456,7 @@
       mobConfigs.set(id, m);
       mobEnemyClassMap.set(id, cls);
     }
+    init_mob_off_board_check();
 
     // Projectile classes from config
     projectileClasses = {};
@@ -2580,6 +2748,7 @@
           }
         }
       }
+      sweep_off_board_enemies();
       checkEnd();
     });
 
@@ -3028,6 +3197,7 @@
     const p = pathMap.get(targetPathId);
     if (!p?.waypoints?.length) {
       console.log(`[TD] doSpawn: no waypoints for path ${targetPathId}`);
+      despawn_enemy_without_reward(e, 'invalid_spawn_path');
       return;
     }
     const mobCfg = mobConfigs.get(enemyId);
@@ -3039,6 +3209,7 @@
       : find_next_waypoint(wps, 0, spawnX, spawnY);
     if (startIdx >= wps.length) {
       console.log(`[TD] doSpawn: ${enemyId} all waypoints at spawn, stuck`);
+      despawn_enemy_without_reward(e, 'invalid_spawn_path');
       return;
     }
     ev.waypointIndex = startIdx;
@@ -3052,7 +3223,10 @@
       const idx = ev2.waypointIndex;
       const pid = ev2.pathId;
       const wpList = pathMap.get(pid)?.waypoints;
-      if (!wpList) return;
+      if (!wpList) {
+        despawn_enemy_without_reward(e, 'no_route_continuation');
+        return;
+      }
       const nextIdx = find_next_waypoint(wpList, idx + 1, e.x, e.y);
       ev2.waypointIndex = nextIdx;
       // Still waypoints left on current path → normal move
@@ -3066,44 +3240,8 @@
         ev2.baseVelocity = e.velocity;
         return;
       }
-      // Path waypoints exhausted — check endpoint
-      const currentPath = pathMap.get(pid);
-      if (!currentPath) return;
-      // End point → terminal, enemy escapes
-      if (currentPath.endAtEndPointId) {
-        enemyEscaped(e);
-        return;
-      }
-      // Intersection → follow a branch to the next path
-      if (currentPath.endAtIntersectionId) {
-        const intersection = intersectionMap.get(currentPath.endAtIntersectionId);
-        if (intersection?.branches?.length) {
-          const chosen = intersection.branches.length === 1
-            ? intersection.branches[0]
-            : pick_weighted_branch(intersection.branches);
-          ev2.pathId = chosen.pathId;
-          const nextPath = pathMap.get(chosen.pathId);
-          if (nextPath?.waypoints?.length) {
-            // Enemy is already standing at wps[0] of the new path (the intersection)
-            const firstIdx = find_next_waypoint(nextPath.waypoints, 1, e.x, e.y);
-            if (firstIdx >= nextPath.waypoints.length) {
-              console.log(`[TD] onArrival: ${ev2.enemyId} new path ${chosen.pathId} all waypoints at intersection`);
-              return;
-            }
-            ev2.waypointIndex = firstIdx;
-            const firstWp = nextPath.waypoints[firstIdx];
-            const s2 = mobConfigs.get(ev2.enemyId)?.speed || 1.0;
-            const dx = firstWp.x - e.x;
-            const dy = firstWp.y - e.y;
-            e.moveTo({ x: firstWp.x, y: firstWp.y }, Math.hypot(dx, dy) / (s2 * 60));
-            ev2.baseVelocity = e.velocity;
-            return;
-          }
-        }
-        console.log(`[TD] onArrival: ${ev2.enemyId} stuck at intersection ${currentPath.endAtIntersectionId}`);
-        return;
-      }
-      console.log(`[TD] onArrival: ${ev2.enemyId} path ${pid} has no end point or intersection, stopped`);
+      // Path waypoints exhausted — resolve end point / intersection / open exit
+      resolve_after_path_end(e, ev2);
     });
 
     if (wps[startIdx]) {
@@ -3433,6 +3571,7 @@
     roundEarnedGold = 0;
     livesLostThisWave = 0;
     leakedEnemies = {};
+    despawnedEnemies = {};
     roundStartPlacements = start_placements;
     advance_placement_id_block();
     recompute_wave_gold();
@@ -3493,6 +3632,20 @@
     });
   }
 
+  /**
+   * Builds the per-wave completion counters sent to the server.
+   *
+   * @param override_lives_lost - Optional forced lives total (e.g. 100 on loss)
+   * @returns Current lives lost, leaked-enemy map, and despawned-enemy map
+   */
+  function wave_completion_counts(override_lives_lost?: number): wave_completion_counts {
+    return {
+      lives_lost: override_lives_lost ?? livesLostThisWave,
+      leaked_enemies: leakedEnemies,
+      despawned_enemies: despawnedEnemies
+    };
+  }
+
   async function advanceRound() {
     roundInTransition = true;
     gameState = 'idle';
@@ -3519,14 +3672,16 @@
 
       let ar: AdvanceResponse | null = null;
       let request_attempt = 0;
+      const completion_counts = wave_completion_counts();
       while (!ar && request_attempt < 3) {
         request_attempt += 1;
         try {
           ar = await tdRound(characterId, {
             session_id: (tdData as unknown as KickoffResponse).session_id,
             request_id: next_td_request_id('advance'),
-            lives_lost: livesLostThisWave,
-            leaked_enemies: leakedEnemies,
+            lives_lost: completion_counts.lives_lost,
+            leaked_enemies: completion_counts.leaked_enemies,
+            despawned_enemies: completion_counts.despawned_enemies,
             placements: submitted_placements
           }) as unknown as AdvanceResponse;
         } catch (e) {
@@ -3597,14 +3752,16 @@
 
     let cr: TDRoundCompleteResponse | null = null;
     let request_attempt = 0;
+    const completion_counts = wave_completion_counts(forceLoss ? 100 : undefined);
     while (!cr && request_attempt < 3) {
       request_attempt += 1;
       try {
         cr = await tdRound(characterId, {
           session_id: (tdData as unknown as KickoffResponse).session_id,
           request_id: next_td_request_id('end'),
-          lives_lost: forceLoss ? 100 : livesLostThisWave,
-          leaked_enemies: leakedEnemies,
+          lives_lost: completion_counts.lives_lost,
+          leaked_enemies: completion_counts.leaked_enemies,
+          despawned_enemies: completion_counts.despawned_enemies,
           placements: submitted_placements
         }) as TDRoundCompleteResponse;
       } catch (e) {

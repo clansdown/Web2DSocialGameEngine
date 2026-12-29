@@ -859,6 +859,18 @@ parse fallbacks. No database or network.
 `td_gold_calculator_test` executable covering `"becomes": null`, same-config
 placements, and null/non-object placement entries. No database or network.
 
+**TD completion gold test** (`tools/td_completion_gold_test.sh`): runs the pure
+`td_completion_gold_test` executable covering `spawned - leaked - despawned`
+bounty accounting, combined clamping, death-child expansion from kills only,
+the per-wave cap, and malformed count maps. No database or network.
+
+**Mob bounds test** (`tools/mob_bounds_test.mjs`): bundles
+`client/src/minigames/tower_defense/mob_bounds.ts` and asserts the off-board
+margin from mob dimensions (minimum 80, padding above the largest mob),
+edge-spawn tolerance, off-board removal on all four sides, and non-finite
+coordinate handling. Wired into `npm run check` and runnable from `client/`
+with `npm run test:mob-bounds`.
+
 **Guided-tour smoke** (`tools/tours_smoke.sh [PORT]`): creates an account and
 character, fetches the `td_first_steps` catalog and the nine level-scoped
 weeding tours, verifies their `level_ids`/no-skip contract, checks empty

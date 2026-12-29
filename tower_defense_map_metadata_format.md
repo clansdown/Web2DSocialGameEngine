@@ -84,6 +84,13 @@ An ordered polyline of waypoints that enemies follow.
 | `endAtIntersectionId` | string | no | ID of the intersection this path leads into |
 | `endAtEndPointId` | string | no | ID of the endpoint (map exit) this path leads to |
 
+A path may set at most one of `endAtIntersectionId` / `endAtEndPointId`. An
+intersection branch must point to a path with a real continuation waypoint
+after the intersection point (a single-waypoint stub at the intersection is a
+dead-end branch and fails config validation). A path with neither end marker
+is an open-ended exit: it must have at least two waypoints and its last waypoint
+must be at the map edge (or outside the board).
+
 ## Intersection
 
 A node where paths converge and enemies choose which outgoing path to follow. Each branch has a weight: higher weight = higher probability.

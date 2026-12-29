@@ -23,6 +23,12 @@ export interface EnemyVar {
   pathId: string;
 }
 
+export interface wave_completion_counts {
+  lives_lost: number;
+  leaked_enemies: Record<string, number>;
+  despawned_enemies: Record<string, number>;
+}
+
 export interface ProjectileVar {
   targetX: number;
   targetY: number;

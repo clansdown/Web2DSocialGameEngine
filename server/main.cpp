@@ -52,6 +52,7 @@
 #include "UnitUnlockCalculator.hpp"
 #include "TDPlacementValidator.hpp"
 #include "TDGoldCalculator.hpp"
+#include "TDCompletionGold.hpp"
 #include "BuildingImages.hpp"
 #include "JsonHelpers.hpp"
 #include "WeedingGameLogic.hpp"
@@ -3172,118 +3173,6 @@ static json load_spawn_schedule_for_round(
     return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_points);
 }
 
-/**
- * Computes the Tower Defense gold earned on a completed wave.
- *
- * The schedule seeds the number of spawned enemies per class. The client's
- * escaped map subtracts enemies that reached the exit. Killed enemies with a
- * `spawn_on_death` list add their children to the spawned counts, iterating
- * until no count changes. This makes the result exact for a won wave (where
- * no enemy escaped) and includes death-spawn rewards without per-kill state.
- *
- * Counts are clamped to keep a malformed config from overflowing. The final
- * reward sum is capped at the session's per-wave limit.
- */
-static int compute_td_gold_earned(const nlohmann::json& schedule,
-                                  const nlohmann::json& leaked,
-                                  const nlohmann::json& mobs,
-                                  int round_gold_limit) {
-    if (round_gold_limit <= 0) return 0;
-
-    constexpr int kMaxTdEnemies = 1000000;
-    constexpr int kMaxTdSpawnPasses = 16;
-
-    std::unordered_map<std::string, int> spawned;
-    if (schedule.is_array()) {
-        for (const auto& entry : schedule) {
-            if (!entry.is_object()) continue;
-            if (!entry.contains("enemy_id") || !entry["enemy_id"].is_string()) {
-                continue;
-            }
-            const std::string enemy_id = entry["enemy_id"].get<std::string>();
-            if (enemy_id.empty()) continue;
-            int count = 0;
-            if (entry.contains("count") && entry["count"].is_number_integer()) {
-                count = std::max(0, entry["count"].get<int>());
-            }
-            if (count <= 0) continue;
-            int& total = spawned[enemy_id];
-            total = std::min(kMaxTdEnemies, total + count);
-        }
-    }
-
-    std::unordered_map<std::string, int> killed_previous;
-    for (int pass = 0; pass < kMaxTdSpawnPasses; ++pass) {
-        bool changed = false;
-        std::vector<std::string> ids;
-        ids.reserve(spawned.size());
-        for (const auto& [enemy_id, count] : spawned) {
-            (void)count;
-            ids.push_back(enemy_id);
-        }
-
-        for (const auto& enemy_id : ids) {
-            const auto spawned_it = spawned.find(enemy_id);
-            if (spawned_it == spawned.end()) continue;
-            const int spawned_count = spawned_it->second;
-
-            int leaked_count = 0;
-            if (leaked.is_object() && leaked.contains(enemy_id) &&
-                leaked[enemy_id].is_number_integer()) {
-                leaked_count = std::max(0, leaked[enemy_id].get<int>());
-            }
-            const int killed =
-                std::clamp(spawned_count - leaked_count, 0, kMaxTdEnemies);
-            const int previous = killed_previous[enemy_id];
-            if (killed <= previous) continue;
-
-            const int delta = killed - previous;
-            killed_previous[enemy_id] = killed;
-            changed = true;
-
-            if (!mobs.is_object() || !mobs.contains(enemy_id) ||
-                !mobs[enemy_id].is_object()) {
-                continue;
-            }
-            const auto& mob = mobs[enemy_id];
-            if (!mob.contains("spawn_on_death") ||
-                !mob["spawn_on_death"].is_array()) {
-                continue;
-            }
-            for (const auto& child : mob["spawn_on_death"]) {
-                if (!child.is_string()) continue;
-                const std::string child_id = child.get<std::string>();
-                if (child_id.empty()) continue;
-                int& child_total = spawned[child_id];
-                const long long next_total =
-                    static_cast<long long>(child_total) + delta;
-                child_total = static_cast<int>(
-                    std::min<long long>(kMaxTdEnemies, next_total));
-            }
-        }
-
-        if (!changed) break;
-    }
-
-    long long total_reward = 0;
-    for (const auto& [enemy_id, killed] : killed_previous) {
-        if (killed <= 0) continue;
-        if (!mobs.is_object() || !mobs.contains(enemy_id) ||
-            !mobs[enemy_id].is_object()) {
-            continue;
-        }
-        const auto& mob = mobs[enemy_id];
-        int reward = 0;
-        if (mob.contains("reward_gold") && mob["reward_gold"].is_number_integer()) {
-            reward = std::max(0, mob["reward_gold"].get<int>());
-        }
-        total_reward += static_cast<long long>(killed) * reward;
-        if (total_reward >= round_gold_limit) return round_gold_limit;
-    }
-
-    return static_cast<int>(std::min<long long>(total_reward, round_gold_limit));
-}
-
 ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                            const std::optional<std::string>& username,
                            const ClientInfo& client)
@@ -3381,9 +3270,9 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
             }
             if (lives_lost < 0) lives_lost = 0;
 
-            // Calculate gold earned from spawn schedule, escaped enemies, and
-            // death-spawn children. The session's limit is fixed at kickoff so
-            // a config reload cannot change an active session.
+            // Calculate gold earned from spawn schedule, escaped/despawned
+            // enemies, and death-spawn children. The session's limit is fixed
+            // at kickoff so a config reload cannot change an active session.
             nlohmann::json leaked = nlohmann::json::object();
             if (body.contains("leaked_enemies") && !body["leaked_enemies"].is_null()) {
                 const auto leaked_opt =
@@ -3394,13 +3283,24 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                 }
                 leaked = *leaked_opt;
             }
+            nlohmann::json despawned = nlohmann::json::object();
+            if (body.contains("despawned_enemies") && !body["despawned_enemies"].is_null()) {
+                const auto despawned_opt =
+                    json_helpers::try_json_field<nlohmann::json>(body, "despawned_enemies");
+                if (!despawned_opt || !despawned_opt->is_object()) {
+                    response.error = "despawned_enemies must be an object";
+                    return response;
+                }
+                despawned = *despawned_opt;
+            }
             nlohmann::json schedule = player_state_db::load_spawn_schedule(db, session_id);
             int gold_earned = 0;
             const auto mobs_cfg = config_cache.getTowerDefenseMobs();
             if (!mobs_cfg.is_null() && mobs_cfg->is_object() &&
                 mobs_cfg->contains("mobs")) {
                 gold_earned = compute_td_gold_earned(
-                    schedule, leaked, (*mobs_cfg)["mobs"], session->round_gold_limit);
+                    schedule, leaked, despawned, (*mobs_cfg)["mobs"],
+                    session->round_gold_limit);
             }
 
             std::cerr << "[tdRound] Completion body: lives_lost=" << lives_lost

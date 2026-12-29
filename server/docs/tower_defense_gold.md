@@ -81,8 +81,14 @@ At wave completion the server ignores a client-supplied `gold_earned` and
 computes the bounty from:
 
 - the stored spawn schedule (`count` per enemy id);
-- the client's `leaked_enemies` map (`spawned - escaped = killed`);
-- the mob config's `spawn_on_death` tree, resolved to a fixed point;
+- the client's `leaked_enemies` map (enemies that reached an exit) and
+  `despawned_enemies` map (enemies neutrally removed by the off-board /
+  unrecoverable-route safety net);
+- `killed = clamp(spawned - leaked - despawned, 0)` per enemy id (counts are
+  never negative; missing/null `despawned_enemies` is treated as `{}`);
+- the mob config's `spawn_on_death` tree, resolved to a fixed point from
+  killed counts only (despawned mobs pay no bounty and spawn no death
+  children);
 - each killed mob's `reward_gold`.
 
 The gross sum is clamped at the session's `round_gold_limit`. On a won wave in
