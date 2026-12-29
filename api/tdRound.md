@@ -88,6 +88,15 @@ Tower Defense wave content is resolved per level:
 Great Wolf Marche levels 10–25 author no enemies and therefore use the general
 template while retaining their zero reward and completion-bonus overrides.
 
+General-template schedule entries include `spawn_point_id` when the map has
+spawn points. A template group with `spawn_point_mode: "each"` expands into one
+entry per map spawn point with the same `enemy_id` and independently sampled
+`count`, `interval_ms`, and `initial_delay_ms`; its lanes get distinct spawn
+points. Other groups emit one entry and are assigned to the least-used spawn
+point for that generated round (`priority` only breaks ties), so simultaneous
+streams spread across spawn points. Authored schedule entries keep existing
+`spawn_point_id` values; missing ids receive the same biased assignment.
+
 ### Starting gold
 
 The `gold` value in the kickoff response is resolved per new session:

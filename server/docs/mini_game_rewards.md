@@ -63,18 +63,41 @@ single-mob; multi-mob groups start at wave 5 using only low-tier mobs for that
 wave (`dire_rat`/`wolf`/`great_wolf` at waves 5–6, adding `boar` from wave 7),
 while higher-tier mobs stay on solo groups.
 
+### Spawn-point streams (`spawn_point_mode`)
+
+Wave-template groups support an optional `spawn_point_mode` field:
+
+- absent / `"single"` (default): one schedule entry for the group.
+- `"each"`: one stream per available map spawn point. The group's `mobs[]`
+  choice is resolved once per group (all lanes share the enemy id), while each
+  lane independently samples its own `count`, `interval_ms`, and
+  `initial_delay_ms` from the group's ranges. This gives natural stagger and
+  varied run lengths instead of identical simultaneous lanes; authors widen
+  `initial_delay_ms` to control the spread. `count` is per lane. Every lane gets
+  a distinct `spawn_point_id`; maps with 1/2/3 points emit 1/2/3 streams. Empty
+  map spawn points emit one entry without an id (client falls back to the first
+  point).
+- Template spawn-point assignment is biased per generated round: single streams
+  go to the least-used spawn point (ties resolved by `priority`-weighted
+  random), and `"each"` lanes consume every spawn point once. Authored schedule
+  entries keep any existing `spawn_point_id`; missing ids are filled with the
+  same least-used bias. Escalation rounds reuse the same emitter, so recycled
+  `"each"` groups expand and every escalated entry gets a spawn point.
+- Waves 5–13 use `"each"` for their `dire_rat` runs, so every wave 5+ has
+  multiple concurrent low-level lanes when the map has multiple spawn points.
+
 ### Wave progression and support rules
 
 Difficulty template `1` (the "easy"/general template used by Great Wolf Marche
-levels 10–25) keeps wave 1 and wave 2 frozen and follows the Wolf Marche
-level 9 progression from wave 3 onward:
+levels 10–25) keeps waves 1–4 unchanged/frozen and follows the Wolf Marche
+level 9 progression from wave 3 onward (waves 5–13 rewritten):
 
 - Every unit type's within-group `interval_ms` is non-increasing across waves
   down to a hard floor; after hitting the floor, progression continues through
   group size and overlapping streams.
-- Every unit type's typical group size is non-decreasing across waves. Stream
-  counts drop late (larger groups, fewer streams) to stay under the per-wave
-  bounty cap.
+- Every unit type's typical effective group size is non-decreasing across waves
+  (`"each"` groups count as per-lane count × 3 spawn points). Stream counts drop
+  late to stay under the per-wave bounty cap.
 - Hard interval floors (ms): `dire_rat` 650, `wolf` 800, `great_wolf` 550,
   `boar` 1000, `matted_wolf` 1200, `triboar` 2000, `dire_wolf` 3000. No group
   may declare `interval_ms` below its unit's floor.
@@ -87,18 +110,27 @@ level 9 progression from wave 3 onward:
   `matted_wolf` needs `dire_rat` plus `boar` or `great_wolf`; `triboar` needs
   `dire_rat`, `matted_wolf` or `boar`, and `great_wolf` or `wolf`; `dire_wolf`
   needs `dire_rat`, one of `triboar`/`matted_wolf`/`boar`, `great_wolf`, and
-  `wolf`. Light streams cover the whole wave; late waves start heavies inside
-  the later rat stream. No board second may contain only heavy enemies
-  (`boar`, `matted_wolf`, `triboar`, `dire_wolf`).
-- Waves get longer each step (roughly 90s at wave 3 to ~208s at wave 13) and
-  median bounty rises smoothly while staying below the 1000 per-wave cap.
-  Wave 13 keeps its escalation block.
+  `wolf`. No board second may contain only heavy enemies
+  (`boar`, `matted_wolf`, `triboar`, `dire_wolf`). On 2/3-point maps every
+  heavy spawn also has at least two low-level streams alive on distinct spawn
+  points.
+- Pacing (waves 5–13): spawn windows are spread across the wave (max
+  spawn-free gap ≤3s), the first non-rat spawn arrives within 20s, rat-only
+  stretches are bounded at 15s, the trailing rat-only stretch after the last
+  non-rat spawn is ≤3s, and the last heavy spawn is at least 5s before wave
+  end. W7–W13 do not end with a solitary `dire_rat` run and W10–W13 do not
+  front-load a long rat-only wait.
+- Waves get longer each step (wave 2 ~74s, wave 3 ~90s, wave 4 ~107s, waves
+  5–13 ~117s to ~128s) and median bounty rises smoothly while staying below
+  the 1000 per-wave cap on 3-point maps (wave 13 median ~988). Wave 13 keeps
+  its escalation block.
 
 `tools/td_wave_progression_check.py` verifies the frozen wave 1/2 snapshots,
 grouping rules, floors, per-unit progression, duration/bounty pacing, and
-sampled support/board coverage (enemy lifetimes assume a conservative 1600 px
-reference path). It is DB/network-free and takes about 7 seconds at the default
-2000 samples/wave.
+sampled support/board/pace/low-level-lane coverage for both 2- and 3-spawn-point
+Great Wolf maps (enemy lifetimes use a 2000 px reference path). It is
+DB/network-free, runs about 4 seconds at the default 2000 samples/wave per
+spawn-point count, and is run from the repository root.
 
 ## Current campaign content
 

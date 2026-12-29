@@ -2299,26 +2299,147 @@ static double random_double(double val) {
     return dist(get_rng());
 }
 
-/** Pick a spawn point by weighted priority from the list. */
-static json pick_spawn_point(const json& spawn_points) {
-    if (!spawn_points.is_array() || spawn_points.empty()) {
-        return json::object();
+/** Spawn-point selection mode for a TD wave-template group. */
+enum class td_spawn_point_mode { single, each };
+
+/** Per-round allocator state for biased spawn-point assignment. */
+struct td_spawn_point_allocator {
+    json spawn_points;
+    std::vector<int> use_counts;
+};
+
+/** Returns a group's spawn_point_mode ("each" or default "single"). */
+static td_spawn_point_mode td_group_spawn_point_mode(const json& group) {
+    if (group.is_object() && group.contains("spawn_point_mode") &&
+        group["spawn_point_mode"].is_string() &&
+        group["spawn_point_mode"].get<std::string>() == "each") {
+        return td_spawn_point_mode::each;
     }
-    double total_weight = 0;
-    for (auto& sp : spawn_points) {
-        total_weight += sp.value("priority", 1.0);
+    return td_spawn_point_mode::single;
+}
+
+static double td_spawn_point_priority(const json& spawn_point) {
+    if (!spawn_point.is_object()) return 1.0;
+    auto it = spawn_point.find("priority");
+    if (it != spawn_point.end() && it->is_number()) {
+        return it->get<double>();
     }
-    if (total_weight <= 0) {
-        return spawn_points[0];
+    return 1.0;
+}
+
+static void td_spawn_point_allocator_init(
+    td_spawn_point_allocator& allocator,
+    const json& spawn_points)
+{
+    allocator.spawn_points =
+        spawn_points.is_array() ? spawn_points : json::array();
+    allocator.use_counts.assign(allocator.spawn_points.size(), 0);
+}
+
+/** Picks a candidate spawn point index by priority-weighted random. */
+static int td_pick_weighted_spawn_index(
+    const json& spawn_points,
+    const std::vector<int>& candidates)
+{
+    if (candidates.empty()) return -1;
+    double total_weight = 0.0;
+    for (int idx : candidates) {
+        total_weight += std::max(0.0, td_spawn_point_priority(spawn_points[idx]));
+    }
+    if (total_weight <= 0.0) {
+        return candidates[random_int(0, static_cast<int>(candidates.size()) - 1)];
     }
     double roll = random_double(total_weight);
-    for (auto& sp : spawn_points) {
-        roll -= sp.value("priority", 1.0);
-        if (roll <= 0) {
-            return sp;
-        }
+    for (int idx : candidates) {
+        roll -= std::max(0.0, td_spawn_point_priority(spawn_points[idx]));
+        if (roll <= 0.0) return idx;
     }
-    return spawn_points.back();
+    return candidates.back();
+}
+
+/** Assigns the least-used spawn point (priority breaks ties) to one stream. */
+static json td_alloc_spawn_point_single(td_spawn_point_allocator& allocator) {
+    if (allocator.spawn_points.empty() || allocator.use_counts.empty()) {
+        return json::object();
+    }
+    int min_use = allocator.use_counts[0];
+    for (int count : allocator.use_counts) {
+        if (count < min_use) min_use = count;
+    }
+    std::vector<int> candidates;
+    for (int i = 0; i < static_cast<int>(allocator.use_counts.size()); ++i) {
+        if (allocator.use_counts[i] == min_use) candidates.push_back(i);
+    }
+    const int picked = td_pick_weighted_spawn_index(allocator.spawn_points, candidates);
+    if (picked < 0) return json::object();
+    allocator.use_counts[picked] += 1;
+    return allocator.spawn_points[picked];
+}
+
+/** Assigns every spawn point once to an expanding "each" group. */
+static std::vector<json> td_alloc_spawn_points_each(
+    td_spawn_point_allocator& allocator)
+{
+    std::vector<json> result;
+    result.reserve(allocator.spawn_points.size());
+    for (int i = 0; i < static_cast<int>(allocator.spawn_points.size()); ++i) {
+        allocator.use_counts[i] += 1;
+        result.push_back(allocator.spawn_points[i]);
+    }
+    return result;
+}
+
+static int resolve_range(const json& range_obj);
+
+/** Builds one resolved schedule entry from a template group (fresh sample). */
+static json td_build_schedule_entry(
+    const std::string& enemy_id,
+    const json& group)
+{
+    json entry;
+    entry["enemy_id"] = enemy_id;
+    entry["count"] = resolve_range(group["count"]);
+    entry["interval_ms"] = resolve_range(group["interval_ms"]);
+    entry["initial_delay_ms"] = resolve_range(group["initial_delay_ms"]);
+    return entry;
+}
+
+/**
+ * Emits a group's schedule entries. Single-mode emits one entry; each-mode
+ * emits one independently sampled entry per spawn point with distinct ids.
+ */
+static void td_emit_template_group(
+    const json& group,
+    const std::vector<std::string>& available_mobs,
+    td_spawn_point_allocator& allocator,
+    json& out_schedule)
+{
+    if (available_mobs.empty()) return;
+    const int mob_index = random_int(0, static_cast<int>(available_mobs.size()) - 1);
+    const std::string enemy_id = available_mobs[mob_index];
+
+    if (td_group_spawn_point_mode(group) == td_spawn_point_mode::each) {
+        const std::vector<json> allocated = td_alloc_spawn_points_each(allocator);
+        if (allocated.empty()) {
+            out_schedule.push_back(td_build_schedule_entry(enemy_id, group));
+            return;
+        }
+        for (const auto& spawn_point : allocated) {
+            json entry = td_build_schedule_entry(enemy_id, group);
+            if (spawn_point.is_object() && spawn_point.contains("id")) {
+                entry["spawn_point_id"] = spawn_point["id"];
+            }
+            out_schedule.push_back(std::move(entry));
+        }
+        return;
+    }
+
+    json entry = td_build_schedule_entry(enemy_id, group);
+    const json spawn_point = td_alloc_spawn_point_single(allocator);
+    if (spawn_point.is_object() && spawn_point.contains("id")) {
+        entry["spawn_point_id"] = spawn_point["id"];
+    }
+    out_schedule.push_back(std::move(entry));
 }
 
 /** Resolve a min/max range JSON object to a random value. */
@@ -2340,7 +2461,8 @@ static json escalate_round(
     const json& previous_groups,       // the full round that just finished
     const json& escalation_cfg,        // {waves_per_round, total_escalation, default_escalation}
     const json& escalation_base,       // round 13's groups from template (for recycling)
-    int extra)                         // number of rounds beyond the escalation base
+    int extra,                         // number of rounds beyond the escalation base
+    const json& spawn_points)          // map spawn points for assignment/expansion
 {
     // 1. Deep copy previous groups (only entries with mobs)
     json new_groups = json::array();
@@ -2418,22 +2540,16 @@ static json escalate_round(
 
     // 5. Resolve randomized values for each group and emit entries
     json schedule = json::array();
+    td_spawn_point_allocator allocator;
+    td_spawn_point_allocator_init(allocator, spawn_points);
     for (auto& group : new_groups) {
-        if (!group.contains("mobs")) continue;
+        if (!group.contains("mobs") || !group["mobs"].is_array()) continue;
 
         std::vector<std::string> available;
         for (auto& m : group["mobs"]) {
-            available.push_back(m.get<std::string>());
+            if (m.is_string()) available.push_back(m.get<std::string>());
         }
-        if (available.empty()) continue;
-
-        int mi = random_int(0, static_cast<int>(available.size()) - 1);
-        json entry;
-        entry["enemy_id"] = available[mi];
-        entry["count"] = resolve_range(group["count"]);
-        entry["interval_ms"] = resolve_range(group["interval_ms"]);
-        entry["initial_delay_ms"] = resolve_range(group["initial_delay_ms"]);
-        schedule.push_back(entry);
+        td_emit_template_group(group, available, allocator, schedule);
     }
 
     return schedule;
@@ -2453,30 +2569,20 @@ static json resolve_template_round(
         }
     }
 
+    td_spawn_point_allocator allocator;
+    td_spawn_point_allocator_init(allocator, spawn_points);
     for (auto& group : round_groups) {
-        if (!group.contains("mobs")) continue;
+        if (!group.contains("mobs") || !group["mobs"].is_array()) continue;
 
         std::vector<std::string> available;
         for (auto& m : group["mobs"]) {
+            if (!m.is_string()) continue;
             std::string mid = m.get<std::string>();
             if (unlocked_mobs.count(mid)) {
                 available.push_back(mid);
             }
         }
-        if (available.empty()) continue;
-
-        int mi = random_int(0, static_cast<int>(available.size()) - 1);
-        json entry;
-        entry["enemy_id"] = available[mi];
-        entry["count"] = resolve_range(group["count"]);
-        entry["interval_ms"] = resolve_range(group["interval_ms"]);
-        entry["initial_delay_ms"] = resolve_range(group["initial_delay_ms"]);
-
-        json sp = pick_spawn_point(spawn_points);
-        if (sp.contains("id")) {
-            entry["spawn_point_id"] = sp["id"];
-        }
-        schedule.push_back(entry);
+        td_emit_template_group(group, available, allocator, schedule);
     }
     return schedule;
 }
@@ -2568,7 +2674,8 @@ static json generate_td_spawn_schedule(
         }
 
         int extra = round_number - escalation_base_round;
-        return escalate_round(previous_schedule, escalation_cfg, base_groups, extra);
+        return escalate_round(
+            previous_schedule, escalation_cfg, base_groups, extra, spawn_points);
     }
 
     // Template round
@@ -3010,12 +3117,35 @@ static json load_spawn_schedule_for_round(
 
             if (round_index >= 0 && round_index < total) {
                 json round = level["rounds"][round_index];
-                for (auto& entry : round) {
-                    if (!entry.contains("spawn_point_id")) {
-                        json sp = pick_spawn_point(spawn_points);
-                        if (sp.contains("id")) {
-                            entry["spawn_point_id"] = sp["id"];
+                td_spawn_point_allocator allocator;
+                td_spawn_point_allocator_init(allocator, spawn_points);
+                // Account for authored spawn_point_ids before filling missing
+                // ones so the least-used bias stays balanced.
+                for (const auto& entry : round) {
+                    if (!entry.is_object() || !entry.contains("spawn_point_id") ||
+                        !entry["spawn_point_id"].is_string()) {
+                        continue;
+                    }
+                    const std::string authored_id =
+                        entry["spawn_point_id"].get<std::string>();
+                    for (int i = 0;
+                         i < static_cast<int>(allocator.spawn_points.size()); ++i) {
+                        const auto& sp = allocator.spawn_points[i];
+                        if (sp.is_object() && sp.contains("id") &&
+                            sp["id"].is_string() &&
+                            sp["id"].get<std::string>() == authored_id) {
+                            allocator.use_counts[i] += 1;
+                            break;
                         }
+                    }
+                }
+                for (auto& entry : round) {
+                    if (!entry.is_object() || entry.contains("spawn_point_id")) {
+                        continue;
+                    }
+                    json sp = td_alloc_spawn_point_single(allocator);
+                    if (sp.is_object() && sp.contains("id")) {
+                        entry["spawn_point_id"] = sp["id"];
                     }
                 }
                 return round;

@@ -5149,6 +5149,21 @@ class ConfigValidator:
                                 self._add_issue(wt_file, 1, None, f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}]: missing mobs or escalation", Severity.ERROR)
                                 continue
 
+                            if "spawn_point_mode" in entry:
+                                spawn_mode: object = entry["spawn_point_mode"]
+                                if not has_mobs:
+                                    self._add_issue(
+                                        wt_file, 1, None,
+                                        f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].spawn_point_mode is only allowed on mob groups",
+                                        Severity.ERROR,
+                                    )
+                                elif not isinstance(spawn_mode, str) or spawn_mode not in ("single", "each"):
+                                    self._add_issue(
+                                        wt_file, 1, None,
+                                        f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].spawn_point_mode must be 'single' or 'each'",
+                                        Severity.ERROR,
+                                    )
+
                             if has_mobs:
                                 mobs_val: object = entry["mobs"]
                                 if not isinstance(mobs_val, list) or len(mobs_val) == 0:
