@@ -99,7 +99,13 @@ cannot be combined with `"each"`. Other groups emit one entry and are assigned
 to the least-used spawn point for that generated round (`priority` only breaks
 ties), so simultaneous streams spread across spawn points. Authored schedule
 entries keep existing `spawn_point_id` values; missing ids receive the same
-biased assignment. The schedule entry shape is unchanged.
+biased assignment. Every generated template entry also includes optional
+`interval_ms_min` / `interval_ms_max` bounds alongside the numeric fallback
+`interval_ms`. The client samples each inter-spawn gap independently and
+uniformly (inclusive) from those bounds after the fixed `initial_delay_ms`;
+entries without valid bounds (authored schedules and older stored sessions) use
+`interval_ms` as a fixed cadence. The server still resolves `interval_ms` for
+backward compatibility; schedule entry JSON remains additive.
 
 ### Starting gold
 

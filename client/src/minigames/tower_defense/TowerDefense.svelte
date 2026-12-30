@@ -50,6 +50,10 @@
     type mob_off_board_check
   } from './mob_bounds';
   import {
+    resolve_spawn_interval_range,
+    sample_spawn_interval_ms
+  } from './spawn_cadence';
+  import {
     probe_path_side,
     resolve_path_snap,
     type path_side_probe,
@@ -187,7 +191,18 @@
   let nextPlacementId = 0;
   let player_piece_z_index = 0;
   let activeCombatants: PlayerCombatant[] = [];
-  let spawnQueue: { enemyId: string; remaining: number; intervalMs: number; initialDelayMs: number; spawnTimer: number; initialDone: boolean; spawnPointId?: string }[] = [];
+  interface spawn_queue_entry {
+    enemyId: string;
+    remaining: number;
+    intervalMinMs: number;
+    intervalMaxMs: number;
+    nextIntervalMs: number;
+    initialDelayMs: number;
+    spawnTimer: number;
+    initialDone: boolean;
+    spawnPointId?: string;
+  }
+  let spawnQueue: spawn_queue_entry[] = [];
   let allSpawned = false;
   let roundStarted = $state(false);
   let gameState: 'idle' | 'battle' | 'won' | 'lost' = 'idle';
@@ -2323,6 +2338,30 @@
     // Game Setup (called by initEngine as the 4th arg)
   // ============================================================
 
+  /**
+   * Builds the client spawn queue for a schedule, resolving each entry's
+   * per-gap interval range and legacy fixed-interval fallback.
+   *
+   * @param schedule - Server spawn schedule entries.
+   * @returns Queue entries owned by this wave.
+   */
+  function build_spawn_queue(schedule: SpawnScheduleEntry[]): spawn_queue_entry[] {
+    return (schedule || []).map((entry: SpawnScheduleEntry): spawn_queue_entry => {
+      const range = resolve_spawn_interval_range(entry);
+      return {
+        enemyId: entry.enemy_id,
+        remaining: entry.count,
+        intervalMinMs: range.min_ms,
+        intervalMaxMs: range.max_ms,
+        nextIntervalMs: 0,
+        initialDelayMs: entry.initial_delay_ms,
+        spawnTimer: 0,
+        initialDone: false,
+        spawnPointId: entry.spawn_point_id
+      };
+    });
+  }
+
   function setupGame() {
     // Tower Defense renders to a fixed virtual canvas and scales it with CSS.
     // Keep the engine from replacing the backing store with the CSS size.
@@ -2718,16 +2757,8 @@
     sidebar_separator_text.hud = true;
 
     // Spawn queue
-    spawnQueue = [];
     const schedule = data.spawn_schedule || [];
-    for (const e of schedule) {
-      spawnQueue.push({
-        enemyId: e.enemy_id, remaining: e.count,
-        intervalMs: e.interval_ms, initialDelayMs: e.initial_delay_ms,
-        spawnTimer: 0, initialDone: false,
-        spawnPointId: e.spawn_point_id
-      });
-    }
+    spawnQueue = build_spawn_queue(schedule);
 
     // Game tick.
     everyTick((dt: number) => {
@@ -3156,14 +3187,26 @@
           sq.spawnTimer = 0;
           doSpawn(sq.enemyId, undefined, undefined, sq.spawnPointId);
           sq.remaining--;
+          if (sq.remaining > 0) {
+            sq.nextIntervalMs = sample_spawn_interval_ms({
+              min_ms: sq.intervalMinMs,
+              max_ms: sq.intervalMaxMs
+            });
+          }
         }
         continue;
       }
       sq.spawnTimer += dt * 1000;
-      if (sq.spawnTimer >= sq.intervalMs) {
+      if (sq.spawnTimer >= sq.nextIntervalMs) {
         sq.spawnTimer = 0;
         doSpawn(sq.enemyId, undefined, undefined, sq.spawnPointId);
         sq.remaining--;
+        if (sq.remaining > 0) {
+          sq.nextIntervalMs = sample_spawn_interval_ms({
+            min_ms: sq.intervalMinMs,
+            max_ms: sq.intervalMaxMs
+          });
+        }
       }
     }
     if (!anyLeft) allSpawned = true;
@@ -3544,18 +3587,7 @@
       p.destroy();
     }
 
-    spawnQueue = [];
-    for (const e of schedule || []) {
-      spawnQueue.push({
-        enemyId: e.enemy_id,
-        remaining: e.count,
-        intervalMs: e.interval_ms,
-        initialDelayMs: e.initial_delay_ms,
-        spawnTimer: 0,
-        initialDone: false,
-        spawnPointId: e.spawn_point_id
-      });
-    }
+    spawnQueue = build_spawn_queue(schedule || []);
 
     allSpawned = false;
     roundStarted = false;

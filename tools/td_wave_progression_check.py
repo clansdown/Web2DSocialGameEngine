@@ -19,7 +19,8 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
 - explicit `spawn_point` pinning (1-based clamped numeric, first/last/
   shortest/longest) on modeled Great Wolf map layouts;
 - `spawn_point_mode: "each"` expansion with independently sampled per-lane
-  count/interval/delay and biased least-used spawn-point allocation;
+  count/delay/spawn times (each inter-spawn gap is an independent draw) and
+  biased least-used spawn-point allocation;
 - bounty cap saturation: W4+ nominal wave bounty must reach the per-wave cap
   (1000) on every modeled spawn-point count, using the conservative minimum
   over random ranges; nominal bounty above the cap is fine and expected;
@@ -1194,20 +1195,47 @@ def spawned_count_for_mob(
     )
 
 
+def sample_spawn_interval_ms(
+    interval_range: dict[str, Any],
+    rng: random.Random,
+) -> int:
+    """Samples one inclusive inter-spawn gap in milliseconds."""
+    return rng.randint(
+        int(interval_range["min"]), int(interval_range["max"])
+    )
+
+
+def sample_spawn_times_s(
+    count: int,
+    initial_delay_ms: int,
+    interval_range: dict[str, Any],
+    rng: random.Random,
+) -> list[float]:
+    """Samples absolute spawn times in seconds with an independent gap per spawn."""
+    current_ms = float(initial_delay_ms)
+    times_ms = [current_ms]
+    for _ in range(max(0, count - 1)):
+        current_ms += sample_spawn_interval_ms(interval_range, rng)
+        times_ms.append(current_ms)
+    return [value / 1000.0 for value in times_ms]
+
+
 def expand_group_sample(
     group: dict[str, Any],
     rng: random.Random,
 ) -> dict[str, Any]:
     """Samples one lane of a template group."""
+    count = rng.randint(group["count"]["min"], group["count"]["max"])
+    initial_delay_ms = rng.randint(
+        group["initial_delay_ms"]["min"],
+        group["initial_delay_ms"]["max"],
+    )
     return {
         "enemy_id": rng.choice(group["mobs"]),
-        "count": rng.randint(group["count"]["min"], group["count"]["max"]),
-        "interval_ms": rng.randint(
-            group["interval_ms"]["min"], group["interval_ms"]["max"]
-        ),
-        "initial_delay_ms": rng.randint(
-            group["initial_delay_ms"]["min"],
-            group["initial_delay_ms"]["max"],
+        "count": count,
+        "initial_delay_ms": initial_delay_ms,
+        "spawn_times_s": sample_spawn_times_s(
+            count, initial_delay_ms, group["interval_ms"], rng
         ),
     }
 
@@ -1275,19 +1303,23 @@ def simulate_wave(
                 enemy_id = rng.choice(group["mobs"])
                 for point_index in range(spawn_point_count):
                     use_counts[point_index] += 1
+                    count = rng.randint(
+                        group["count"]["min"], group["count"]["max"]
+                    )
+                    initial_delay_ms = rng.randint(
+                        group["initial_delay_ms"]["min"],
+                        group["initial_delay_ms"]["max"],
+                    )
                     entries.append(
                         {
                             "enemy_id": enemy_id,
-                            "count": rng.randint(
-                                group["count"]["min"], group["count"]["max"]
-                            ),
-                            "interval_ms": rng.randint(
-                                group["interval_ms"]["min"],
-                                group["interval_ms"]["max"],
-                            ),
-                            "initial_delay_ms": rng.randint(
-                                group["initial_delay_ms"]["min"],
-                                group["initial_delay_ms"]["max"],
+                            "count": count,
+                            "initial_delay_ms": initial_delay_ms,
+                            "spawn_times_s": sample_spawn_times_s(
+                                count,
+                                initial_delay_ms,
+                                group["interval_ms"],
+                                rng,
                             ),
                             "point": point_index,
                             "group": group_index,
@@ -1325,9 +1357,9 @@ def simulate_wave(
 
         timed_entries: list[dict[str, Any]] = []
         for entry in entries:
-            start_s = entry["initial_delay_ms"] / 1000.0
-            interval_s = entry["interval_ms"] / 1000.0
-            last_s = start_s + (entry["count"] - 1) * interval_s
+            spawn_times_s = entry["spawn_times_s"]
+            start_s = spawn_times_s[0]
+            last_s = spawn_times_s[-1]
             alive_end_s = last_s + lifetimes.get(entry["enemy_id"], 0.0)
             timed_entries.append(
                 {
@@ -1589,9 +1621,7 @@ def simulate_wave(
         # Check heavy spawn events for composite support + lane concurrency.
         for entry in heavy_entries:
             enemy_id = entry["enemy_id"]
-            interval_s = entry["interval_ms"] / 1000.0
-            for spawn_index in range(entry["count"]):
-                time = entry["start_s"] + spawn_index * interval_s
+            for time in entry["spawn_times_s"]:
                 alive_mobs = {
                     mob_id
                     for mob_id, (merged, starts) in mob_alive.items()

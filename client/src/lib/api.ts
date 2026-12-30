@@ -1032,6 +1032,8 @@ export interface SpawnScheduleEntry {
   enemy_id: string;
   count: number;
   interval_ms: number;
+  interval_ms_min?: number;
+  interval_ms_max?: number;
   initial_delay_ms: number;
   spawn_point_id?: string;
 }

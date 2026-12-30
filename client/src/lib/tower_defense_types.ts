@@ -248,6 +248,8 @@ export interface KickoffResponse {
     enemy_id: string;
     count: number;
     interval_ms: number;
+    interval_ms_min?: number;
+    interval_ms_max?: number;
     initial_delay_ms: number;
     spawn_point_id?: string;
   }[];
@@ -270,6 +272,8 @@ export interface AdvanceResponse {
     enemy_id: string;
     count: number;
     interval_ms: number;
+    interval_ms_min?: number;
+    interval_ms_max?: number;
     initial_delay_ms: number;
     spawn_point_id?: string;
   }[];

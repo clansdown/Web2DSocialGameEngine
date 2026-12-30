@@ -69,13 +69,17 @@ Wave-template groups support an optional `spawn_point_mode` field:
 - absent / `"single"` (default): one schedule entry for the group.
 - `"each"`: one stream per available map spawn point. The group's `mobs[]`
   choice is resolved once per group (all lanes share the enemy id), while each
-  lane independently samples its own `count`, `interval_ms`, and
-  `initial_delay_ms` from the group's ranges. This gives natural stagger and
-  varied run lengths instead of identical simultaneous lanes; authors widen
-  `initial_delay_ms` to control the spread. `count` is per lane. Every lane gets
-  a distinct `spawn_point_id`; maps with 1/2/3 points emit 1/2/3 streams. Empty
-  map spawn points emit one entry without an id (client falls back to the first
-  point).
+  lane independently samples its own `count` and `initial_delay_ms` from the
+  group's ranges. The group's `interval_ms` range is emitted as
+  `interval_ms_min` / `interval_ms_max` on every template entry, and the client
+  samples every inter-spawn gap independently and uniformly (inclusive) after
+  the fixed `initial_delay_ms`, so cadence varies both within a run and across
+  lanes. `interval_ms` remains the resolved legacy/fallback value. This gives
+  natural stagger and varied run lengths instead of identical simultaneous
+  lanes; authors widen `initial_delay_ms` to control the spread. `count` is per
+  lane. Every lane gets a distinct `spawn_point_id`; maps with 1/2/3 points
+  emit 1/2/3 streams. Empty map spawn points emit one entry without an id
+  (client falls back to the first point).
 
 Groups may also pin a single stream with an optional `spawn_point` field.
 Accepted values are a positive 1-based integer or one of `"first"`, `"last"`,
@@ -202,8 +206,11 @@ low-diversity lull limits (<2 and <3 alive types ≤3 s for waves 3–13), and
 sampled effective-lifetime support/board/pacing/tail/concurrency coverage for
 the unique 2- and 3-spawn-point Great Wolf map layouts (layout identity is the
 ordered point count plus shortest/longest route indices; enemy lifetimes use a
-2000 px reference path × 0.5 kill-zone fraction). Pinned groups resolve to
-their fixed point; allocator balance is only checked for waves without pins.
+2000 px reference path × 0.5 kill-zone fraction). Per-lane cadence models the
+client's independent gap sampling (each gap is drawn from `interval_ms` after
+`initial_delay_ms`), including separate draws per `"each"` lane. Pinned groups
+resolve to their fixed point; allocator balance is only checked for waves
+without pins.
 The checker cannot model merge-point arrival convergence from route length or
 mob speed; it validates selector resolution and spawn-schedule coverage only.
 It supports `--template-path` for fixture testing, is DB/network-free, and is

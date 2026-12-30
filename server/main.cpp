@@ -2315,6 +2315,7 @@ static td_spawn_point_mode td_group_spawn_point_mode(const json& group) {
 }
 
 static int resolve_range(const json& range_obj);
+static std::pair<int, int> resolve_range_bounds(const json& range_obj);
 
 /** Builds one resolved schedule entry from a template group (fresh sample). */
 static json td_build_schedule_entry(
@@ -2325,6 +2326,10 @@ static json td_build_schedule_entry(
     entry["enemy_id"] = enemy_id;
     entry["count"] = resolve_range(group["count"]);
     entry["interval_ms"] = resolve_range(group["interval_ms"]);
+    const std::pair<int, int> interval_bounds =
+        resolve_range_bounds(group["interval_ms"]);
+    entry["interval_ms_min"] = interval_bounds.first;
+    entry["interval_ms_max"] = interval_bounds.second;
     entry["initial_delay_ms"] = resolve_range(group["initial_delay_ms"]);
     return entry;
 }
@@ -2388,6 +2393,21 @@ static int resolve_range(const json& range_obj) {
         return random_int(mn, mx);
     }
     return 10;
+}
+
+/** Resolve a min/max range JSON value to an inclusive bounds pair. */
+static std::pair<int, int> resolve_range_bounds(const json& range_obj) {
+    int minimum = 0;
+    int maximum = 10;
+    if (range_obj.is_number()) {
+        minimum = range_obj.get<int>();
+        maximum = minimum;
+    } else if (range_obj.is_object()) {
+        minimum = range_obj.value("min", 0);
+        maximum = range_obj.value("max", 10);
+    }
+    if (minimum > maximum) std::swap(minimum, maximum);
+    return {minimum, maximum};
 }
 
 /**
