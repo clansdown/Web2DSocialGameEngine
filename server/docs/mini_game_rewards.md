@@ -148,9 +148,24 @@ snapshots before rewriting waves 4–13:
   5 is the first wave where boar runs expand across every spawn point.
 - Introduction order in the general template: `matted_wolf` first appears on
   wave 4 with wide intro spacing (`interval_ms` ≥ 10000 ms), `triboar` first
-  on wave 6 (`interval_ms` ≥ 12000 ms), and `dire_wolf` first on wave 7; each
-  continues to appear through wave 13. `mob_unlocks` thresholds are unchanged
-  and still gate availability by character progress.
+  on wave 6, and `dire_wolf` first on wave 7; each continues to appear through
+  wave 13. `triboar`'s W6 intro is no longer a single wide-spaced run: it has
+  a 6–8 total and starts 20–30 s in, with the new W6 retune rules below.
+  `mob_unlocks` thresholds are unchanged and still gate availability by
+  character progress.
+- W6–W13 retune (about 90 s, checker band 85–95 s): density is preserved or
+  increased rather than thinned; duplicate mixed low-level group signatures
+  are removed and the remaining mixed groups are scheduled for distinct
+  transition/support roles. W6 `matted_wolf` starts 8–12 s in and sustains
+  most of the wave (late-window effective-alive coverage ≥70% with no gap
+  >4 s); W6 `triboar` totals 6–8 and first spawns 20–30 s in; W7 `triboar`
+  totals ≥30 with no `"each"`; W8 is the first wave with a `triboar`
+  `"each"` run and W8+ tri-boar totals strictly rise every wave. `dire_wolf`
+  still debuts on W7; every W7+ wave has its first dire wolf 20–30 s in, and
+  W8+ dire-wolf totals strictly escalate (minimum expanded totals 4, 6, 9,
+  13, 18, 24 for W8–W13). Existing support, lull, tail, coverage, interval,
+  and bounty rules still apply; the checker also reports expanded midpoint
+  spawns/second (`Cnt/s`) and minimum tri-boar/dire-wolf totals per layout.
 - Hard per-mob interval floors (ms) are `dire_rat` 650, `wolf` 800,
   `great_wolf` 550, `boar` 1000, `matted_wolf` 1200, `triboar` 2000,
   `dire_wolf` 3000; no group may declare `interval_ms` below its floor.
@@ -198,10 +213,13 @@ snapshots before rewriting waves 4–13:
   `wolf`+`great_wolf`+`boar` overlap.
 
 `tools/td_wave_progression_check.py` verifies the wave 1/2/3 snapshots,
-introduction waves/continuity/intro spacing, wave-relative low-level fan-out /
-pinning rules, wave-relative multi-mob grouping rules, floors, bounty-cap
+introduction waves/continuity/intro spacing (matted W4 only), wave-relative
+low-level fan-out / pinning rules, wave-relative multi-mob grouping rules, the
+W6–W13 duration/start/roster/each/escalation/no-duplicate-mixed-group retune
+contract, floors, bounty-cap
 saturation for every modeled layout, low-level appearance variety,
-overlapping-track coverage/overlap targets, matted-wolf volume at W8+,
+overlapping-track coverage/overlap targets, W6 matted late-window coverage,
+matted-wolf volume at W8+,
 low-diversity lull limits (<2 and <3 alive types ≤3 s for waves 3–13), and
 sampled effective-lifetime support/board/pacing/tail/concurrency coverage for
 the unique 2- and 3-spawn-point Great Wolf map layouts (layout identity is the

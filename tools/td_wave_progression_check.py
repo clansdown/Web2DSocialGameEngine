@@ -11,7 +11,8 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
   wave 4, boar on wave 6, and matted_wolf on wave 8 (boar fan-out required
   from wave 5);
 - expected first appearance waves and intro spacing (matted_wolf W4,
-  triboar W6, dire_wolf W7; each continues through W13);
+  triboar W6, dire_wolf W7; each continues through W13; only the matted W4
+  intro retains its wide spacing requirement);
 - grouping rules: multi-mob groups are allowed from wave 5 and may only use
   the wave's low-level pool; non-low-level heavies remain solo groups;
 - W5+ every group containing a low-level mob uses `spawn_point_mode: "each"`
@@ -33,6 +34,12 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
   multiple low-level types concurrently;
 - matted_wolf promotion (W8+): large spawned volume across the wave while
   respecting the per-mob interval floor;
+- W6-W13 retune contract: 85-95 s duration; W6 matted_wolf starts 8-12 s in
+  and sustains most of the wave; W6 triboar total 6-8 with first spawn 20-30 s
+  and no `"each"`; W7 triboar total >=30 with no `"each"`; W8+ has at least
+  one `"each"` triboar group with strictly rising totals; W7+ first dire_wolf
+  spawn bounds lie in 20-30 s and W8+ dire_wolf totals strictly escalate;
+  no duplicate mixed low-level group signatures within a W6+ wave;
 - effective-lifetime heuristic (half the reference crossing path to represent
   reaching the kill zone) for support/board-presence/coverage checks;
 - sampled composite support, low-level lane concurrency on distinct spawn
@@ -41,7 +48,9 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
   must not end in a trailing rat spawn run), low-diversity lull checks
   (effective-alive stretches with fewer than 2 or fewer than 3 distinct mob
   types must stay <=3s for waves 3-13), no top-tier-only board seconds, heavy
-  spawn margin, and per-spawn-point low-level spawn coverage.
+  spawn margin, and per-spawn-point low-level spawn coverage;
+- report-only density diagnostics (`Cnt/s`) and expanded tri-boar/dire-wolf
+  minimum totals per layout.
 
 Board lifetime is approximated with a reference path length of 2000 px
 (within the 1828-4045 px routes of the Great Wolf Marche maps) so support is
@@ -116,6 +125,23 @@ MIN_MATTED_SPAWNED_BY_POINTS: dict[int, int] = {2: 50, 3: 75}
 MIN_LOW_LEVEL_DISTINCT_GROUPS: int = 2
 MIN_LOW_LEVEL_MIXED_GROUPS: int = 3
 
+# W6-W13 retune contract.
+RETUNE_FROM_WAVE: int = 6
+WAVE_DURATION_BAND_S: tuple[float, float] = (85.0, 95.0)
+W6_MATTED_START_BAND_S: tuple[float, float] = (8.0, 12.0)
+W6_MATTED_MIN_COVERAGE: float = 0.70
+W6_MATTED_COVERAGE_END_RATIO: float = 0.75
+W6_TRIBOAR_COUNT_BAND: tuple[int, int] = (6, 8)
+HEAVY_START_WINDOW_S: tuple[float, float] = (20.0, 30.0)
+DIRE_WOLF_MIN_TOTAL_BY_WAVE: dict[int, int] = {
+    8: 4,
+    9: 6,
+    10: 9,
+    11: 13,
+    12: 18,
+    13: 24,
+}
+
 INTERVAL_FLOORS_MS: dict[str, int] = {
     "dire_rat": 650,
     "wolf": 800,
@@ -164,7 +190,6 @@ EXPECTED_FIRST_WAVE: dict[str, int] = {
 
 INTRO_MIN_INTERVAL_MS: dict[str, int] = {
     "matted_wolf": 10000,
-    "triboar": 12000,
 }
 
 SUPPORT_REQUIRED_MOBS: frozenset[str] = frozenset(
@@ -221,6 +246,8 @@ class wave_sim_result:
     max_boar_gap_s: float
     min_matted_coverage: float | None
     max_matted_gap_s: float
+    min_w6_matted_coverage: float | None
+    max_w6_matted_gap_s: float
     min_matted_spawned: int
     min_triad_coverage_ratio: float | None
     min_low_level_concurrent_ratio: float | None
@@ -653,6 +680,57 @@ def validate_spawn_point_modes(
             )
 
 
+def expanded_group_count(
+    group: dict[str, Any],
+    spawn_point_count: int,
+) -> tuple[int, int]:
+    """Returns a group's min/max spawn count expanded across spawn points."""
+    multiplier = spawn_point_count if group_mode(group) == "each" else 1
+    return (
+        group["count"]["min"] * multiplier,
+        group["count"]["max"] * multiplier,
+    )
+
+
+def wave_mob_totals(
+    wave: list[dict[str, Any]],
+    spawn_point_count: int,
+) -> dict[str, tuple[int, int]]:
+    """Returns per-mob expanded min/max counts for one wave."""
+    totals: dict[str, tuple[int, int]] = {}
+    for group in wave:
+        if not isinstance(group, dict) or "mobs" not in group:
+            continue
+        low, high = expanded_group_count(group, spawn_point_count)
+        for mob_id in group["mobs"]:
+            if not isinstance(mob_id, str):
+                continue
+            prev_low, prev_high = totals.get(mob_id, (0, 0))
+            totals[mob_id] = (prev_low + low, prev_high + high)
+    return totals
+
+
+def first_mob_spawn_bounds_ms(
+    wave: list[dict[str, Any]],
+    mob_id: str,
+) -> tuple[int, int] | None:
+    """Returns earliest possible and latest possible first-spawn bounds in ms."""
+    groups = [
+        group
+        for group in wave
+        if isinstance(group, dict)
+        and "mobs" in group
+        and mob_id in group["mobs"]
+    ]
+    if not groups:
+        return None
+    earliest_possible = min(
+        group["initial_delay_ms"]["min"] for group in groups
+    )
+    latest_first = min(group["initial_delay_ms"]["max"] for group in groups)
+    return earliest_possible, latest_first
+
+
 def mob_reward_total(mobs: dict[str, Any], mob_id: str) -> float:
     """Returns a mob's reward including recursive spawn_on_death rewards."""
     memo: dict[str, float] = {}
@@ -825,6 +903,189 @@ def validate_low_level_variety(
                 f"{mixed_groups} mixed-candidate group(s) "
                 f"(need {MIN_LOW_LEVEL_MIXED_GROUPS})"
             )
+
+
+def validate_retune_timing(
+    rounds: list[list[dict[str, Any]]],
+    errors: list[str],
+) -> None:
+    """Checks W6+ durations and requested first-spawn windows."""
+    duration_low, duration_high = WAVE_DURATION_BAND_S
+    matted_low, matted_high = W6_MATTED_START_BAND_S
+    heavy_low, heavy_high = HEAVY_START_WINDOW_S
+    for wave_number in range(RETUNE_FROM_WAVE, min(WAVE_COUNT, len(rounds)) + 1):
+        wave = rounds[wave_number - 1]
+        if not isinstance(wave, list):
+            continue
+        duration_s = wave_duration_ms(wave) / 1000.0
+        if duration_s < duration_low or duration_s > duration_high:
+            errors.append(
+                f"retune timing: wave {wave_number} duration "
+                f"{duration_s:.1f}s outside {duration_low:.0f}-"
+                f"{duration_high:.0f}s"
+            )
+        if wave_number == 6:
+            matted_bounds = first_mob_spawn_bounds_ms(wave, "matted_wolf")
+            if matted_bounds is None:
+                errors.append(
+                    "retune timing: wave 6 missing matted_wolf start"
+                )
+            elif (
+                matted_bounds[0] < int(matted_low * 1000)
+                or matted_bounds[1] > int(matted_high * 1000)
+            ):
+                errors.append(
+                    "retune timing: wave 6 first matted_wolf spawn bounds "
+                    f"{matted_bounds[0]}-{matted_bounds[1]}ms outside "
+                    f"{matted_low:.0f}-{matted_high:.0f}s"
+                )
+            tri_bounds = first_mob_spawn_bounds_ms(wave, "triboar")
+            if tri_bounds is None:
+                errors.append(
+                    "retune timing: wave 6 missing triboar start"
+                )
+            elif (
+                tri_bounds[0] < int(heavy_low * 1000)
+                or tri_bounds[1] > int(heavy_high * 1000)
+            ):
+                errors.append(
+                    "retune timing: wave 6 first triboar spawn bounds "
+                    f"{tri_bounds[0]}-{tri_bounds[1]}ms outside "
+                    f"{heavy_low:.0f}-{heavy_high:.0f}s"
+                )
+        if wave_number >= 7:
+            dire_bounds = first_mob_spawn_bounds_ms(wave, "dire_wolf")
+            if dire_bounds is None:
+                errors.append(
+                    f"retune timing: wave {wave_number} missing dire_wolf start"
+                )
+            elif (
+                dire_bounds[0] < int(heavy_low * 1000)
+                or dire_bounds[1] > int(heavy_high * 1000)
+            ):
+                errors.append(
+                    f"retune timing: wave {wave_number} first dire_wolf "
+                    f"spawn bounds {dire_bounds[0]}-{dire_bounds[1]}ms "
+                    f"outside {heavy_low:.0f}-{heavy_high:.0f}s"
+                )
+
+
+def validate_retune_roster(
+    rounds: list[list[dict[str, Any]]],
+    spawn_layouts: list[spawn_layout],
+    errors: list[str],
+) -> None:
+    """Checks W6+ tri-boar/dire-wolf volume, modes, and per-wave escalation."""
+    tri_low, tri_high = W6_TRIBOAR_COUNT_BAND
+    for layout in spawn_layouts:
+        point_count = layout.point_count
+        previous_tri_low: int | None = None
+        previous_dire_low: int | None = None
+        for wave_number in range(RETUNE_FROM_WAVE, min(WAVE_COUNT, len(rounds)) + 1):
+            wave = rounds[wave_number - 1]
+            if not isinstance(wave, list):
+                continue
+            totals = wave_mob_totals(wave, point_count)
+            tri_low_total, tri_high_total = totals.get("triboar", (0, 0))
+            dire_low_total, _dire_high_total = totals.get("dire_wolf", (0, 0))
+            tri_groups = [
+                group
+                for group in wave
+                if isinstance(group, dict)
+                and "mobs" in group
+                and "triboar" in group["mobs"]
+            ]
+            tri_each = any(group_mode(group) == "each" for group in tri_groups)
+            if wave_number == 6:
+                if (
+                    tri_low_total < tri_low
+                    or tri_high_total > tri_high
+                ):
+                    errors.append(
+                        f"retune roster (layout={layout.layout_id}): wave 6 "
+                        f"triboar total {tri_low_total}-{tri_high_total} "
+                        f"outside {tri_low}-{tri_high}"
+                    )
+                if tri_each:
+                    errors.append(
+                        f"retune roster (layout={layout.layout_id}): wave 6 "
+                        "triboar must not use spawn_point_mode 'each'"
+                    )
+            elif wave_number == 7:
+                if tri_low_total < 30:
+                    errors.append(
+                        f"retune roster (layout={layout.layout_id}): wave 7 "
+                        f"triboar total {tri_low_total} below 30"
+                    )
+                if tri_each:
+                    errors.append(
+                        f"retune roster (layout={layout.layout_id}): wave 7 "
+                        "triboar must not use spawn_point_mode 'each'"
+                    )
+            else:
+                if not tri_each:
+                    errors.append(
+                        f"retune roster (layout={layout.layout_id}): wave "
+                        f"{wave_number} needs a triboar group with "
+                        "spawn_point_mode 'each'"
+                    )
+                if previous_tri_low is not None and tri_low_total <= previous_tri_low:
+                    errors.append(
+                        f"retune roster (layout={layout.layout_id}): wave "
+                        f"{wave_number} triboar total {tri_low_total} must "
+                        f"exceed wave {wave_number - 1} minimum "
+                        f"{previous_tri_low}"
+                    )
+            previous_tri_low = tri_low_total
+            if wave_number >= 8:
+                required_dire = DIRE_WOLF_MIN_TOTAL_BY_WAVE.get(wave_number, 0)
+                if dire_low_total < required_dire:
+                    errors.append(
+                        f"retune roster (layout={layout.layout_id}): wave "
+                        f"{wave_number} dire_wolf total {dire_low_total} "
+                        f"below {required_dire}"
+                    )
+                if previous_dire_low is not None and dire_low_total <= previous_dire_low:
+                    errors.append(
+                        f"retune roster (layout={layout.layout_id}): wave "
+                        f"{wave_number} dire_wolf total {dire_low_total} must "
+                        f"exceed wave {wave_number - 1} minimum "
+                        f"{previous_dire_low}"
+                    )
+            previous_dire_low = dire_low_total
+
+
+def validate_composition_variety(
+    rounds: list[list[dict[str, Any]]],
+    errors: list[str],
+) -> None:
+    """Rejects duplicate mixed low-level template groups within W6+ waves."""
+    for wave_number in range(RETUNE_FROM_WAVE, min(WAVE_COUNT, len(rounds)) + 1):
+        wave = rounds[wave_number - 1]
+        if not isinstance(wave, list):
+            continue
+        seen: set[tuple[Any, ...]] = set()
+        for group_index, group in enumerate(wave):
+            if not isinstance(group, dict) or "mobs" not in group:
+                continue
+            mobs = group.get("mobs")
+            if not isinstance(mobs, list) or len(mobs) <= 1:
+                continue
+            signature = (
+                tuple(sorted(mobs)),
+                group["count"]["min"],
+                group["count"]["max"],
+                group["interval_ms"]["min"],
+                group["interval_ms"]["max"],
+                group_mode(group),
+                group_spawn_selector(group),
+            )
+            if signature in seen:
+                errors.append(
+                    f"composition variety: wave {wave_number} group "
+                    f"{group_index} repeats mixed group {mobs}"
+                )
+            seen.add(signature)
 
 
 def merge_intervals(
@@ -1143,6 +1404,42 @@ def alive_coverage_stats(
     return coverage, max_gap, first_start
 
 
+def alive_coverage_between(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    mob_id: str,
+    window_start_s: float,
+    window_end_s: float,
+) -> tuple[float, float]:
+    """Returns coverage fraction and max alive gap within a bounded window."""
+    if window_end_s <= window_start_s + 1e-9:
+        return 0.0, 0.0
+    intervals: list[tuple[float, float]] = []
+    for entry in timed_entries:
+        if entry["enemy_id"] != mob_id:
+            continue
+        clipped_start = max(window_start_s, entry["start_s"])
+        clipped_end = min(
+            window_end_s,
+            entry["last_s"] + mob_lifetimes.get(mob_id, 0.0),
+        )
+        if clipped_end > clipped_start + 1e-9:
+            intervals.append((clipped_start, clipped_end))
+    merged = merge_intervals(intervals)
+    covered = sum(end - start for start, end in merged)
+    coverage = max(
+        0.0,
+        min(1.0, covered / (window_end_s - window_start_s)),
+    )
+    max_gap = 0.0
+    cursor = window_start_s
+    for start, end in merged:
+        max_gap = max(max_gap, max(0.0, start - cursor))
+        cursor = max(cursor, end)
+    max_gap = max(max_gap, max(0.0, window_end_s - cursor))
+    return coverage, max_gap
+
+
 def concurrent_types_coverage_seconds(
     timed_entries: list[dict[str, Any]],
     mob_lifetimes: dict[str, float],
@@ -1280,6 +1577,8 @@ def simulate_wave(
     max_boar_gap_s = 0.0
     min_matted_coverage: float | None = None
     max_matted_gap_s = 0.0
+    min_w6_matted_coverage: float | None = None
+    max_w6_matted_gap_s = 0.0
     min_matted_spawned: int | None = None
     min_triad_coverage_ratio: float | None = None
     min_low_level_concurrent_ratio: float | None = None
@@ -1558,6 +1857,25 @@ def simulate_wave(
                         else min(min_matted_coverage, matted_cov)
                     )
                     max_matted_gap_s = max(max_matted_gap_s, matted_gap)
+                    if wave_number == 6:
+                        w6_window_end = (
+                            span_end_s * W6_MATTED_COVERAGE_END_RATIO
+                        )
+                        w6_cov, w6_gap = alive_coverage_between(
+                            timed_entries,
+                            lifetimes,
+                            "matted_wolf",
+                            _first_matted,
+                            w6_window_end,
+                        )
+                        min_w6_matted_coverage = (
+                            w6_cov
+                            if min_w6_matted_coverage is None
+                            else min(min_w6_matted_coverage, w6_cov)
+                        )
+                        max_w6_matted_gap_s = max(
+                            max_w6_matted_gap_s, w6_gap
+                        )
             sample_matted = spawned_count_for_mob(timed_entries, "matted_wolf")
             min_matted_spawned = (
                 sample_matted
@@ -1721,6 +2039,8 @@ def simulate_wave(
         max_boar_gap_s=max_boar_gap_s,
         min_matted_coverage=min_matted_coverage,
         max_matted_gap_s=max_matted_gap_s,
+        min_w6_matted_coverage=min_w6_matted_coverage,
+        max_w6_matted_gap_s=max_w6_matted_gap_s,
         min_matted_spawned=(
             min_matted_spawned if min_matted_spawned is not None else 0
         ),
@@ -1758,6 +2078,9 @@ def run_checks(
     validate_spawn_point_modes(rounds, errors)
     validate_bounty_caps(rounds, mobs, spawn_point_counts, errors)
     validate_low_level_variety(rounds, mobs, errors)
+    validate_retune_timing(rounds, errors)
+    validate_retune_roster(rounds, spawn_layouts, errors)
+    validate_composition_variety(rounds, errors)
 
     wave_rows: dict[str, list[dict[str, Any]]] = {}
     for layout in spawn_layouts:
@@ -1779,13 +2102,25 @@ def run_checks(
             bounty_low, bounty_high = wave_bounty_range(
                 wave, mobs, spawn_point_count
             )
+            duration_s = wave_duration_ms(wave) / 1000.0
+            spawn_count_mid = (expanded_count_lo + expanded_count_hi) / 2.0
+            spawn_rate_mid = (
+                spawn_count_mid / duration_s if duration_s > 1e-9 else 0.0
+            )
+            mob_totals = wave_mob_totals(wave, spawn_point_count)
+            tri_total = mob_totals.get("triboar", (0, 0))[0]
+            dire_total = mob_totals.get("dire_wolf", (0, 0))[0]
             row: dict[str, Any] = {
                 "wave": wave_number,
                 "groups": len(groups),
                 "entries": expanded_entries,
                 "count_lo": expanded_count_lo,
                 "count_hi": expanded_count_hi,
-                "duration_s": wave_duration_ms(wave) / 1000.0,
+                "spawn_count_mid": spawn_count_mid,
+                "spawn_rate_mid": spawn_rate_mid,
+                "tri_total": tri_total,
+                "dire_total": dire_total,
+                "duration_s": duration_s,
                 "bounty_mid": wave_bounty_mid(wave, mobs, spawn_point_count),
                 "bounty_low": bounty_low,
                 "bounty_high": bounty_high,
@@ -1814,6 +2149,8 @@ def run_checks(
                 "boar_delay": 0.0,
                 "matted_cov": 0.0,
                 "matted_gap": 0.0,
+                "w6_matted_cov": 0.0,
+                "w6_matted_gap": 0.0,
                 "matted_spawned": 0,
                 "heavy_margin_s": 0.0,
                 "support_failures": 0,
@@ -1874,6 +2211,10 @@ def run_checks(
                             ),
                             "matted_gap": sim.max_matted_gap_s,
                             "matted_spawned": sim.min_matted_spawned,
+                            "w6_matted_cov": (
+                                (sim.min_w6_matted_coverage or 0.0) * 100.0
+                            ),
+                            "w6_matted_gap": sim.max_w6_matted_gap_s,
                             "heavy_margin_s": (
                                 sim.min_heavy_margin_s
                                 if sim.min_heavy_margin_s is not None
@@ -2129,6 +2470,24 @@ def run_checks(
                             f"{sim.min_matted_spawned} "
                             f"(< {required_matted})"
                         )
+                if wave_number == 6:
+                    if (
+                        sim.min_w6_matted_coverage is None
+                        or sim.min_w6_matted_coverage
+                        < W6_MATTED_MIN_COVERAGE
+                    ):
+                        errors.append(
+                            f"{prefix}: wave 6 matted-wolf late-wave "
+                            f"coverage "
+                            f"{(sim.min_w6_matted_coverage or 0.0) * 100:.1f}% "
+                            f"(< {W6_MATTED_MIN_COVERAGE * 100:.0f}%)"
+                        )
+                    if sim.max_w6_matted_gap_s > MAX_MATTED_GAP_S:
+                        errors.append(
+                            f"{prefix}: wave 6 matted-wolf late-wave gap "
+                            f"{sim.max_w6_matted_gap_s:.2f}s "
+                            f"(> {MAX_MATTED_GAP_S:.1f}s)"
+                        )
             rows.append(row)
         wave_rows[layout.layout_id] = rows
 
@@ -2148,7 +2507,8 @@ def print_report(report: check_report, samples: int) -> None:
         f"spawn layouts {[layout.layout_id for layout in report.spawn_layouts]})"
     )
     header = (
-        f"{'Wave':>4} {'Grps':>4} {'Entries':>7} {'Count':>9} {'Dur':>7} "
+        f"{'Wave':>4} {'Grps':>4} {'Entries':>7} {'Count':>9} {'Cnt/s':>5} "
+        f"{'Dur':>7} "
         f"{'BountyMin':>9} {'Gap':>5} {'1stNR':>6} {'RatOnly':>7} {'Trail':>5} "
         f"{'Tail1':>5} {'TLow':>5} {'Lull1':>5} {'Lull3':>5} "
         f"{'LLGap':>5} {'Conc':>5} {'Triad':>5} "
@@ -2157,7 +2517,8 @@ def print_report(report: check_report, samples: int) -> None:
     track_header = (
         f"{'Wave':>4} {'Wolf%':>6} {'Wgap':>5} {'Great%':>6} {'Ggap':>5} "
         f"{'G/W%':>5} {'GDel':>5} {'Boar%':>6} {'Bgap':>5} {'BDel':>5} "
-        f"{'Triad%':>6} {'LL3%':>5} {'Matt%':>6} {'Mgap':>5} {'MattN':>5}"
+        f"{'Triad%':>6} {'LL3%':>5} {'Matt%':>6} {'Mgap':>5} {'MattN':>5} "
+        f"{'Tri':>4} {'Dire':>4}"
     )
     for layout in report.spawn_layouts:
         print(
@@ -2172,6 +2533,7 @@ def print_report(report: check_report, samples: int) -> None:
             print(
                 f"{row['wave']:>4} {row['groups']:>4} {row['entries']:>7} "
                 f"{row['count_lo']:>4}-{row['count_hi']:<4} "
+                f"{row['spawn_rate_mid']:>5.2f} "
                 f"{row['duration_s']:>6.1f}s {row['bounty_low']:>9.0f} "
                 f"{row['gap_s']:>5.1f} {row['first_nonrat_s']:>6.1f} "
                 f"{row['rat_only_s']:>7.1f} {row['trail_s']:>5.1f} "
@@ -2195,7 +2557,8 @@ def print_report(report: check_report, samples: int) -> None:
                 f"{row['boar_gap']:>5.1f} {row['boar_delay']:>5.1f} "
                 f"{row['triad_pct']:>6.1f} {row['llvar_pct']:>5.1f} "
                 f"{row['matted_cov']:>6.1f} {row['matted_gap']:>5.1f} "
-                f"{row['matted_spawned']:>5}"
+                f"{row['matted_spawned']:>5} "
+                f"{row['tri_total']:>4} {row['dire_total']:>4}"
             )
     print(
         "\nBountyMin = conservative minimum nominal bounty; Sup = composite "
@@ -2211,7 +2574,8 @@ def print_report(report: check_report, samples: int) -> None:
         "great-wolf/wolf spawned-count ratio, GDel/BDel = worst start delay "
         "after first wolf, Triad% = wolf+great_wolf+boar overlap coverage, "
         "LL3% = >=3 concurrent low-level types coverage, MattN = minimum "
-        "spawned matted wolves"
+        "spawned matted wolves, Tri/Dire = expanded minimum wave totals, "
+        "Cnt/s = expanded midpoint spawns per second"
     )
     if report.errors:
         print(f"\nFAILED ({len(report.errors)} issue(s)):", file=sys.stderr)
