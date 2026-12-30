@@ -5164,6 +5164,40 @@ class ConfigValidator:
                                         Severity.ERROR,
                                     )
 
+                            if "spawn_point" in entry:
+                                spawn_point: object = entry["spawn_point"]
+                                if not has_mobs:
+                                    self._add_issue(
+                                        wt_file, 1, None,
+                                        f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].spawn_point is only allowed on mob groups",
+                                        Severity.ERROR,
+                                    )
+                                elif entry.get("spawn_point_mode") == "each":
+                                    self._add_issue(
+                                        wt_file, 1, None,
+                                        f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].spawn_point cannot be combined with spawn_point_mode 'each'",
+                                        Severity.ERROR,
+                                    )
+                                elif isinstance(spawn_point, bool) or not isinstance(spawn_point, (int, str)):
+                                    self._add_issue(
+                                        wt_file, 1, None,
+                                        f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].spawn_point must be a positive integer or one of first/last/shortest/longest",
+                                        Severity.ERROR,
+                                    )
+                                elif isinstance(spawn_point, int):
+                                    if spawn_point < 1:
+                                        self._add_issue(
+                                            wt_file, 1, None,
+                                            f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].spawn_point index must be a positive integer (1-based)",
+                                            Severity.ERROR,
+                                        )
+                                elif spawn_point not in ("first", "last", "shortest", "longest"):
+                                    self._add_issue(
+                                        wt_file, 1, None,
+                                        f"difficulty_templates.{diff_key}.rounds[{round_idx}][{entry_idx}].spawn_point must be a positive integer or one of first/last/shortest/longest",
+                                        Severity.ERROR,
+                                    )
+
                             if has_mobs:
                                 mobs_val: object = entry["mobs"]
                                 if not isinstance(mobs_val, list) or len(mobs_val) == 0:

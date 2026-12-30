@@ -891,28 +891,37 @@ resume, and zero Great Wolf reward overrides. Exits 0 on pass, 2 on failure.
 
 **TD wave progression checker** (`tools/td_wave_progression_check.py [--samples N] [--template-path FILE]`):
 DB/network-free checker for `game/config/tower_defense/wave_templates.json`.
-Models 2- and 3-spawn-point Great Wolf maps, including `spawn_point_mode:
-"each"` expansion with independently sampled lanes and least-used spawn-point
-assignment. Verifies frozen wave 1/2/3 canonical snapshots, introduction
+Models the unique 2- and 3-spawn-point Great Wolf map layouts (point count plus
+shortest/longest route indices), including `spawn_point_mode: "each"` expansion
+with independently sampled lanes, explicit `spawn_point` pinning
+(`first`/`last`/`shortest`/`longest` and 1-based clamped numeric indices), and
+least-used spawn-point assignment. Verifies current wave 1/2/3 canonical
+snapshots (W1 frozen; W2 compact intro with per-spawn rat/wolf runs and a
+3-boar run; W3 compact with per-spawn rats/wolves, boosted early great wolves,
+and two spaced boar runs), introduction
 waves/continuity/intro spacing (`matted_wolf` W4 ≥10 s, `triboar` W6 ≥12 s,
 `dire_wolf` W7), wave-relative low-level sets (`great_wolf` from W4, `boar`
-from W6, `matted_wolf` from W8; W5+ low-level groups must use `"each"`),
-wave-relative mixed groups (multi-mob groups use only that wave's low-level
-pool), per-mob interval floors (`dire_rat` 650, `wolf` 800, `great_wolf` 550,
-`boar` 1000, `matted_wolf` 1200, `triboar` 2000, `dire_wolf` 3000 ms),
-W4+ bounty-cap saturation (conservative minimum nominal bounty ≥1000 for every
-spawn-point count; no upper limit), low-level run variety (distinct groups,
-mixed candidates, toughness-scaled appearance count), W5+ overlapping-track
-targets (near-continuous wolves, great-wolf start delay/count ratio/coverage,
-boar coverage, triad coverage, ≥3 low-level types), W8+ matted-wolf volume and
+from W6, `matted_wolf` from W8; W5+ low-level groups must use `"each"` or
+declare `spawn_point`, with boar required from W5), wave-relative mixed groups
+(multi-mob groups use only that wave's low-level pool), per-mob interval floors
+(`dire_rat` 650, `wolf` 800, `great_wolf` 550, `boar` 1000, `matted_wolf`
+1200, `triboar` 2000, `dire_wolf` 3000 ms), W4+ bounty-cap saturation
+(conservative minimum nominal bounty ≥1000 for every modeled layout; no upper
+limit), low-level run variety (distinct groups, mixed candidates,
+toughness-scaled appearance count), W5+ overlapping-track targets
+(near-continuous wolves, great-wolf start delay/count ratio/coverage, boar
+coverage, triad coverage, ≥3 low-level types), W8+ matted-wolf volume and
 coverage while respecting its floor, low-diversity lull limits (no stretch
 with <2 or <3 distinct alive types over 3 s within the W3–W13 spawn schedule),
 and sampled proportional support, top-tier-only board, pacing, tail, low-level
 lane-gap (≤8 s), concurrency, and heavy-margin checks using a half-crossing
 effective lifetime (2000 px reference path × 0.5 kill-zone fraction). Wave 3
-checks its trailing rat-only spawn run and low-diversity lulls. Default 2000
-samples/wave per spawn-point count; exits 0 on pass, 1 on breach.
+checks its trailing rat-only spawn run and low-diversity lulls. Pinned waves
+skip allocator-balance spread checks; merge-point arrival convergence is not
+modeled. Default 2000 samples/wave per layout; exits 0 on pass, 1 on breach.
 `--template-path` accepts a fixture file. Run from the repository root.
+
+**TD spawn-point selector test** (`tools/td_spawn_selector_test.sh`): runs the pure `td_spawn_selector_test` executable covering board-space path-length resolution, selector parsing/clamping/first/last/shortest/longest, tie and missing-geometry fallbacks, pinned vs automatic allocator ordering, `"each"` expansion, selector+`"each"` rejection, and empty-map fallback. No database or network.
 
 **Config reload stress test** (`tools/config_reload_stress.sh [PORT] [SECONDS]`):
 runs 8 concurrent config readers while sending SIGHUP at 10 Hz against a
@@ -1296,7 +1305,7 @@ Validates all JSON configuration files against their schema rules. Written in Py
 - `game/config/tower_defense/unit_unlocks.json` - Tower Defense starting units/towers and `levels_completed` milestone rewards; IDs cross-check against `units.json`/`towers.json`. See `server/docs/tower_defense_units.md`.
 - `game/config/tower_defense/ui_theme.json` - Tower Defense-scoped HUD text ink + cost-badge theme: semantic `ink` roles (`primary`/`money`/`danger`) with outline/shadow paint and a `surfaces` map; dimensions are canvas units, and the theme never participates in browser-resize relayout. See `server/docs/tower_defense_ui_theme.md`.
 - `game/config/tower_defense/spawn_schedules/*.json` - Campaign quest metadata and optional authored enemy rounds (`display_name_key` and `levels` required; top-level rewards/completion bonus overrides validated; any present `rounds` entries validated against `mobs.json`). A level with no authored enemies (missing/empty `rounds` or only empty rounds) falls back to `wave_templates.json` general generation while retaining the configured total wave count and schedule metadata. Great Wolf Marche levels 10–25 use this fallback.
-- `game/config/tower_defense/wave_templates.json` - General Tower Defense wave templates: required non-empty `mob_unlocks` with at least one mob at threshold 0; every template mob must exist in `mobs.json` and appear in `mob_unlocks`; non-empty `difficulty_templates` with non-empty rounds containing mob groups. Multi-mob groups are disallowed before wave 5; from W5 they may use only the wave's low-level pool (`dire_rat`/`wolf`/`great_wolf`, `boar` from W6, `matted_wolf` from W8), and non-low-level heavies stay solo. Groups may set optional `spawn_point_mode`: `"single"` (default) or `"each"` (one stream per map spawn point; mob chosen once per group, per-lane count/interval/delay sampled independently, distinct spawn points). Server spawn-point assignment is least-used biased (priority breaks ties); authored/escalated missing ids use the same allocator. Difficulty template `1` freezes waves 1–2, keeps wave 3's roster with retimed streams (no trailing rat spawn run), and rewrites 4–13: `matted_wolf` debuts W4 (widely spaced), `triboar` W6, `dire_wolf` W7; low-level is wave-relative (`great_wolf` W4, `boar` W6, `matted_wolf` W8) and every W5+ low-level group uses `spawn_point_mode: "each"`. `mob_unlocks` thresholds are unchanged. Validated invariants: per-mob interval floors (`dire_rat` 650, `wolf` 800, `great_wolf` 550, `boar` 1000, `matted_wolf` 1200, `triboar` 2000, `dire_wolf` 3000 ms; no interval/group-size monotonicity), W4+ conservative-minimum nominal bounty reaches the 1000 cap on every modeled spawn-point count (above cap allowed), W5+ overlapping tracks (near-continuous wolves, great wolves shortly after and nearly as many, boars later overlapping, triad/3-low-type coverage), W8+ matted large-volume streams respecting its floor, low-level run variety with tougher low-level mobs in at least as many distinct groups, no <2/<3-type effective-alive lull over 3 s within W3–W13 spawn schedules, support/top-tier/pacing/tail checks using a half-crossing effective lifetime, ≥4-type and wolf/great_wolf/boar concurrency, no trailing single-type/low-tier tails from W4, bounded rat-only/low-level lane gaps (≤8 s), and no top-tier-only board seconds. `tools/td_wave_progression_check.py` verifies these (including frozen W1/2/3 hashes); see `server/docs/mini_game_rewards.md`. The server has no internal TD mob fallback: missing/invalid template data returns a `Tower Defense wave template missing or invalid` error.
+- `game/config/tower_defense/wave_templates.json` - General Tower Defense wave templates: required non-empty `mob_unlocks` with at least one mob at threshold 0; every template mob must exist in `mobs.json` and appear in `mob_unlocks`; non-empty `difficulty_templates` with non-empty rounds containing mob groups. Multi-mob groups are disallowed before wave 5; from W5 they may use only the wave's low-level pool (`dire_rat`/`wolf`/`great_wolf`, `boar` from W6, `matted_wolf` from W8), and non-low-level heavies stay solo. Groups may set optional `spawn_point_mode`: `"single"` (default) or `"each"` (one stream per map spawn point; mob chosen once per group, per-lane count/interval/delay sampled independently, distinct spawn points). Optional `spawn_point` pins one stream to a positive 1-based map index (values above the map count clamp to the last) or `"first"`/`"last"`/`"shortest"`/`"longest"` (route polyline length in client board space 1400×780; ties use lowest index); it is invalid with `"each"`. Server spawn-point assignment is least-used biased (priority breaks ties); pinned streams resolve deterministically and increment usage; authored/escalated missing ids use the same allocator. Difficulty template `1` freezes wave 1, keeps the accepted compact wave 2 (two later dire_rat runs and the first wolf run use `"each"`; first wolf at 2–4 s; three boars 10 s apart from ~30 s) and compact wave 3 (all dire_rat runs and first/last wolf runs use `"each"`; great-wolf counts 12–14/15–17 starting ~0/1 s; two 8–10-boar runs at 2800 ms starting ~8/49 s, ≥15 s apart), and rewrites 4–13: `matted_wolf` debuts W4 (widely spaced), `triboar` W6, `dire_wolf` W7; low-level is wave-relative (`great_wolf` W4, `boar` W6, `matted_wolf` W8); every W5+ low-level group uses `"each"` or an explicit `spawn_point` (boar required from W5); W4 boars are single-mode and W5+ boars use `"each"`. `mob_unlocks` thresholds are unchanged. Validated invariants: per-mob interval floors (`dire_rat` 650, `wolf` 800, `great_wolf` 550, `boar` 1000, `matted_wolf` 1200, `triboar` 2000, `dire_wolf` 3000 ms; no interval/group-size monotonicity), W4+ conservative-minimum nominal bounty reaches the 1000 cap on every modeled spawn-point count (above cap allowed), W5+ overlapping tracks (near-continuous wolves, great wolves shortly after and nearly as many, boars later overlapping, triad/3-low-type coverage), W8+ matted large-volume streams respecting its floor, low-level run variety with tougher low-level mobs in at least as many distinct groups, no <2/<3-type effective-alive lull over 3 s within W3–W13 spawn schedules, support/top-tier/pacing/tail checks using a half-crossing effective lifetime, ≥4-type and wolf/great_wolf/boar concurrency, no trailing single-type/low-tier tails from W4, bounded rat-only/low-level lane gaps (≤8 s), and no top-tier-only board seconds. `tools/td_wave_progression_check.py` verifies these (including current W1/2/3 snapshot hashes); see `server/docs/mini_game_rewards.md`. The server has no internal TD mob fallback: missing/invalid template data returns a `Tower Defense wave template missing or invalid` error.
 - `game/config/manor_ui.json` - Manor UI config (`build_order` governs the build-palette button order only — it never overrides the client's display/level/affordability filters)
 - `game/config/ui_textures.json` - Textured text-panel padding + optional per-file `texture_slice_px` border-image insets for `StoryText`/`GameText`, plus the required `book` geometry block (opened/trigger images, page rectangles, single-page crop, width threshold) used by the shared bestiary; there are no runtime geometry fallbacks
 - `game/config/manor_river.json` - River templates (meandering polylines `points` + band `width`; seeded per-fiefdom with 0/90/180/270° rotation — see `server/tables/fiefdom_river.md`)

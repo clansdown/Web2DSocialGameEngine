@@ -53,6 +53,7 @@
 #include "TDPlacementValidator.hpp"
 #include "TDGoldCalculator.hpp"
 #include "TDCompletionGold.hpp"
+#include "TowerDefenseSpawn.hpp"
 #include "BuildingImages.hpp"
 #include "JsonHelpers.hpp"
 #include "WeedingGameLogic.hpp"
@@ -2303,12 +2304,6 @@ static double random_double(double val) {
 /** Spawn-point selection mode for a TD wave-template group. */
 enum class td_spawn_point_mode { single, each };
 
-/** Per-round allocator state for biased spawn-point assignment. */
-struct td_spawn_point_allocator {
-    json spawn_points;
-    std::vector<int> use_counts;
-};
-
 /** Returns a group's spawn_point_mode ("each" or default "single"). */
 static td_spawn_point_mode td_group_spawn_point_mode(const json& group) {
     if (group.is_object() && group.contains("spawn_point_mode") &&
@@ -2317,77 +2312,6 @@ static td_spawn_point_mode td_group_spawn_point_mode(const json& group) {
         return td_spawn_point_mode::each;
     }
     return td_spawn_point_mode::single;
-}
-
-static double td_spawn_point_priority(const json& spawn_point) {
-    if (!spawn_point.is_object()) return 1.0;
-    auto it = spawn_point.find("priority");
-    if (it != spawn_point.end() && it->is_number()) {
-        return it->get<double>();
-    }
-    return 1.0;
-}
-
-static void td_spawn_point_allocator_init(
-    td_spawn_point_allocator& allocator,
-    const json& spawn_points)
-{
-    allocator.spawn_points =
-        spawn_points.is_array() ? spawn_points : json::array();
-    allocator.use_counts.assign(allocator.spawn_points.size(), 0);
-}
-
-/** Picks a candidate spawn point index by priority-weighted random. */
-static int td_pick_weighted_spawn_index(
-    const json& spawn_points,
-    const std::vector<int>& candidates)
-{
-    if (candidates.empty()) return -1;
-    double total_weight = 0.0;
-    for (int idx : candidates) {
-        total_weight += std::max(0.0, td_spawn_point_priority(spawn_points[idx]));
-    }
-    if (total_weight <= 0.0) {
-        return candidates[random_int(0, static_cast<int>(candidates.size()) - 1)];
-    }
-    double roll = random_double(total_weight);
-    for (int idx : candidates) {
-        roll -= std::max(0.0, td_spawn_point_priority(spawn_points[idx]));
-        if (roll <= 0.0) return idx;
-    }
-    return candidates.back();
-}
-
-/** Assigns the least-used spawn point (priority breaks ties) to one stream. */
-static json td_alloc_spawn_point_single(td_spawn_point_allocator& allocator) {
-    if (allocator.spawn_points.empty() || allocator.use_counts.empty()) {
-        return json::object();
-    }
-    int min_use = allocator.use_counts[0];
-    for (int count : allocator.use_counts) {
-        if (count < min_use) min_use = count;
-    }
-    std::vector<int> candidates;
-    for (int i = 0; i < static_cast<int>(allocator.use_counts.size()); ++i) {
-        if (allocator.use_counts[i] == min_use) candidates.push_back(i);
-    }
-    const int picked = td_pick_weighted_spawn_index(allocator.spawn_points, candidates);
-    if (picked < 0) return json::object();
-    allocator.use_counts[picked] += 1;
-    return allocator.spawn_points[picked];
-}
-
-/** Assigns every spawn point once to an expanding "each" group. */
-static std::vector<json> td_alloc_spawn_points_each(
-    td_spawn_point_allocator& allocator)
-{
-    std::vector<json> result;
-    result.reserve(allocator.spawn_points.size());
-    for (int i = 0; i < static_cast<int>(allocator.spawn_points.size()); ++i) {
-        allocator.use_counts[i] += 1;
-        result.push_back(allocator.spawn_points[i]);
-    }
-    return result;
 }
 
 static int resolve_range(const json& range_obj);
@@ -2406,41 +2330,53 @@ static json td_build_schedule_entry(
 }
 
 /**
- * Emits a group's schedule entries. Single-mode emits one entry; each-mode
- * emits one independently sampled entry per spawn point with distinct ids.
+ * Emits a group's schedule entries. Single-mode (or an explicit spawn_point)
+ * emits one entry; each-mode emits one independently sampled entry per spawn
+ * point with distinct ids. Returns false for an invalid spawn_point selector.
  */
-static void td_emit_template_group(
+static bool td_emit_template_group(
     const json& group,
     const std::vector<std::string>& available_mobs,
     td_spawn_point_allocator& allocator,
+    std::mt19937& rng,
     json& out_schedule)
 {
-    if (available_mobs.empty()) return;
-    const int mob_index = random_int(0, static_cast<int>(available_mobs.size()) - 1);
+    if (available_mobs.empty()) return true;
+
+    const auto selector_opt = parse_td_spawn_point_selector(group);
+    if (!selector_opt) return false;
+    const bool each_mode =
+        td_group_spawn_point_mode(group) == td_spawn_point_mode::each;
+    const auto assigned_opt = assign_td_group_spawn_points(
+        allocator, *selector_opt, each_mode, rng);
+    if (!assigned_opt) return false;
+
+    const int mob_index =
+        random_int(0, static_cast<int>(available_mobs.size()) - 1);
     const std::string enemy_id = available_mobs[mob_index];
 
-    if (td_group_spawn_point_mode(group) == td_spawn_point_mode::each) {
-        const std::vector<json> allocated = td_alloc_spawn_points_each(allocator);
-        if (allocated.empty()) {
-            out_schedule.push_back(td_build_schedule_entry(enemy_id, group));
-            return;
-        }
-        for (const auto& spawn_point : allocated) {
-            json entry = td_build_schedule_entry(enemy_id, group);
+    const json empty_points = json::array();
+    const json& spawn_points =
+        (allocator.context && allocator.context->spawn_points.is_array())
+            ? allocator.context->spawn_points
+            : empty_points;
+
+    if (assigned_opt->empty()) {
+        out_schedule.push_back(td_build_schedule_entry(enemy_id, group));
+        return true;
+    }
+
+    for (int index : *assigned_opt) {
+        json entry = td_build_schedule_entry(enemy_id, group);
+        if (index >= 0 && index < static_cast<int>(spawn_points.size())) {
+            const auto& spawn_point = spawn_points[index];
             if (spawn_point.is_object() && spawn_point.contains("id")) {
                 entry["spawn_point_id"] = spawn_point["id"];
             }
-            out_schedule.push_back(std::move(entry));
         }
-        return;
+        out_schedule.push_back(std::move(entry));
     }
-
-    json entry = td_build_schedule_entry(enemy_id, group);
-    const json spawn_point = td_alloc_spawn_point_single(allocator);
-    if (spawn_point.is_object() && spawn_point.contains("id")) {
-        entry["spawn_point_id"] = spawn_point["id"];
-    }
-    out_schedule.push_back(std::move(entry));
+    return true;
 }
 
 /** Resolve a min/max range JSON object to a random value. */
@@ -2458,12 +2394,12 @@ static int resolve_range(const json& range_obj) {
  * Apply escalation to generate the next round from a previous round's groups.
  * Follows the compounding escalation pattern.
  */
-static json escalate_round(
+static std::optional<json> escalate_round(
     const json& previous_groups,       // the full round that just finished
     const json& escalation_cfg,        // {waves_per_round, total_escalation, default_escalation}
     const json& escalation_base,       // round 13's groups from template (for recycling)
     int extra,                         // number of rounds beyond the escalation base
-    const json& spawn_points)          // map spawn points for assignment/expansion
+    const td_spawn_context& spawn_context) // map spawn context for assignment/expansion
 {
     // 1. Deep copy previous groups (only entries with mobs)
     json new_groups = json::array();
@@ -2542,7 +2478,7 @@ static json escalate_round(
     // 5. Resolve randomized values for each group and emit entries
     json schedule = json::array();
     td_spawn_point_allocator allocator;
-    td_spawn_point_allocator_init(allocator, spawn_points);
+    td_spawn_point_allocator_init(allocator, spawn_context);
     for (auto& group : new_groups) {
         if (!group.contains("mobs") || !group["mobs"].is_array()) continue;
 
@@ -2550,17 +2486,20 @@ static json escalate_round(
         for (auto& m : group["mobs"]) {
             if (m.is_string()) available.push_back(m.get<std::string>());
         }
-        td_emit_template_group(group, available, allocator, schedule);
+        if (!td_emit_template_group(
+                group, available, allocator, get_rng(), schedule)) {
+            return std::nullopt;
+        }
     }
 
     return schedule;
 }
 
 /** Resolve a template round into a spawn schedule (randomizes ranges, filters mobs). */
-static json resolve_template_round(
+static std::optional<json> resolve_template_round(
     const json& round_groups,
     const std::set<std::string>& unlocked_mobs,
-    const json& spawn_points)
+    const td_spawn_context& spawn_context)
 {
     json schedule = json::array();
     json round_escalation;
@@ -2571,7 +2510,7 @@ static json resolve_template_round(
     }
 
     td_spawn_point_allocator allocator;
-    td_spawn_point_allocator_init(allocator, spawn_points);
+    td_spawn_point_allocator_init(allocator, spawn_context);
     for (auto& group : round_groups) {
         if (!group.contains("mobs") || !group["mobs"].is_array()) continue;
 
@@ -2583,7 +2522,10 @@ static json resolve_template_round(
                 available.push_back(mid);
             }
         }
-        td_emit_template_group(group, available, allocator, schedule);
+        if (!td_emit_template_group(
+                group, available, allocator, get_rng(), schedule)) {
+            return std::nullopt;
+        }
     }
     return schedule;
 }
@@ -2594,7 +2536,7 @@ static json generate_td_spawn_schedule(
     int difficulty,
     int round_number,
     int completed_count,
-    const json& spawn_points,
+    const td_spawn_context& spawn_context,
     const json& previous_schedule = json::array(),
     int total_rounds = 0)
 {
@@ -2675,8 +2617,12 @@ static json generate_td_spawn_schedule(
         }
 
         int extra = round_number - escalation_base_round;
-        return escalate_round(
-            previous_schedule, escalation_cfg, base_groups, extra, spawn_points);
+        auto escalated = escalate_round(
+            previous_schedule, escalation_cfg, base_groups, extra, spawn_context);
+        if (!escalated) {
+            return fail("invalid spawn_point selector in escalated wave template group");
+        }
+        return *escalated;
     }
 
     // Template round
@@ -2690,11 +2636,14 @@ static json generate_td_spawn_schedule(
         return fail("wave_templates.json round is not an array");
     }
 
-    json result = resolve_template_round(round_groups, unlocked_mobs, spawn_points);
-    if (result.empty()) {
+    auto result = resolve_template_round(round_groups, unlocked_mobs, spawn_context);
+    if (!result) {
+        return fail("invalid spawn_point selector in wave template group");
+    }
+    if (result->empty()) {
         return fail("wave_templates.json round produced no spawns");
     }
-    return result;
+    return *result;
 }
 
 /**
@@ -3040,14 +2989,6 @@ static json load_map_for_level(const json& mg_config, int level_id) {
     return json::object();
 }
 
-/** Extract spawn_points array from map metadata (normalized). */
-static json extract_spawn_points(const json& map_metadata) {
-    if (map_metadata.contains("spawn_points") && map_metadata["spawn_points"].is_array()) {
-        return map_metadata["spawn_points"];
-    }
-    return json::array();
-}
-
 /** Query tower_defense completion count for a character. */
 static int query_td_completed_count(sqlite::database& db, int character_id) {
     int count = 0;
@@ -3092,17 +3033,17 @@ static json load_spawn_schedule_for_round(
     int difficulty,
     int& out_total_rounds,
     std::string& out_display_name_key,
-    int completed_count = 0,
-    const json& spawn_points = json::array())
+    int completed_count,
+    const td_spawn_context& spawn_context)
 {
     if (schedule_file.empty() || level_id <= 0) {
-        return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_points);
+        return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_context);
     }
 
     auto schedule_opt = config_cache.getTowerDefenseSpawnSchedule(schedule_file);
     if (!schedule_opt.has_value()) {
         std::cerr << "[tdRound] Schedule file '" << schedule_file << "' not found, falling back" << std::endl;
-        return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_points);
+        return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_context);
     }
 
     const json& data = *schedule_opt;
@@ -3119,7 +3060,7 @@ static json load_spawn_schedule_for_round(
             if (round_index >= 0 && round_index < total) {
                 json round = level["rounds"][round_index];
                 td_spawn_point_allocator allocator;
-                td_spawn_point_allocator_init(allocator, spawn_points);
+                td_spawn_point_allocator_init(allocator, spawn_context);
                 // Account for authored spawn_point_ids before filling missing
                 // ones so the least-used bias stays balanced.
                 for (const auto& entry : round) {
@@ -3130,8 +3071,8 @@ static json load_spawn_schedule_for_round(
                     const std::string authored_id =
                         entry["spawn_point_id"].get<std::string>();
                     for (int i = 0;
-                         i < static_cast<int>(allocator.spawn_points.size()); ++i) {
-                        const auto& sp = allocator.spawn_points[i];
+                         i < static_cast<int>(spawn_context.spawn_points.size()); ++i) {
+                        const auto& sp = spawn_context.spawn_points[i];
                         if (sp.is_object() && sp.contains("id") &&
                             sp["id"].is_string() &&
                             sp["id"].get<std::string>() == authored_id) {
@@ -3144,9 +3085,14 @@ static json load_spawn_schedule_for_round(
                     if (!entry.is_object() || entry.contains("spawn_point_id")) {
                         continue;
                     }
-                    json sp = td_alloc_spawn_point_single(allocator);
-                    if (sp.is_object() && sp.contains("id")) {
-                        entry["spawn_point_id"] = sp["id"];
+                    const int picked =
+                        td_alloc_spawn_point_single_index(allocator, get_rng());
+                    if (picked >= 0 &&
+                        picked < static_cast<int>(spawn_context.spawn_points.size())) {
+                        const auto& sp = spawn_context.spawn_points[picked];
+                        if (sp.is_object() && sp.contains("id")) {
+                            entry["spawn_point_id"] = sp["id"];
+                        }
                     }
                 }
                 return round;
@@ -3156,7 +3102,7 @@ static json load_spawn_schedule_for_round(
                       << "' missing level " << level_key << " round " << round_index
                       << ", falling back to procedural" << std::endl;
             return generate_td_spawn_schedule(
-                config_cache, difficulty, round_index, completed_count, spawn_points);
+                config_cache, difficulty, round_index, completed_count, spawn_context);
         }
 
         std::cerr << "[tdRound] Schedule file '" << schedule_file
@@ -3164,13 +3110,13 @@ static json load_spawn_schedule_for_round(
                   << " has no authored enemies, using general template"
                   << std::endl;
         return generate_td_spawn_schedule(
-            config_cache, difficulty, round_index, completed_count, spawn_points);
+            config_cache, difficulty, round_index, completed_count, spawn_context);
     }
 
     std::cerr << "[tdRound] Schedule file '" << schedule_file
               << "' missing level " << level_key
               << ", falling back to procedural" << std::endl;
-    return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_points);
+    return generate_td_spawn_schedule(config_cache, difficulty, round_index, completed_count, spawn_context);
 }
 
 ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
@@ -3371,7 +3317,7 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
             if (won && old_round + 1 < total) {
                 // More rounds remain — advance to next round (don't end game)
                 int advance_completed = query_td_completed_count(db, character_id);
-                json advance_spawn_points = extract_spawn_points(map_meta_for_gold);
+                td_spawn_context advance_spawn_context = build_td_spawn_context(map_meta_for_gold);
                 std::string next_display_name_key;
                 json next_schedule;
                 {
@@ -3380,13 +3326,13 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                         const auto& mg = mini_games_config[session->mini_game];
                         std::string sched_file = resolve_schedule_file(mg, session->level_id);
                         if (!sched_file.empty()) {
-                            json sched = load_spawn_schedule_for_round(config_cache, sched_file, session->level_id, old_round + 1, session->difficulty, total, next_display_name_key, advance_completed, advance_spawn_points);
+                            json sched = load_spawn_schedule_for_round(config_cache, sched_file, session->level_id, old_round + 1, session->difficulty, total, next_display_name_key, advance_completed, advance_spawn_context);
                             next_schedule = sched;
                         }
                     }
                     if (next_schedule.empty()) {
                         int new_round = old_round + 1;
-                        next_schedule = generate_td_spawn_schedule(config_cache, session->difficulty, new_round, advance_completed, advance_spawn_points, schedule, total);
+                        next_schedule = generate_td_spawn_schedule(config_cache, session->difficulty, new_round, advance_completed, advance_spawn_context, schedule, total);
                     }
                 }
                 if (session->mini_game == "tower_defense" && next_schedule.empty()) {
@@ -3575,17 +3521,17 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                         if (mini_games_config.contains(mini_game)) {
                             const auto& mg = mini_games_config[mini_game];
                             map_metadata = load_map_for_level(mg, level_id);
-                            json sp = extract_spawn_points(map_metadata);
+                            td_spawn_context spawn_context = build_td_spawn_context(map_metadata);
 
                             std::string sched_file = resolve_schedule_file(mg, level_id);
                             if (!sched_file.empty()) {
-                                json sched = load_spawn_schedule_for_round(config_cache, sched_file, level_id, existing->current_round, difficulty, existing->total_rounds, resume_display_name_key, resume_completed, sp);
+                                json sched = load_spawn_schedule_for_round(config_cache, sched_file, level_id, existing->current_round, difficulty, existing->total_rounds, resume_display_name_key, resume_completed, spawn_context);
                                 resume_spawn_schedule = sched;
                             }
                         }
                         if (resume_spawn_schedule.empty()) {
-                            json sp = extract_spawn_points(map_metadata);
-                            resume_spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, existing->current_round, resume_completed, sp);
+                            td_spawn_context spawn_context = build_td_spawn_context(map_metadata);
+                            resume_spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, existing->current_round, resume_completed, spawn_context);
                         }
                     } else {
                         // Load map metadata separately for the response
@@ -3800,10 +3746,10 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                 return response;
             }
 
-            json empty_sp = json::array();
+            td_spawn_context empty_spawn_context;
             int kickoff_completed = 0;
             if (character_id > 0) kickoff_completed = query_td_completed_count(db, character_id);
-            spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, 0, kickoff_completed, empty_sp);
+            spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, 0, kickoff_completed, empty_spawn_context);
             // Load default map metadata for custom games
             if (mini_games_config.contains(mini_game)) {
                 const auto& mg = mini_games_config[mini_game];
@@ -3844,24 +3790,24 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
 
             // Load map metadata and query completion count
             map_metadata = load_map_for_level(mg_config, level_id);
-            json local_spawn_points = extract_spawn_points(map_metadata);
+            td_spawn_context local_spawn_context = build_td_spawn_context(map_metadata);
             int kickoff_completed = query_td_completed_count(db, character_id);
 
             if (!schedule_file.empty()) {
-                json sched = load_spawn_schedule_for_round(config_cache, schedule_file, level_id, 0, difficulty, total_rounds, campaign_display_name_key, kickoff_completed, local_spawn_points);
+                json sched = load_spawn_schedule_for_round(config_cache, schedule_file, level_id, 0, difficulty, total_rounds, campaign_display_name_key, kickoff_completed, local_spawn_context);
                 spawn_schedule = sched;
                 std::cerr << "[tdRound] Using schedule file '" << schedule_file
                           << "' for level " << level_id
                           << " total_rounds=" << total_rounds
                           << " display_name_key=" << campaign_display_name_key << std::endl;
             } else {
-                spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, 0, kickoff_completed, local_spawn_points);
+                spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, 0, kickoff_completed, local_spawn_context);
             }
         } else {
-            json empty_sp = json::array();
+            td_spawn_context empty_spawn_context;
             int kickoff_completed = 0;
             if (character_id > 0) kickoff_completed = query_td_completed_count(db, character_id);
-            spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, 0, kickoff_completed, empty_sp);
+            spawn_schedule = generate_td_spawn_schedule(config_cache, difficulty, 0, kickoff_completed, empty_spawn_context);
         }
         }
 

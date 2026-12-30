@@ -62,7 +62,7 @@ error instead of synthesizing enemies. Early waves are single-mob only;
 multi-mob candidate groups start at wave 5 and may only choose from that wave's
 low-level mob pool (higher-tier non-low-level mobs stay in solo groups).
 
-### Spawn-point streams (`spawn_point_mode`)
+### Spawn-point streams and pinning (`spawn_point_mode`, `spawn_point`)
 
 Wave-template groups support an optional `spawn_point_mode` field:
 
@@ -76,26 +76,72 @@ Wave-template groups support an optional `spawn_point_mode` field:
   a distinct `spawn_point_id`; maps with 1/2/3 points emit 1/2/3 streams. Empty
   map spawn points emit one entry without an id (client falls back to the first
   point).
-- Template spawn-point assignment is biased per generated round: single streams
-  go to the least-used spawn point (ties resolved by `priority`-weighted
-  random), and `"each"` lanes consume every spawn point once. Authored schedule
-  entries keep any existing `spawn_point_id`; missing ids are filled with the
-  same least-used bias. Escalation rounds reuse the same emitter, so recycled
-  `"each"` groups expand and every escalated entry gets a spawn point.
-- From wave 5 onward, **every low-level group** uses `"each"`, so low-level
-  enemies arrive from all spawn points. Low-level is wave-relative:
+
+Groups may also pin a single stream with an optional `spawn_point` field.
+Accepted values are a positive 1-based integer or one of `"first"`, `"last"`,
+`"shortest"`, `"longest"`:
+
+- Integers map to the physical index in the map's `spawn_points` array; a
+  number greater than the map's count clamps to the last point. `"first"` is
+  index 1, `""last""` is the final point. Zero, negative, fractional, boolean,
+  null, and unknown string values are invalid.
+- `"shortest"` / `"longest"` measure the spawn point's `target_path_id` route:
+  the spawn point's normalized `x`/`y` followed by the path's `waypoints`,
+  summed as board-space segment lengths with the client board's `1400 × 780`
+  units. Ties resolve to the lowest array index. Spawn points with unusable
+  path geometry are ignored; if none have a usable length, `shortest` falls
+  back to `first` and `longest` to `last`.
+- `spawn_point` cannot be combined with `spawn_point_mode: "each"`: the
+  selector means one pinned stream, while `"each"` means every spawn point. A
+  group with `spawn_point` emits exactly one entry on the resolved point.
+- A pinned selector ignores `priority` and least-used selection but still
+  records its use in the round allocator, so later unpinned single streams
+  balance around the pin.
+- `spawn_point` is **route pinning**, not automatic non-overlap. Pinning timed
+  runs to the same selector keeps them on the same route so their spawn-time
+  separation carries toward the path merge. Pinning an early run to a long
+  route and a later run to a short route can make them converge at the merge,
+  concentrating enemies on the shared path; authors may pin runs to the same
+  selector to avoid that or deliberately split them for pressure. Two pinned
+  runs can still overlap if pinned to the same point and timing.
+- Template spawn-point assignment is biased per generated round: unpinned
+  single streams go to the least-used spawn point (ties resolved by
+  `priority`-weighted random), pinned streams go to their resolved point, and
+  `"each"` lanes consume every spawn point once. Authored schedule entries keep
+  any existing `spawn_point_id`; missing ids are filled with the same
+  least-used bias. Escalation rounds reuse the same emitter and map context, so
+  recycled groups preserve `spawn_point` / expand `"each"` as configured and
+  every escalated entry gets a spawn point.
+- From wave 5 onward, every low-level group must either use `"each"` or declare
+  an explicit `spawn_point`; plain automatic single mode is not allowed for
+  those groups. Low-level is wave-relative for mixing:
   `dire_rat`/`wolf` from wave 1, `great_wolf` from wave 4 (when `matted_wolf`
   debuts), `boar` from wave 6 (when `triboar` debuts), and `matted_wolf` itself
-  from wave 8 (when it becomes a high-volume regular stream member). `triboar`
-  and `dire_wolf` remain solo heavy groups.
+  from wave 8 (when it becomes a high-volume regular stream member). Boar runs
+  separately require `"each"` or an explicit `spawn_point` starting at wave 5,
+  even though boar does not join the mixed low-level pool until wave 6.
+  `triboar` and `dire_wolf` remain solo heavy groups.
 
 ### Wave progression and support rules
 
 Difficulty template `1` (the "easy"/general template used by Great Wolf Marche
-levels 10–25) freezes waves 1–2 and the accepted retimed wave-3 snapshot (same
-roster/counts/intervals, streams retimed so there is no trailing dire-rat spawn
-run), and rewrites waves 4–13:
+levels 10–25) freezes wave 1 and keeps the accepted compact wave-2 and wave-3
+snapshots before rewriting waves 4–13:
 
+- Wave 2 is a compact intro wave (schedule ~62 s): the two later `dire_rat`
+  runs and the first `wolf` run use `spawn_point_mode: "each"` (expanded per
+  map spawn point), the first wolf run starts at 2–4 s, and the boar run is
+  three boars 10 s apart starting at ~30 s. Its roster/counts/intervals are
+  otherwise unchanged.
+- Wave 3 is compact (~74 s): all four `dire_rat` runs and the first/last wolf
+  runs use `spawn_point_mode: "each"`; great-wolf runs are increased to 12–14
+  and 15–17 and start at ~0 s and ~1 s; two single-mode boar runs of 8–10 at
+  2800 ms start at ~8 s and ~49 s (≥15 s between runs). Streams are retimed to
+  keep low-diversity lulls ≤3 s and remove any trailing rat spawn run.
+- Wave 4 boars are **single-mode** (not `"each"`), so each boar run emits one
+  stream; the second great-wolf run (`17–19`) is increased to keep the 2-point
+  conservative minimum bounty at the 1000 cap. Wave 5 boars use `"each"`; wave
+  5 is the first wave where boar runs expand across every spawn point.
 - Introduction order in the general template: `matted_wolf` first appears on
   wave 4 with wide intro spacing (`interval_ms` ≥ 10000 ms), `triboar` first
   on wave 6 (`interval_ms` ≥ 12000 ms), and `dire_wolf` first on wave 7; each
@@ -139,24 +185,29 @@ run), and rewrites waves 4–13:
   types, or fewer than three distinct alive mob types, within the spawn
   schedule) for waves 3–13; from wave 4 no trailing single-type or low-tier-only
   tail over 3 s and no trailing rat-only stretch over 3 s; wave 3 specifically
-  has no trailing dire-rat spawn run over 3 s and its existing streams are
-  retimed to remove low-diversity lulls while keeping its roster, counts, and
-  intervals unchanged; the last heavy spawn is at least 5 s before wave end.
+  has no trailing dire-rat spawn run over 3 s and its compact per-spawn/boar
+  configuration is tuned to remove low-diversity lulls; the last heavy spawn
+  is at least 5 s before wave end.
 - Concurrency and pacing: from wave 4, max spawn-free gap ≤3 s (first spawn
   ≤2 s, first non-rat ≤20 s), rat-only stretches ≤15 s, low-level lane gaps
   ≤8 s, at least 20 s of ≥4 concurrent mob types, and at least 15 s of
   `wolf`+`great_wolf`+`boar` overlap.
 
-`tools/td_wave_progression_check.py` verifies the frozen wave 1/2/3 snapshots,
-introduction waves/continuity/intro spacing, wave-relative low-level `"each"`
-modes, wave-relative multi-mob grouping rules, floors, bounty-cap saturation
-for every spawn-point count, low-level appearance variety, overlapping-track
-coverage/overlap targets, matted-wolf volume at W8+, low-diversity lull limits
-(<2 and <3 alive types ≤3 s for waves 3–13), and sampled effective-lifetime
-support/board/pacing/tail/concurrency coverage for both 2- and 3-spawn-point
-Great Wolf maps (enemy lifetimes use a 2000 px reference path × 0.5 kill-zone
-fraction). It supports `--template-path` for fixture testing, is
-DB/network-free, and is run from the repository root.
+`tools/td_wave_progression_check.py` verifies the wave 1/2/3 snapshots,
+introduction waves/continuity/intro spacing, wave-relative low-level fan-out /
+pinning rules, wave-relative multi-mob grouping rules, floors, bounty-cap
+saturation for every modeled layout, low-level appearance variety,
+overlapping-track coverage/overlap targets, matted-wolf volume at W8+,
+low-diversity lull limits (<2 and <3 alive types ≤3 s for waves 3–13), and
+sampled effective-lifetime support/board/pacing/tail/concurrency coverage for
+the unique 2- and 3-spawn-point Great Wolf map layouts (layout identity is the
+ordered point count plus shortest/longest route indices; enemy lifetimes use a
+2000 px reference path × 0.5 kill-zone fraction). Pinned groups resolve to
+their fixed point; allocator balance is only checked for waves without pins.
+The checker cannot model merge-point arrival convergence from route length or
+mob speed; it validates selector resolution and spawn-schedule coverage only.
+It supports `--template-path` for fixture testing, is DB/network-free, and is
+run from the repository root.
 
 ## Current campaign content
 

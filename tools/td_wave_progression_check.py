@@ -8,15 +8,18 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
 - interval floors per mob (no group may spawn faster than its mob floor);
 - frozen wave 1 / wave 2 / accepted wave 3 canonical snapshots;
 - wave-relative low-level classification: great_wolf becomes low-level on
-  wave 4, boar on wave 6, and matted_wolf on wave 8;
+  wave 4, boar on wave 6, and matted_wolf on wave 8 (boar fan-out required
+  from wave 5);
 - expected first appearance waves and intro spacing (matted_wolf W4,
   triboar W6, dire_wolf W7; each continues through W13);
 - grouping rules: multi-mob groups are allowed from wave 5 and may only use
   the wave's low-level pool; non-low-level heavies remain solo groups;
-- W5+ every group containing a low-level mob uses `spawn_point_mode: "each"`;
-- `spawn_point_mode: "each"` expansion on 2- and 3-spawn-point Great Wolf maps
-  with independently sampled per-lane count/interval/delay and biased
-  least-used spawn-point allocation;
+- W5+ every group containing a low-level mob uses `spawn_point_mode: "each"`
+  or declares an explicit `spawn_point` (boar required from W5);
+- explicit `spawn_point` pinning (1-based clamped numeric, first/last/
+  shortest/longest) on modeled Great Wolf map layouts;
+- `spawn_point_mode: "each"` expansion with independently sampled per-lane
+  count/interval/delay and biased least-used spawn-point allocation;
 - bounty cap saturation: W4+ nominal wave bounty must reach the per-wave cap
   (1000) on every modeled spawn-point count, using the conservative minimum
   over random ranges; nominal bounty above the cap is fine and expected;
@@ -124,8 +127,8 @@ INTERVAL_FLOORS_MS: dict[str, int] = {
 
 EXPECTED_FROZEN_HASHES: dict[int, str] = {
     1: "73830f99743b31a59ba06669dfa22d0a1a2dd69920ba2a1164343890f9e660f2",
-    2: "29d9efeea370996300f60747c5df0803ac3ccedb2bdb7efe2d48807c7402aa15",
-    3: "7aadfa1e1225d1122ed9523cbaa68eb42ab877fe71f763a5551ad3cfded7f8ec",
+    2: "80d2acf80ceb75e9fd4a92732e41a9d95c58a1914a9228ff112d697c9aebd994",
+    3: "b16315ac380b53dc0bc4f1d719661c139cec10c9d3dbacdb4eba29b392317daa",
 }
 
 # Low-level mobs appear from all spawn points and make up the regular mixed
@@ -138,6 +141,17 @@ LOW_LEVEL_FROM_WAVE: dict[str, int] = {
     "wolf": 1,
     "great_wolf": 4,
     "boar": 6,
+    "matted_wolf": 8,
+}
+
+# Separate fan-out requirement: from wave 5 low-level groups must expand to
+# every spawn point or declare an explicit spawn_point. Boar is required from
+# wave 5 even though it joins the mixed low-level pool on wave 6.
+EACH_REQUIRED_FROM_WAVE: dict[str, int] = {
+    "dire_rat": 5,
+    "wolf": 5,
+    "great_wolf": 5,
+    "boar": 5,
     "matted_wolf": 8,
 }
 
@@ -160,11 +174,20 @@ TRIAD_CONCURRENCY_MOBS: frozenset[str] = frozenset(
 )
 
 
+@dataclass(frozen=True)
+class spawn_layout:
+    layout_id: str
+    point_count: int
+    path_lengths_px: tuple[float | None, ...]
+    shortest_index: int
+    longest_index: int
+
+
 @dataclass
 class check_report:
     errors: list[str]
-    wave_rows: dict[int, list[dict[str, Any]]]
-    spawn_point_counts: list[int]
+    wave_rows: dict[str, list[dict[str, Any]]]
+    spawn_layouts: list[spawn_layout]
 
 
 @dataclass
@@ -278,12 +301,96 @@ def group_has_valid_shape(group: Any) -> bool:
         mode = group["spawn_point_mode"]
         if not isinstance(mode, str) or mode not in ("single", "each"):
             return False
+    if "spawn_point" in group:
+        if group.get("spawn_point_mode") == "each":
+            return False
+        selector = group["spawn_point"]
+        if isinstance(selector, bool):
+            return False
+        if isinstance(selector, int):
+            if selector < 1:
+                return False
+        elif not isinstance(selector, str) or selector not in (
+            "first",
+            "last",
+            "shortest",
+            "longest",
+        ):
+            return False
     return True
 
 
-def load_spawn_point_counts() -> list[int]:
-    """Collects unique spawn-point counts from Great Wolf Marche maps."""
-    counts: set[int] = set()
+def group_spawn_selector(group: dict[str, Any]) -> tuple[str, int] | None:
+    """Returns ("numeric", n) or (named, 0), or None for automatic."""
+    if "spawn_point" not in group:
+        return None
+    selector = group["spawn_point"]
+    if isinstance(selector, int) and not isinstance(selector, bool):
+        return ("numeric", selector)
+    return (str(selector), 0)
+
+
+def board_route_length_px(
+    spawn_point: dict[str, Any],
+    path: dict[str, Any],
+) -> float | None:
+    """Returns the board-space polyline length for a spawn route."""
+    waypoints = path.get("waypoints")
+    if not isinstance(waypoints, list) or not waypoints:
+        return None
+    points: list[tuple[float, float]] = []
+    spawn_x = spawn_point.get("x")
+    spawn_y = spawn_point.get("y")
+    if isinstance(spawn_x, (int, float)) and not isinstance(spawn_x, bool) \
+            and isinstance(spawn_y, (int, float)) and not isinstance(spawn_y, bool):
+        points.append((float(spawn_x), float(spawn_y)))
+    for waypoint in waypoints:
+        if not isinstance(waypoint, dict):
+            return None
+        x = waypoint.get("x")
+        y = waypoint.get("y")
+        if not isinstance(x, (int, float)) or isinstance(x, bool) \
+                or not isinstance(y, (int, float)) or isinstance(y, bool):
+            return None
+        points.append((float(x), float(y)))
+    if len(points) < 2:
+        return None
+    total = 0.0
+    for i in range(1, len(points)):
+        dx = (points[i][0] - points[i - 1][0]) * 1400.0
+        dy = (points[i][1] - points[i - 1][1]) * 780.0
+        total += (dx * dx + dy * dy) ** 0.5
+    return total
+
+
+def make_spawn_layout(
+    layout_id: str,
+    path_lengths: list[float | None],
+) -> spawn_layout:
+    """Builds a spawn layout with tie-broken shortest/longest indices."""
+    valid = [
+        (index, length)
+        for index, length in enumerate(path_lengths)
+        if length is not None
+    ]
+    if valid:
+        shortest_index = min(valid, key=lambda item: (item[1], item[0]))[0]
+        longest_index = max(valid, key=lambda item: (item[1], -item[0]))[0]
+    else:
+        shortest_index = 0 if path_lengths else -1
+        longest_index = len(path_lengths) - 1 if path_lengths else -1
+    return spawn_layout(
+        layout_id=layout_id,
+        point_count=len(path_lengths),
+        path_lengths_px=tuple(path_lengths),
+        shortest_index=shortest_index,
+        longest_index=longest_index,
+    )
+
+
+def load_spawn_layouts() -> list[spawn_layout]:
+    """Collects unique spawn-point layouts from Great Wolf Marche maps."""
+    layouts: dict[tuple[int, int, int], spawn_layout] = {}
     try:
         mini_games = load_json(MINI_GAMES_PATH)
         tower_defense = mini_games.get("tower_defense", {})
@@ -302,13 +409,82 @@ def load_spawn_point_counts() -> list[int]:
                     continue
                 map_data = load_json(map_path)
                 spawn_points = map_data.get("spawnPoints", [])
-                if isinstance(spawn_points, list) and spawn_points:
-                    counts.add(len(spawn_points))
+                if not isinstance(spawn_points, list) or not spawn_points:
+                    continue
+                paths_by_id: dict[str, dict[str, Any]] = {}
+                for path in map_data.get("paths", []):
+                    if isinstance(path, dict) and isinstance(path.get("id"), str):
+                        paths_by_id[path["id"]] = path
+                lengths: list[float | None] = []
+                for spawn_point in spawn_points:
+                    if not isinstance(spawn_point, dict):
+                        lengths.append(None)
+                        continue
+                    target_id = spawn_point.get("targetPathId")
+                    path = paths_by_id.get(target_id) if isinstance(target_id, str) else None
+                    lengths.append(
+                        board_route_length_px(spawn_point, path)
+                        if path is not None
+                        else None
+                    )
+                preview = make_spawn_layout("preview", lengths)
+                key = (
+                    preview.point_count,
+                    preview.shortest_index,
+                    preview.longest_index,
+                )
+                if key not in layouts:
+                    layouts[key] = spawn_layout(
+                        layout_id=(
+                            f"{preview.point_count}pt-s{preview.shortest_index + 1}"
+                            f"-l{preview.longest_index + 1}"
+                        ),
+                        point_count=preview.point_count,
+                        path_lengths_px=preview.path_lengths_px,
+                        shortest_index=preview.shortest_index,
+                        longest_index=preview.longest_index,
+                    )
     except Exception:
-        counts = set()
-    if not counts:
-        counts = {2, 3}
-    return sorted(counts)
+        layouts = {}
+    if not layouts:
+        for count in (2, 3):
+            lengths = [1000.0 + i * 250.0 for i in range(count)]
+            layout = make_spawn_layout(
+                f"{count}pt-s1-l{count}", lengths
+            )
+            layouts[(count, layout.shortest_index, layout.longest_index)] = layout
+    return sorted(
+        layouts.values(),
+        key=lambda item: (item.point_count, item.shortest_index, item.longest_index),
+    )
+
+
+def resolve_spawn_selector_index(
+    selector: tuple[str, int],
+    layout: spawn_layout,
+) -> int:
+    """Resolves a parsed group selector against one modeled spawn layout."""
+    kind, value = selector
+    if kind == "numeric":
+        return min(value, layout.point_count) - 1
+    if kind == "first":
+        return 0
+    if kind == "last":
+        return layout.point_count - 1
+    if kind == "shortest":
+        return layout.shortest_index
+    if kind == "longest":
+        return layout.longest_index
+    raise ValueError(f"unknown spawn selector kind: {kind}")
+
+
+def each_required_mobs_for_wave(wave_number: int) -> frozenset[str]:
+    """Returns mobs whose groups must fan out or be explicitly pinned."""
+    return frozenset(
+        mob_id
+        for mob_id, first_wave in EACH_REQUIRED_FROM_WAVE.items()
+        if wave_number >= first_wave
+    )
 
 
 def validate_frozen_and_structure(
@@ -452,25 +628,28 @@ def validate_spawn_point_modes(
     rounds: list[list[dict[str, Any]]],
     errors: list[str],
 ) -> None:
-    """Checks W5+ low-level groups expand to every spawn point."""
+    """Checks W5+ low-level groups fan out or are explicitly pinned."""
     for wave_number in range(5, min(WAVE_COUNT, len(rounds)) + 1):
         wave = rounds[wave_number - 1]
         if not isinstance(wave, list):
             continue
-        low_level = low_level_mobs_for_wave(wave_number)
+        required = each_required_mobs_for_wave(wave_number)
         for group_index, group in enumerate(wave):
             if not isinstance(group, dict):
                 continue
             mobs = group.get("mobs")
             if not isinstance(mobs, list):
                 continue
-            if not set(mobs) & low_level:
+            if not set(mobs) & required:
                 continue
-            if group_mode(group) != "each":
-                errors.append(
-                    f"wave {wave_number}[{group_index}] {mobs}: low-level "
-                    "group must use spawn_point_mode 'each'"
-                )
+            if group_mode(group) == "each":
+                continue
+            if group_spawn_selector(group) is not None:
+                continue
+            errors.append(
+                f"wave {wave_number}[{group_index}] {mobs}: low-level "
+                "group must use spawn_point_mode 'each' or declare spawn_point"
+            )
 
 
 def mob_reward_total(mobs: dict[str, Any], mob_id: str) -> float:
@@ -1036,11 +1215,12 @@ def expand_group_sample(
 def simulate_wave(
     wave: list[dict[str, Any]],
     mobs: dict[str, Any],
-    spawn_point_count: int,
+    layout: spawn_layout,
     samples: int,
     wave_number: int,
 ) -> wave_sim_result:
     """Samples resolved schedules for a wave and aggregates invariants."""
+    spawn_point_count = layout.point_count
     lifetimes = effective_lifetimes(mobs)
     low_level = low_level_mobs_for_wave(wave_number)
     top_tier = top_tier_mobs_for_wave(wave_number, mobs.keys())
@@ -1078,6 +1258,9 @@ def simulate_wave(
     examples: list[str] = []
 
     plan_groups = [group for group in wave if "mobs" in group]
+    has_pinned_groups = any(
+        group_spawn_selector(group) is not None for group in plan_groups
+    )
     for sample_index in range(samples):
         rng = random.Random(
             sample_index * 131 + wave_number * 17 + spawn_point_count
@@ -1113,23 +1296,30 @@ def simulate_wave(
                 continue
             # Single mode (or each with zero spawn points): one stream.
             lane = expand_group_sample(group, rng)
+            selector = group_spawn_selector(group)
             if spawn_point_count > 0:
-                minimum_use = min(use_counts)
-                candidates = [
-                    index
-                    for index, count in enumerate(use_counts)
-                    if count == minimum_use
-                ]
-                picked = candidates[rng.randrange(len(candidates))]
-                use_counts[picked] += 1
+                if selector is not None:
+                    picked = resolve_spawn_selector_index(selector, layout)
+                    use_counts[picked] += 1
+                else:
+                    minimum_use = min(use_counts)
+                    candidates = [
+                        index
+                        for index, count in enumerate(use_counts)
+                        if count == minimum_use
+                    ]
+                    picked = candidates[rng.randrange(len(candidates))]
+                    use_counts[picked] += 1
                 lane["point"] = picked
             else:
                 lane["point"] = -1
             lane["group"] = group_index
             entries.append(lane)
 
-        if spawn_point_count > 0 and (
-            max(use_counts) - min(use_counts) > 1
+        if (
+            spawn_point_count > 0
+            and not has_pinned_groups
+            and max(use_counts) - min(use_counts) > 1
         ):
             allocator_balance_failures += 1
 
@@ -1530,7 +1720,8 @@ def run_checks(
         raise ValueError(
             f"{template_path}: missing difficulty_templates.{DIFFICULTY_KEY}.rounds"
         )
-    spawn_point_counts = load_spawn_point_counts()
+    spawn_layouts = load_spawn_layouts()
+    spawn_point_counts = sorted({layout.point_count for layout in spawn_layouts})
 
     validate_frozen_and_structure(rounds, set(mobs.keys()), errors)
     validate_wave_introductions(rounds, errors)
@@ -1538,8 +1729,9 @@ def run_checks(
     validate_bounty_caps(rounds, mobs, spawn_point_counts, errors)
     validate_low_level_variety(rounds, mobs, errors)
 
-    wave_rows: dict[int, list[dict[str, Any]]] = {}
-    for spawn_point_count in spawn_point_counts:
+    wave_rows: dict[str, list[dict[str, Any]]] = {}
+    for layout in spawn_layouts:
+        spawn_point_count = layout.point_count
         rows: list[dict[str, Any]] = []
         for wave_number in range(1, WAVE_COUNT + 1):
             wave = rounds[wave_number - 1]
@@ -1601,7 +1793,7 @@ def run_checks(
             }
             if wave_number >= 3:
                 sim = simulate_wave(
-                    wave, mobs, spawn_point_count, samples, wave_number
+                    wave, mobs, layout, samples, wave_number
                 )
                 row["rat_only_s"] = sim.max_rat_only_s
                 row["trail_s"] = sim.max_trailing_rat_only_s
@@ -1665,7 +1857,7 @@ def run_checks(
                             ),
                         }
                     )
-                prefix = f"spawn_points={spawn_point_count} wave {wave_number}"
+                prefix = f"layout={layout.layout_id} wave {wave_number}"
                 # Wave 3 keeps its existing composition; only its trailing
                 # rat spawn run is checked.
                 if sim.max_trailing_rat_only_s > MAX_TRAILING_RAT_ONLY_S:
@@ -1908,12 +2100,12 @@ def run_checks(
                             f"(< {required_matted})"
                         )
             rows.append(row)
-        wave_rows[spawn_point_count] = rows
+        wave_rows[layout.layout_id] = rows
 
     return check_report(
         errors=errors,
         wave_rows=wave_rows,
-        spawn_point_counts=spawn_point_counts,
+        spawn_layouts=spawn_layouts,
     )
 
 
@@ -1923,7 +2115,7 @@ def print_report(report: check_report, samples: int) -> None:
         f"TD wave progression check "
         f"({samples} samples/wave, reference path {REFERENCE_PATH_PX:.0f}px, "
         f"kill-zone fraction {KILL_ZONE_PATH_FRACTION:.2f}, "
-        f"spawn point counts {report.spawn_point_counts})"
+        f"spawn layouts {[layout.layout_id for layout in report.spawn_layouts]})"
     )
     header = (
         f"{'Wave':>4} {'Grps':>4} {'Entries':>7} {'Count':>9} {'Dur':>7} "
@@ -1937,11 +2129,16 @@ def print_report(report: check_report, samples: int) -> None:
         f"{'G/W%':>5} {'GDel':>5} {'Boar%':>6} {'Bgap':>5} {'BDel':>5} "
         f"{'Triad%':>6} {'LL3%':>5} {'Matt%':>6} {'Mgap':>5} {'MattN':>5}"
     )
-    for spawn_point_count in report.spawn_point_counts:
-        print(f"\n--- spawn points: {spawn_point_count} ---")
+    for layout in report.spawn_layouts:
+        print(
+            f"\n--- layout: {layout.layout_id} "
+            f"(spawn points: {layout.point_count}, "
+            f"shortest: {layout.shortest_index + 1}, "
+            f"longest: {layout.longest_index + 1}) ---"
+        )
         print(header)
         print("-" * len(header))
-        for row in report.wave_rows[spawn_point_count]:
+        for row in report.wave_rows[layout.layout_id]:
             print(
                 f"{row['wave']:>4} {row['groups']:>4} {row['entries']:>7} "
                 f"{row['count_lo']:>4}-{row['count_hi']:<4} "
@@ -1956,10 +2153,10 @@ def print_report(report: check_report, samples: int) -> None:
                 f"{row['support_failures']:>4} {row['low_failures']:>4} "
                 f"{row['top_only_s']:>7.2f}"
             )
-        print(f"\n--- tracks (spawn points: {spawn_point_count}) ---")
+        print(f"\n--- tracks (layout: {layout.layout_id}) ---")
         print(track_header)
         print("-" * len(track_header))
-        for row in report.wave_rows[spawn_point_count]:
+        for row in report.wave_rows[layout.layout_id]:
             print(
                 f"{row['wave']:>4} {row['wolf_cov']:>6.1f} "
                 f"{row['wolf_gap']:>5.1f} {row['great_cov']:>6.1f} "
@@ -2001,7 +2198,7 @@ def main() -> int:
         "--samples",
         type=int,
         default=DEFAULT_SAMPLES,
-        help=f"samples per wave per spawn-point count (default {DEFAULT_SAMPLES})",
+        help=f"samples per wave per layout (default {DEFAULT_SAMPLES})",
     )
     parser.add_argument(
         "--template-path",
