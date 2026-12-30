@@ -3,34 +3,41 @@
 Tower Defense general wave-template progression + spawn-point checker.
 
 Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
-"1") against the wave progression rules:
+"1") against the easy-template wave design rules:
 
-- interval floors per unit (no group may spawn faster than its floor);
-- grouping rules (single-mob W1-W4, allowed mixed sets W5-6/W7+, solo
-  matted_wolf/triboar/dire_wolf);
-- frozen wave 1 / wave 2 / wave 3 canonical snapshots;
+- interval floors per mob (no group may spawn faster than its mob floor);
+- frozen wave 1 / wave 2 / accepted wave 3 canonical snapshots;
 - wave-relative low-level classification: great_wolf becomes low-level on
-  wave 4 (matted_wolf debut) and boar on wave 6 (triboar debut);
+  wave 4, boar on wave 6, and matted_wolf on wave 8;
 - expected first appearance waves and intro spacing (matted_wolf W4,
   triboar W6, dire_wolf W7; each continues through W13);
+- grouping rules: multi-mob groups are allowed from wave 5 and may only use
+  the wave's low-level pool; non-low-level heavies remain solo groups;
 - W5+ every group containing a low-level mob uses `spawn_point_mode: "each"`;
 - `spawn_point_mode: "each"` expansion on 2- and 3-spawn-point Great Wolf maps
   with independently sampled per-lane count/interval/delay and biased
   least-used spawn-point allocation;
-- per-unit progression W3-W13 (typical effective group size non-decreasing,
-  typical interval non-increasing; "each" effective size counts all lanes on
-  the largest spawn-point map);
-- strictly increasing wave duration and non-decreasing median bounty below
-  the per-wave cap (1000) for every modeled spawn-point count, with W13
-  escalation preserved;
+- bounty cap saturation: W4+ nominal wave bounty must reach the per-wave cap
+  (1000) on every modeled spawn-point count, using the conservative minimum
+  over random ranges; nominal bounty above the cap is fine and expected;
+- low-level variety: every low-level pool mob appears, multi-mob candidate
+  groups are used, and tougher wave-relative low-level mobs appear in at least
+  as many distinct template groups as weaker ones;
+- overlapping tier tracks (W5+): near-continuous wolves, great wolves starting
+  shortly after wolves and matching their presence, boars arriving a little
+  later and overlapping both, sustained wolf/great_wolf/boar triad, and
+  multiple low-level types concurrently;
+- matted_wolf promotion (W8+): large spawned volume across the wave while
+  respecting the per-mob interval floor;
 - effective-lifetime heuristic (half the reference crossing path to represent
-  reaching the kill zone) for support/board-presence checks;
-- sampled composite support, dynamic low-level lane concurrency on distinct
-  spawn points, multi-type concurrency, wolf/great_wolf/boar triad overlap,
-  and no trailing solitary/low-tier-only tail;
-- pacing (no dead-air gaps, prompt first non-rat spawn, bounded rat-only
-  stretches, no solitary rat tail, heavy margin), no top-tier-only board
-  seconds, and per-spawn-point low-level spawn coverage.
+  reaching the kill zone) for support/board-presence/coverage checks;
+- sampled composite support, low-level lane concurrency on distinct spawn
+  points, pacing (spawn gaps, first non-rat, rat-only stretches), tail checks
+  (no trailing rat-only/single-type/low-tier-only tails from wave 4; wave 3
+  must not end in a trailing rat spawn run), low-diversity lull checks
+  (effective-alive stretches with fewer than 2 or fewer than 3 distinct mob
+  types must stay <=3s for waves 3-13), no top-tier-only board seconds, heavy
+  spawn margin, and per-spawn-point low-level spawn coverage.
 
 Board lifetime is approximated with a reference path length of 2000 px
 (within the 1828-4045 px routes of the Great Wolf Marche maps) so support is
@@ -70,7 +77,7 @@ KILL_ZONE_PATH_FRACTION: float = 0.5
 DEFAULT_SAMPLES: int = 2000
 BOUNTY_CAP: float = 1000.0
 
-# Pacing / coverage thresholds (W5+).
+# Pacing / coverage thresholds.
 MAX_FIRST_START_S: float = 2.0
 MAX_SPAWN_GAP_S: float = 3.0
 MAX_FIRST_NONRAT_S: float = 20.0
@@ -78,11 +85,32 @@ MAX_RAT_ONLY_S: float = 15.0
 MAX_TRAILING_RAT_ONLY_S: float = 3.0
 MAX_TRAILING_SINGLE_TYPE_S: float = 3.0
 MAX_TRAILING_LOW_TIER_ONLY_S: float = 3.0
+MAX_SINGLE_TYPE_LULL_S: float = 3.0
+MAX_LOW_DIVERSITY_LULL_S: float = 3.0
 MAX_LOW_LEVEL_LANE_GAP_S: float = 8.0
 MIN_HEAVY_MARGIN_S: float = 5.0
 MIN_CONCURRENT_TYPES: int = 4
 MIN_CONCURRENT_TYPE_S: float = 20.0
 MIN_TRIAD_CONCURRENCY_S: float = 15.0
+
+# Overlapping low-level track targets (W5+, matted from W8).
+MIN_WOLF_COVERAGE: float = 0.90
+MAX_WOLF_GAP_S: float = 2.0
+MIN_GREAT_WOLF_COVERAGE: float = 0.80
+MAX_GREAT_WOLF_GAP_S: float = 3.0
+MAX_GREAT_START_AFTER_WOLF_S: float = 5.0
+MIN_GREAT_WOLF_COUNT_RATIO: float = 0.80
+MIN_BOAR_COVERAGE: float = 0.65
+MAX_BOAR_GAP_S: float = 3.5
+MAX_BOAR_START_AFTER_WOLF_S: float = 12.0
+MIN_TRIAD_COVERAGE_RATIO: float = 0.60
+MIN_LOW_LEVEL_CONCURRENT_TYPES: int = 3
+MIN_LOW_LEVEL_CONCURRENT_RATIO: float = 0.60
+MIN_MATTED_COVERAGE: float = 0.65
+MAX_MATTED_GAP_S: float = 4.0
+MIN_MATTED_SPAWNED_BY_POINTS: dict[int, int] = {2: 50, 3: 75}
+MIN_LOW_LEVEL_DISTINCT_GROUPS: int = 2
+MIN_LOW_LEVEL_MIXED_GROUPS: int = 3
 
 INTERVAL_FLOORS_MS: dict[str, int] = {
     "dire_rat": 650,
@@ -97,17 +125,20 @@ INTERVAL_FLOORS_MS: dict[str, int] = {
 EXPECTED_FROZEN_HASHES: dict[int, str] = {
     1: "73830f99743b31a59ba06669dfa22d0a1a2dd69920ba2a1164343890f9e660f2",
     2: "29d9efeea370996300f60747c5df0803ac3ccedb2bdb7efe2d48807c7402aa15",
-    3: "11079c6c47078eba6601c970520c059d62d5fd1861cd90d0299c8b383f86af78",
+    3: "7aadfa1e1225d1122ed9523cbaa68eb42ab877fe71f763a5551ad3cfded7f8ec",
 }
 
-# Low-level mobs appear from all spawn points once the wave reaches their
-# "low-level from" wave. Great_wolf becomes low-level when matted_wolf debuts
-# (W4); boar becomes low-level when triboar debuts (W6).
+# Low-level mobs appear from all spawn points and make up the regular mixed
+# low-level streams once the wave reaches their "low-level from" wave.
+# Great_wolf becomes low-level with matted_wolf's debut (W4), boar with
+# triboar's debut (W6), and matted_wolf itself at W8 when it becomes a
+# high-volume regular stream member.
 LOW_LEVEL_FROM_WAVE: dict[str, int] = {
     "dire_rat": 1,
     "wolf": 1,
     "great_wolf": 4,
     "boar": 6,
+    "matted_wolf": 8,
 }
 
 EXPECTED_FIRST_WAVE: dict[str, int] = {
@@ -126,15 +157,6 @@ SUPPORT_REQUIRED_MOBS: frozenset[str] = frozenset(
 )
 TRIAD_CONCURRENCY_MOBS: frozenset[str] = frozenset(
     {"wolf", "great_wolf", "boar"}
-)
-SOLO_ONLY_MOBS: frozenset[str] = frozenset(
-    {"matted_wolf", "triboar", "dire_wolf"}
-)
-ALLOWED_MULTI_WAVE_5_6: frozenset[str] = frozenset(
-    {"dire_rat", "wolf", "great_wolf"}
-)
-ALLOWED_MULTI_WAVE_7_PLUS: frozenset[str] = frozenset(
-    {"dire_rat", "wolf", "great_wolf", "boar"}
 )
 
 
@@ -158,10 +180,26 @@ class wave_sim_result:
     max_trailing_rat_only_s: float
     max_trailing_single_type_s: float
     max_trailing_low_tier_only_s: float
+    max_single_type_lull_s: float
+    max_low_diversity_lull_s: float
     max_low_level_lane_gap_s: float
     min_concurrent_type_s: float
     min_triad_concurrency_s: float
     min_heavy_margin_s: float | None
+    min_wolf_coverage: float | None
+    max_wolf_gap_s: float
+    max_great_start_after_wolf_s: float | None
+    min_great_coverage: float | None
+    max_great_gap_s: float
+    min_great_wolf_count_ratio: float | None
+    max_boar_start_after_wolf_s: float | None
+    min_boar_coverage: float | None
+    max_boar_gap_s: float
+    min_matted_coverage: float | None
+    max_matted_gap_s: float
+    min_matted_spawned: int
+    min_triad_coverage_ratio: float | None
+    min_low_level_concurrent_ratio: float | None
     examples: list[str]
 
 
@@ -315,23 +353,14 @@ def validate_frozen_and_structure(
                         f"wave {wave_index}[{group_index}]: multi-mob group "
                         "not allowed before wave 5"
                     )
-                elif wave_index <= 6:
-                    if not set(mobs).issubset(ALLOWED_MULTI_WAVE_5_6):
-                        errors.append(
-                            f"wave {wave_index}[{group_index}]: mixed group "
-                            f"{mobs} not allowed on waves 5-6"
-                        )
                 else:
-                    if not set(mobs).issubset(ALLOWED_MULTI_WAVE_7_PLUS):
+                    low_level = low_level_mobs_for_wave(wave_index)
+                    if not set(mobs).issubset(low_level):
                         errors.append(
                             f"wave {wave_index}[{group_index}]: mixed group "
-                            f"{mobs} not allowed on waves 7+"
+                            f"{mobs} must use only the wave's low-level pool "
+                            f"({', '.join(sorted(low_level))})"
                         )
-            if set(mobs) & SOLO_ONLY_MOBS and len(mobs) > 1:
-                errors.append(
-                    f"wave {wave_index}[{group_index}]: high-tier mob must "
-                    f"stay in a solo group: {mobs}"
-                )
             if not group_interval_floor_ok(group):
                 interval = group["interval_ms"]
                 errors.append(
@@ -519,96 +548,103 @@ def wave_bounty_range(
     return low, high
 
 
-def validate_progression(
+def validate_bounty_caps(
     rounds: list[list[dict[str, Any]]],
     mobs: dict[str, Any],
     spawn_point_counts: list[int],
     errors: list[str],
 ) -> None:
-    """Checks per-unit progression, duration, and bounty pacing."""
-    max_spawn_points = max(spawn_point_counts)
-    for mob_id in sorted(INTERVAL_FLOORS_MS.keys()):
-        rows: list[tuple[int, float, float, float]] = []
-        for wave_number in range(3, WAVE_COUNT + 1):
-            wave = rounds[wave_number - 1]
-            groups = [
-                group
-                for group in wave
-                if "mobs" in group and group["mobs"] == [mob_id]
-            ]
-            if not groups:
-                continue
-            typical_size = sum(
-                (
-                    (group["count"]["min"] + group["count"]["max"]) / 2.0
-                    * (max_spawn_points if group_mode(group) == "each" else 1)
-                )
-                for group in groups
-            ) / len(groups)
-            typical_imin = sum(
-                group["interval_ms"]["min"] for group in groups
-            ) / len(groups)
-            typical_imax = sum(
-                group["interval_ms"]["max"] for group in groups
-            ) / len(groups)
-            rows.append(
-                (wave_number, typical_size, typical_imin, typical_imax)
-            )
-        if not rows:
-            continue
-        for prev, cur in zip(rows, rows[1:]):
-            prev_wave, prev_size, prev_imin, prev_imax = prev
-            wave, size, imin, imax = cur
-            if size < prev_size - 1e-9:
-                errors.append(
-                    f"progression {mob_id}: typical effective group size "
-                    f"drops from {prev_size:.1f} (W{prev_wave}) to "
-                    f"{size:.1f} (W{wave})"
-                )
-            if imin > prev_imin + 1e-9:
-                errors.append(
-                    f"progression {mob_id}: min interval rises from "
-                    f"{prev_imin:.0f}ms (W{prev_wave}) to {imin:.0f}ms (W{wave})"
-                )
-            if imax > prev_imax + 1e-9:
-                errors.append(
-                    f"progression {mob_id}: max interval rises from "
-                    f"{prev_imax:.0f}ms (W{prev_wave}) to {imax:.0f}ms (W{wave})"
-                )
-
-    durations: list[tuple[int, float]] = []
-    for wave_number in range(2, WAVE_COUNT + 1):
+    """Checks that waves 4+ reach the per-wave bounty cap in every roll."""
+    for wave_number in range(4, WAVE_COUNT + 1):
         wave = rounds[wave_number - 1]
-        durations.append((wave_number, wave_duration_ms(wave)))
-    for prev, cur in zip(durations, durations[1:]):
-        if cur[1] <= prev[1] + 1e-9:
-            errors.append(
-                f"pacing: wave {cur[0]} duration {cur[1] / 1000:.2f}s not "
-                f"longer than wave {prev[0]} ({prev[1] / 1000:.2f}s)"
+        for spawn_point_count in spawn_point_counts:
+            bounty_low, _bounty_high = wave_bounty_range(
+                wave, mobs, spawn_point_count
             )
+            if bounty_low + 1e-9 < BOUNTY_CAP:
+                errors.append(
+                    f"bounty cap ({spawn_point_count}pt): wave {wave_number} "
+                    f"minimum bounty {bounty_low:.0f} below cap "
+                    f"{BOUNTY_CAP:.0f}"
+                )
 
-    for spawn_point_count in spawn_point_counts:
-        bounties: list[tuple[int, float]] = []
-        for wave_number in range(2, WAVE_COUNT + 1):
-            wave = rounds[wave_number - 1]
-            bounties.append(
-                (
-                    wave_number,
-                    wave_bounty_mid(wave, mobs, spawn_point_count),
+
+def validate_low_level_variety(
+    rounds: list[list[dict[str, Any]]],
+    mobs: dict[str, Any],
+    errors: list[str],
+) -> None:
+    """Checks mixed low-level runs and toughness-scaled appearance variety."""
+    for wave_number in range(5, WAVE_COUNT + 1):
+        wave = rounds[wave_number - 1]
+        low_level = low_level_mobs_for_wave(wave_number)
+        groups = [
+            group
+            for group in wave
+            if isinstance(group, dict) and "mobs" in group
+        ]
+        mixed_participation: dict[str, int] = {
+            mob_id: 0 for mob_id in low_level
+        }
+        unique_signatures: dict[str, set[str]] = {
+            mob_id: set() for mob_id in low_level
+        }
+        for group in groups:
+            mobs_in_group = group["mobs"]
+            is_mixed = len(mobs_in_group) > 1
+            for mob_id in mobs_in_group:
+                if mob_id in unique_signatures:
+                    unique_signatures[mob_id].add(canonical_hash(group))
+                    if is_mixed:
+                        mixed_participation[mob_id] += 1
+        scores: dict[str, int] = {
+            mob_id: len(signatures)
+            for mob_id, signatures in unique_signatures.items()
+        }
+        for mob_id in sorted(low_level):
+            if scores[mob_id] == 0:
+                errors.append(
+                    f"low-level variety: wave {wave_number} missing "
+                    f"low-level mob '{mob_id}'"
                 )
+                continue
+            if scores[mob_id] < MIN_LOW_LEVEL_DISTINCT_GROUPS:
+                errors.append(
+                    f"low-level variety: wave {wave_number} mob '{mob_id}' "
+                    f"appears in only {scores[mob_id]} distinct group(s) "
+                    f"(need {MIN_LOW_LEVEL_DISTINCT_GROUPS})"
+                )
+            if mixed_participation[mob_id] < 1:
+                errors.append(
+                    f"low-level variety: wave {wave_number} low-level mob "
+                    f"'{mob_id}' never appears in a mixed-candidate group"
+                )
+        ordered = sorted(
+            (
+                mob_id
+                for mob_id in low_level
+                if scores[mob_id] > 0
+            ),
+            key=lambda mob_id: (
+                float(mobs.get(mob_id, {}).get("hp", 0)),
+                mob_id,
+            ),
+        )
+        for weaker, tougher in zip(ordered, ordered[1:]):
+            if scores[tougher] < scores[weaker]:
+                errors.append(
+                    f"low-level variety: wave {wave_number} tougher "
+                    f"'{tougher}' appears in {scores[tougher]} distinct "
+                    f"groups, fewer than weaker '{weaker}' "
+                    f"({scores[weaker]})"
+                )
+        mixed_groups = sum(1 for group in groups if len(group["mobs"]) > 1)
+        if mixed_groups < MIN_LOW_LEVEL_MIXED_GROUPS:
+            errors.append(
+                f"low-level variety: wave {wave_number} has only "
+                f"{mixed_groups} mixed-candidate group(s) "
+                f"(need {MIN_LOW_LEVEL_MIXED_GROUPS})"
             )
-        for prev, cur in zip(bounties, bounties[1:]):
-            if cur[1] < prev[1] - 1e-9:
-                errors.append(
-                    f"pacing ({spawn_point_count}pt): wave {cur[0]} median "
-                    f"bounty {cur[1]:.0f} below wave {prev[0]} ({prev[1]:.0f})"
-                )
-        for wave_number, bounty in bounties:
-            if wave_number >= 3 and bounty >= BOUNTY_CAP:
-                errors.append(
-                    f"pacing ({spawn_point_count}pt): wave {wave_number} median "
-                    f"bounty {bounty:.0f} reaches/exceeds cap {BOUNTY_CAP:.0f}"
-                )
 
 
 def merge_intervals(
@@ -819,6 +855,50 @@ def trailing_low_tier_only_seconds(
     return max(0.0, total_end - last_top_end)
 
 
+def max_low_diversity_lull_seconds(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    span_end_s: float,
+    min_types: int,
+) -> float:
+    """Returns the longest interior stretch with fewer than min_types alive."""
+    if span_end_s <= 1e-9:
+        return 0.0
+    by_type = merged_type_intervals(timed_entries, mob_lifetimes)
+    events: list[tuple[float, int]] = []
+    for intervals in by_type.values():
+        for start, end in intervals:
+            clipped_start = max(0.0, start)
+            clipped_end = min(span_end_s, end)
+            if clipped_end > clipped_start + 1e-9:
+                events.append((clipped_start, 1))
+                events.append((clipped_end, -1))
+    if not events:
+        return span_end_s
+    events.sort(key=lambda item: (item[0], item[1]))
+    active = 0
+    worst = 0.0
+    current = 0.0
+    previous = 0.0
+    index = 0
+    while index < len(events):
+        time = events[index][0]
+        if time > previous + 1e-9:
+            if active < min_types:
+                current += time - previous
+                worst = max(worst, current)
+            else:
+                current = 0.0
+        while index < len(events) and abs(events[index][0] - time) < 1e-9:
+            active += events[index][1]
+            index += 1
+        previous = max(previous, time)
+    if span_end_s > previous + 1e-9 and active < min_types:
+        current += span_end_s - previous
+        worst = max(worst, current)
+    return worst
+
+
 def max_low_level_lane_gap(
     timed_entries: list[dict[str, Any]],
     spawn_point_count: int,
@@ -843,6 +923,96 @@ def max_low_level_lane_gap(
         ):
             worst = max(worst, max(0.0, next_start - prev_end))
     return worst
+
+
+def alive_coverage_stats(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    mob_id: str,
+    span_end_s: float,
+) -> tuple[float, float, float | None]:
+    """Returns (coverage ratio, max alive gap, first spawn time) in [0, span]."""
+    if span_end_s <= 1e-9:
+        return 0.0, 0.0, None
+    starts = [
+        entry["start_s"]
+        for entry in timed_entries
+        if entry["enemy_id"] == mob_id
+    ]
+    first_start = min(starts) if starts else None
+    intervals: list[tuple[float, float]] = []
+    for entry in timed_entries:
+        if entry["enemy_id"] != mob_id:
+            continue
+        clipped_start = max(0.0, entry["start_s"])
+        clipped_end = min(
+            span_end_s,
+            entry["last_s"] + mob_lifetimes.get(mob_id, 0.0),
+        )
+        if clipped_end > clipped_start + 1e-9:
+            intervals.append((clipped_start, clipped_end))
+    merged = merge_intervals(intervals)
+    covered = sum(end - start for start, end in merged)
+    coverage = max(0.0, min(1.0, covered / span_end_s))
+    max_gap = 0.0
+    cursor = 0.0
+    for start, end in merged:
+        max_gap = max(max_gap, max(0.0, start - cursor))
+        cursor = max(cursor, end)
+    max_gap = max(max_gap, max(0.0, span_end_s - cursor))
+    return coverage, max_gap, first_start
+
+
+def concurrent_types_coverage_seconds(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    min_types: int,
+    allowed_mobs: frozenset[str],
+    span_end_s: float,
+) -> float:
+    """Returns seconds in [0, span] with at least min_types allowed mobs alive."""
+    if span_end_s <= 1e-9:
+        return 0.0
+    by_type = merged_type_intervals(
+        timed_entries, mob_lifetimes, allowed_mobs
+    )
+    events: list[tuple[float, int]] = []
+    for intervals in by_type.values():
+        for start, end in intervals:
+            clipped_start = max(0.0, start)
+            clipped_end = min(span_end_s, end)
+            if clipped_end > clipped_start + 1e-9:
+                events.append((clipped_start, 1))
+                events.append((clipped_end, -1))
+    if not events:
+        return 0.0
+    events.sort(key=lambda item: (item[0], item[1]))
+    active = 0
+    total = 0.0
+    previous = 0.0
+    index = 0
+    while index < len(events):
+        time = events[index][0]
+        if time > previous and active >= min_types:
+            total += min(time, span_end_s) - previous
+        while index < len(events) and abs(events[index][0] - time) < 1e-9:
+            active += events[index][1]
+            index += 1
+        previous = time
+    if span_end_s > previous and active >= min_types:
+        total += span_end_s - previous
+    return total
+
+
+def spawned_count_for_mob(
+    timed_entries: list[dict[str, Any]], mob_id: str
+) -> int:
+    """Returns total spawned count for one mob across all sampled entries."""
+    return sum(
+        int(entry["count"])
+        for entry in timed_entries
+        if entry["enemy_id"] == mob_id
+    )
 
 
 def expand_group_sample(
@@ -885,10 +1055,26 @@ def simulate_wave(
     max_trailing_rat_only_s = 0.0
     max_trailing_single_type_s = 0.0
     max_trailing_low_tier_only_s = 0.0
+    max_single_type_lull_s = 0.0
+    max_low_diversity_lull_s = 0.0
     max_low_level_lane_gap_s = 0.0
     min_concurrent_type_s: float | None = None
     min_triad_concurrency_s: float | None = None
     min_heavy_margin_s: float | None = None
+    min_wolf_coverage: float | None = None
+    max_wolf_gap_s = 0.0
+    max_great_start_after_wolf_s: float | None = None
+    min_great_coverage: float | None = None
+    max_great_gap_s = 0.0
+    min_great_wolf_count_ratio: float | None = None
+    max_boar_start_after_wolf_s: float | None = None
+    min_boar_coverage: float | None = None
+    max_boar_gap_s = 0.0
+    min_matted_coverage: float | None = None
+    max_matted_gap_s = 0.0
+    min_matted_spawned: int | None = None
+    min_triad_coverage_ratio: float | None = None
+    min_low_level_concurrent_ratio: float | None = None
     examples: list[str] = []
 
     plan_groups = [group for group in wave if "mobs" in group]
@@ -1029,6 +1215,18 @@ def simulate_wave(
             max_trailing_low_tier_only_s,
             trailing_low_tier_only_seconds(timed_entries, lifetimes, top_tier),
         )
+        max_single_type_lull_s = max(
+            max_single_type_lull_s,
+            max_low_diversity_lull_seconds(
+                timed_entries, lifetimes, total_end, 2
+            ),
+        )
+        max_low_diversity_lull_s = max(
+            max_low_diversity_lull_s,
+            max_low_diversity_lull_seconds(
+                timed_entries, lifetimes, total_end, 3
+            ),
+        )
         max_low_level_lane_gap_s = max(
             max_low_level_lane_gap_s,
             max_low_level_lane_gap(
@@ -1068,6 +1266,111 @@ def simulate_wave(
                 margin
                 if min_heavy_margin_s is None
                 else min(min_heavy_margin_s, margin)
+            )
+
+        # Track coverage / overlap metrics within the wave spawn span.
+        span_end_s = total_end
+        if span_end_s > 1e-9:
+            wolf_cov, wolf_gap, first_wolf = alive_coverage_stats(
+                timed_entries, lifetimes, "wolf", span_end_s
+            )
+            great_cov, great_gap, first_great = alive_coverage_stats(
+                timed_entries, lifetimes, "great_wolf", span_end_s
+            )
+            boar_cov, boar_gap, first_boar = alive_coverage_stats(
+                timed_entries, lifetimes, "boar", span_end_s
+            )
+            matted_cov, matted_gap, _first_matted = alive_coverage_stats(
+                timed_entries, lifetimes, "matted_wolf", span_end_s
+            )
+            if first_wolf is not None:
+                min_wolf_coverage = (
+                    wolf_cov
+                    if min_wolf_coverage is None
+                    else min(min_wolf_coverage, wolf_cov)
+                )
+                max_wolf_gap_s = max(max_wolf_gap_s, wolf_gap)
+                if first_great is not None:
+                    delay = max(0.0, first_great - first_wolf)
+                    max_great_start_after_wolf_s = (
+                        delay
+                        if max_great_start_after_wolf_s is None
+                        else max(max_great_start_after_wolf_s, delay)
+                    )
+                    min_great_coverage = (
+                        great_cov
+                        if min_great_coverage is None
+                        else min(min_great_coverage, great_cov)
+                    )
+                    max_great_gap_s = max(max_great_gap_s, great_gap)
+                    spawned_wolf = spawned_count_for_mob(
+                        timed_entries, "wolf"
+                    )
+                    spawned_great = spawned_count_for_mob(
+                        timed_entries, "great_wolf"
+                    )
+                    if spawned_wolf > 0:
+                        ratio = spawned_great / spawned_wolf
+                        min_great_wolf_count_ratio = (
+                            ratio
+                            if min_great_wolf_count_ratio is None
+                            else min(min_great_wolf_count_ratio, ratio)
+                        )
+                if first_boar is not None:
+                    delay = max(0.0, first_boar - first_wolf)
+                    max_boar_start_after_wolf_s = (
+                        delay
+                        if max_boar_start_after_wolf_s is None
+                        else max(max_boar_start_after_wolf_s, delay)
+                    )
+                    min_boar_coverage = (
+                        boar_cov
+                        if min_boar_coverage is None
+                        else min(min_boar_coverage, boar_cov)
+                    )
+                    max_boar_gap_s = max(max_boar_gap_s, boar_gap)
+                if _first_matted is not None:
+                    min_matted_coverage = (
+                        matted_cov
+                        if min_matted_coverage is None
+                        else min(min_matted_coverage, matted_cov)
+                    )
+                    max_matted_gap_s = max(max_matted_gap_s, matted_gap)
+            sample_matted = spawned_count_for_mob(timed_entries, "matted_wolf")
+            min_matted_spawned = (
+                sample_matted
+                if min_matted_spawned is None
+                else min(min_matted_spawned, sample_matted)
+            )
+            triad_ratio = (
+                concurrent_types_coverage_seconds(
+                    timed_entries,
+                    lifetimes,
+                    len(TRIAD_CONCURRENCY_MOBS),
+                    TRIAD_CONCURRENCY_MOBS,
+                    span_end_s,
+                )
+                / span_end_s
+            )
+            min_triad_coverage_ratio = (
+                triad_ratio
+                if min_triad_coverage_ratio is None
+                else min(min_triad_coverage_ratio, triad_ratio)
+            )
+            low_ratio = (
+                concurrent_types_coverage_seconds(
+                    timed_entries,
+                    lifetimes,
+                    MIN_LOW_LEVEL_CONCURRENT_TYPES,
+                    low_level,
+                    span_end_s,
+                )
+                / span_end_s
+            )
+            min_low_level_concurrent_ratio = (
+                low_ratio
+                if min_low_level_concurrent_ratio is None
+                else min(min_low_level_concurrent_ratio, low_ratio)
             )
 
         # Alive interval indexes per mob and per low-level spawn point.
@@ -1137,6 +1440,7 @@ def simulate_wave(
             events.sort(key=lambda item: (item[0], item[1]))
             top_alive = 0
             non_top_alive = 0
+            sample_top_only = 0.0
             previous_time = events[0][0]
             index = 0
             while index < len(events):
@@ -1146,7 +1450,7 @@ def simulate_wave(
                     and top_alive > 0
                     and non_top_alive == 0
                 ):
-                    top_tier_only_seconds += time - previous_time
+                    sample_top_only += time - previous_time
                 while (
                     index < len(events)
                     and abs(events[index][0] - time) < 1e-9
@@ -1158,6 +1462,9 @@ def simulate_wave(
                         non_top_alive = max(0, non_top_alive + delta)
                     index += 1
                 previous_time = time
+            top_tier_only_seconds = max(
+                top_tier_only_seconds, sample_top_only
+            )
 
     return wave_sim_result(
         support_failures=support_failures,
@@ -1171,6 +1478,8 @@ def simulate_wave(
         max_trailing_rat_only_s=max_trailing_rat_only_s,
         max_trailing_single_type_s=max_trailing_single_type_s,
         max_trailing_low_tier_only_s=max_trailing_low_tier_only_s,
+        max_single_type_lull_s=max_single_type_lull_s,
+        max_low_diversity_lull_s=max_low_diversity_lull_s,
         max_low_level_lane_gap_s=max_low_level_lane_gap_s,
         min_concurrent_type_s=(
             min_concurrent_type_s if min_concurrent_type_s is not None else 0.0
@@ -1181,6 +1490,22 @@ def simulate_wave(
             else 0.0
         ),
         min_heavy_margin_s=min_heavy_margin_s,
+        min_wolf_coverage=min_wolf_coverage,
+        max_wolf_gap_s=max_wolf_gap_s,
+        max_great_start_after_wolf_s=max_great_start_after_wolf_s,
+        min_great_coverage=min_great_coverage,
+        max_great_gap_s=max_great_gap_s,
+        min_great_wolf_count_ratio=min_great_wolf_count_ratio,
+        max_boar_start_after_wolf_s=max_boar_start_after_wolf_s,
+        min_boar_coverage=min_boar_coverage,
+        max_boar_gap_s=max_boar_gap_s,
+        min_matted_coverage=min_matted_coverage,
+        max_matted_gap_s=max_matted_gap_s,
+        min_matted_spawned=(
+            min_matted_spawned if min_matted_spawned is not None else 0
+        ),
+        min_triad_coverage_ratio=min_triad_coverage_ratio,
+        min_low_level_concurrent_ratio=min_low_level_concurrent_ratio,
         examples=examples,
     )
 
@@ -1210,7 +1535,8 @@ def run_checks(
     validate_frozen_and_structure(rounds, set(mobs.keys()), errors)
     validate_wave_introductions(rounds, errors)
     validate_spawn_point_modes(rounds, errors)
-    validate_progression(rounds, mobs, spawn_point_counts, errors)
+    validate_bounty_caps(rounds, mobs, spawn_point_counts, errors)
+    validate_low_level_variety(rounds, mobs, errors)
 
     wave_rows: dict[int, list[dict[str, Any]]] = {}
     for spawn_point_count in spawn_point_counts:
@@ -1248,134 +1574,339 @@ def run_checks(
                 "trail_s": 0.0,
                 "tail1_s": 0.0,
                 "tail_low_s": 0.0,
+                "single_lull_s": 0.0,
+                "lowdiv_lull_s": 0.0,
                 "ll_gap_s": 0.0,
                 "conc_s": 0.0,
                 "triad_s": 0.0,
+                "triad_pct": 0.0,
+                "llvar_pct": 0.0,
+                "wolf_cov": 0.0,
+                "wolf_gap": 0.0,
+                "great_cov": 0.0,
+                "great_gap": 0.0,
+                "great_ratio": 0.0,
+                "great_delay": 0.0,
+                "boar_cov": 0.0,
+                "boar_gap": 0.0,
+                "boar_delay": 0.0,
+                "matted_cov": 0.0,
+                "matted_gap": 0.0,
+                "matted_spawned": 0,
                 "heavy_margin_s": 0.0,
                 "support_failures": 0,
                 "low_failures": 0,
                 "top_only_s": 0.0,
                 "allocator_failures": 0,
             }
-            if wave_number >= 5:
+            if wave_number >= 3:
                 sim = simulate_wave(
                     wave, mobs, spawn_point_count, samples, wave_number
                 )
-                row.update(
-                    {
-                        "gap_s": sim.max_gap_s,
-                        "first_start_s": sim.max_first_start_s,
-                        "first_nonrat_s": sim.max_first_nonrat_s,
-                        "rat_only_s": sim.max_rat_only_s,
-                        "trail_s": sim.max_trailing_rat_only_s,
-                        "tail1_s": sim.max_trailing_single_type_s,
-                        "tail_low_s": sim.max_trailing_low_tier_only_s,
-                        "ll_gap_s": sim.max_low_level_lane_gap_s,
-                        "conc_s": sim.min_concurrent_type_s,
-                        "triad_s": sim.min_triad_concurrency_s,
-                        "heavy_margin_s": (
-                            sim.min_heavy_margin_s
-                            if sim.min_heavy_margin_s is not None
-                            else 0.0
-                        ),
-                        "support_failures": sim.support_failures,
-                        "low_failures": sim.low_level_failures,
-                        "top_only_s": sim.top_tier_only_seconds,
-                        "allocator_failures": sim.allocator_balance_failures,
-                    }
-                )
+                row["rat_only_s"] = sim.max_rat_only_s
+                row["trail_s"] = sim.max_trailing_rat_only_s
+                row["single_lull_s"] = sim.max_single_type_lull_s
+                row["lowdiv_lull_s"] = sim.max_low_diversity_lull_s
+                if wave_number >= 4:
+                    row.update(
+                        {
+                            "gap_s": sim.max_gap_s,
+                            "first_start_s": sim.max_first_start_s,
+                            "first_nonrat_s": sim.max_first_nonrat_s,
+                            "tail1_s": sim.max_trailing_single_type_s,
+                            "tail_low_s": sim.max_trailing_low_tier_only_s,
+                            "ll_gap_s": sim.max_low_level_lane_gap_s,
+                            "conc_s": sim.min_concurrent_type_s,
+                            "triad_s": sim.min_triad_concurrency_s,
+                            "triad_pct": (
+                                (sim.min_triad_coverage_ratio or 0.0) * 100.0
+                            ),
+                            "llvar_pct": (
+                                (sim.min_low_level_concurrent_ratio or 0.0)
+                                * 100.0
+                            ),
+                            "wolf_cov": (
+                                (sim.min_wolf_coverage or 0.0) * 100.0
+                            ),
+                            "wolf_gap": sim.max_wolf_gap_s,
+                            "great_cov": (
+                                (sim.min_great_coverage or 0.0) * 100.0
+                            ),
+                            "great_gap": sim.max_great_gap_s,
+                            "great_ratio": (
+                                (sim.min_great_wolf_count_ratio or 0.0)
+                                * 100.0
+                            ),
+                            "great_delay": (
+                                sim.max_great_start_after_wolf_s or 0.0
+                            ),
+                            "boar_cov": (
+                                (sim.min_boar_coverage or 0.0) * 100.0
+                            ),
+                            "boar_gap": sim.max_boar_gap_s,
+                            "boar_delay": (
+                                sim.max_boar_start_after_wolf_s or 0.0
+                            ),
+                            "matted_cov": (
+                                (sim.min_matted_coverage or 0.0) * 100.0
+                            ),
+                            "matted_gap": sim.max_matted_gap_s,
+                            "matted_spawned": sim.min_matted_spawned,
+                            "heavy_margin_s": (
+                                sim.min_heavy_margin_s
+                                if sim.min_heavy_margin_s is not None
+                                else 0.0
+                            ),
+                            "support_failures": sim.support_failures,
+                            "low_failures": sim.low_level_failures,
+                            "top_only_s": sim.top_tier_only_seconds,
+                            "allocator_failures": (
+                                sim.allocator_balance_failures
+                            ),
+                        }
+                    )
                 prefix = f"spawn_points={spawn_point_count} wave {wave_number}"
-                if sim.support_failures:
-                    errors.append(
-                        f"{prefix}: {sim.support_failures} heavy spawns "
-                        f"missing composite support (e.g. {sim.examples[0] if sim.examples else 'n/a'})"
-                    )
-                if spawn_point_count >= 2 and sim.low_level_failures:
-                    errors.append(
-                        f"{prefix}: {sim.low_level_failures} heavy spawns "
-                        "with fewer than 2 low-level streams on distinct "
-                        "spawn points"
-                    )
-                if sim.top_tier_only_seconds > 1e-6:
-                    errors.append(
-                        f"{prefix}: {sim.top_tier_only_seconds:.2f}s of "
-                        "top-tier-only board time"
-                    )
-                if sim.allocator_balance_failures:
-                    errors.append(
-                        f"{prefix}: {sim.allocator_balance_failures} samples "
-                        "violated spawn-point use balance"
-                    )
-                if sim.max_first_start_s > MAX_FIRST_START_S:
-                    errors.append(
-                        f"{prefix}: wave starts at {sim.max_first_start_s:.2f}s "
-                        f"(> {MAX_FIRST_START_S:.1f}s)"
-                    )
-                if sim.max_gap_s > MAX_SPAWN_GAP_S:
-                    errors.append(
-                        f"{prefix}: max spawn-free gap {sim.max_gap_s:.2f}s "
-                        f"(> {MAX_SPAWN_GAP_S:.1f}s)"
-                    )
-                if sim.max_first_nonrat_s > MAX_FIRST_NONRAT_S:
-                    errors.append(
-                        f"{prefix}: first non-rat spawn at "
-                        f"{sim.max_first_nonrat_s:.2f}s "
-                        f"(> {MAX_FIRST_NONRAT_S:.1f}s)"
-                    )
-                if sim.max_rat_only_s > MAX_RAT_ONLY_S:
-                    errors.append(
-                        f"{prefix}: rat-only stretch {sim.max_rat_only_s:.2f}s "
-                        f"(> {MAX_RAT_ONLY_S:.1f}s)"
-                    )
+                # Wave 3 keeps its existing composition; only its trailing
+                # rat spawn run is checked.
                 if sim.max_trailing_rat_only_s > MAX_TRAILING_RAT_ONLY_S:
                     errors.append(
-                        f"{prefix}: trailing rat-only stretch "
+                        f"{prefix}: trailing rat-only spawn stretch "
                         f"{sim.max_trailing_rat_only_s:.2f}s "
                         f"(> {MAX_TRAILING_RAT_ONLY_S:.1f}s)"
                     )
-                if sim.max_trailing_single_type_s > MAX_TRAILING_SINGLE_TYPE_S:
+                if sim.max_single_type_lull_s > MAX_SINGLE_TYPE_LULL_S:
                     errors.append(
-                        f"{prefix}: trailing single-type tail "
-                        f"{sim.max_trailing_single_type_s:.2f}s "
-                        f"(> {MAX_TRAILING_SINGLE_TYPE_S:.1f}s)"
+                        f"{prefix}: single-type lull "
+                        f"{sim.max_single_type_lull_s:.2f}s "
+                        f"(> {MAX_SINGLE_TYPE_LULL_S:.1f}s)"
                     )
                 if (
-                    sim.max_trailing_low_tier_only_s
-                    > MAX_TRAILING_LOW_TIER_ONLY_S
+                    sim.max_low_diversity_lull_s
+                    > MAX_LOW_DIVERSITY_LULL_S
                 ):
                     errors.append(
-                        f"{prefix}: trailing low-tier-only tail "
-                        f"{sim.max_trailing_low_tier_only_s:.2f}s "
-                        f"(> {MAX_TRAILING_LOW_TIER_ONLY_S:.1f}s)"
+                        f"{prefix}: low-diversity lull (<3 alive types) "
+                        f"{sim.max_low_diversity_lull_s:.2f}s "
+                        f"(> {MAX_LOW_DIVERSITY_LULL_S:.1f}s)"
                     )
-                if sim.max_low_level_lane_gap_s > MAX_LOW_LEVEL_LANE_GAP_S:
-                    errors.append(
-                        f"{prefix}: low-level spawn lane gap "
-                        f"{sim.max_low_level_lane_gap_s:.2f}s "
-                        f"(> {MAX_LOW_LEVEL_LANE_GAP_S:.1f}s)"
+                if wave_number >= 4:
+                    if sim.support_failures:
+                        errors.append(
+                            f"{prefix}: {sim.support_failures} heavy spawns "
+                            f"missing composite support (e.g. {sim.examples[0] if sim.examples else 'n/a'})"
+                        )
+                    if spawn_point_count >= 2 and sim.low_level_failures:
+                        errors.append(
+                            f"{prefix}: {sim.low_level_failures} heavy spawns "
+                            "with fewer than 2 low-level streams on distinct "
+                            "spawn points"
+                        )
+                    if sim.top_tier_only_seconds > 1e-6:
+                        errors.append(
+                            f"{prefix}: {sim.top_tier_only_seconds:.2f}s of "
+                            "top-tier-only board time"
+                        )
+                    if sim.allocator_balance_failures:
+                        errors.append(
+                            f"{prefix}: {sim.allocator_balance_failures} "
+                            "samples violated spawn-point use balance"
+                        )
+                    if sim.max_first_start_s > MAX_FIRST_START_S:
+                        errors.append(
+                            f"{prefix}: wave starts at "
+                            f"{sim.max_first_start_s:.2f}s "
+                            f"(> {MAX_FIRST_START_S:.1f}s)"
+                        )
+                    if sim.max_gap_s > MAX_SPAWN_GAP_S:
+                        errors.append(
+                            f"{prefix}: max spawn-free gap "
+                            f"{sim.max_gap_s:.2f}s "
+                            f"(> {MAX_SPAWN_GAP_S:.1f}s)"
+                        )
+                    if sim.max_first_nonrat_s > MAX_FIRST_NONRAT_S:
+                        errors.append(
+                            f"{prefix}: first non-rat spawn at "
+                            f"{sim.max_first_nonrat_s:.2f}s "
+                            f"(> {MAX_FIRST_NONRAT_S:.1f}s)"
+                        )
+                    if sim.max_rat_only_s > MAX_RAT_ONLY_S:
+                        errors.append(
+                            f"{prefix}: rat-only stretch "
+                            f"{sim.max_rat_only_s:.2f}s "
+                            f"(> {MAX_RAT_ONLY_S:.1f}s)"
+                        )
+                    if (
+                        sim.max_trailing_single_type_s
+                        > MAX_TRAILING_SINGLE_TYPE_S
+                    ):
+                        errors.append(
+                            f"{prefix}: trailing single-type tail "
+                            f"{sim.max_trailing_single_type_s:.2f}s "
+                            f"(> {MAX_TRAILING_SINGLE_TYPE_S:.1f}s)"
+                        )
+                    if (
+                        sim.max_trailing_low_tier_only_s
+                        > MAX_TRAILING_LOW_TIER_ONLY_S
+                    ):
+                        errors.append(
+                            f"{prefix}: trailing low-tier-only tail "
+                            f"{sim.max_trailing_low_tier_only_s:.2f}s "
+                            f"(> {MAX_TRAILING_LOW_TIER_ONLY_S:.1f}s)"
+                        )
+                    if (
+                        sim.max_low_level_lane_gap_s
+                        > MAX_LOW_LEVEL_LANE_GAP_S
+                    ):
+                        errors.append(
+                            f"{prefix}: low-level spawn lane gap "
+                            f"{sim.max_low_level_lane_gap_s:.2f}s "
+                            f"(> {MAX_LOW_LEVEL_LANE_GAP_S:.1f}s)"
+                        )
+                    if sim.min_concurrent_type_s < MIN_CONCURRENT_TYPE_S:
+                        errors.append(
+                            f"{prefix}: minimum time with "
+                            f"{MIN_CONCURRENT_TYPES} concurrent mob types "
+                            f"{sim.min_concurrent_type_s:.2f}s "
+                            f"(< {MIN_CONCURRENT_TYPE_S:.1f}s)"
+                        )
+                    if sim.min_triad_concurrency_s < MIN_TRIAD_CONCURRENCY_S:
+                        errors.append(
+                            f"{prefix}: minimum wolf/great_wolf/boar overlap "
+                            f"{sim.min_triad_concurrency_s:.2f}s "
+                            f"(< {MIN_TRIAD_CONCURRENCY_S:.1f}s)"
+                        )
+                    if (
+                        sim.min_heavy_margin_s is not None
+                        and sim.min_heavy_margin_s < MIN_HEAVY_MARGIN_S
+                    ):
+                        errors.append(
+                            f"{prefix}: last heavy spawn margin "
+                            f"{sim.min_heavy_margin_s:.2f}s "
+                            f"(< {MIN_HEAVY_MARGIN_S:.1f}s)"
+                        )
+                if wave_number >= 5:
+                    if (
+                        sim.min_wolf_coverage is None
+                        or sim.min_wolf_coverage < MIN_WOLF_COVERAGE
+                    ):
+                        errors.append(
+                            f"{prefix}: wolf alive coverage "
+                            f"{(sim.min_wolf_coverage or 0.0) * 100:.1f}% "
+                            f"(< {MIN_WOLF_COVERAGE * 100:.0f}%)"
+                        )
+                    if sim.max_wolf_gap_s > MAX_WOLF_GAP_S:
+                        errors.append(
+                            f"{prefix}: max wolf alive gap "
+                            f"{sim.max_wolf_gap_s:.2f}s "
+                            f"(> {MAX_WOLF_GAP_S:.1f}s)"
+                        )
+                    if (
+                        sim.min_great_coverage is None
+                        or sim.min_great_coverage < MIN_GREAT_WOLF_COVERAGE
+                    ):
+                        errors.append(
+                            f"{prefix}: great-wolf alive coverage "
+                            f"{(sim.min_great_coverage or 0.0) * 100:.1f}% "
+                            f"(< {MIN_GREAT_WOLF_COVERAGE * 100:.0f}%)"
+                        )
+                    if sim.max_great_gap_s > MAX_GREAT_WOLF_GAP_S:
+                        errors.append(
+                            f"{prefix}: max great-wolf alive gap "
+                            f"{sim.max_great_gap_s:.2f}s "
+                            f"(> {MAX_GREAT_WOLF_GAP_S:.1f}s)"
+                        )
+                    if (
+                        sim.max_great_start_after_wolf_s is None
+                        or sim.max_great_start_after_wolf_s
+                        > MAX_GREAT_START_AFTER_WOLF_S
+                    ):
+                        errors.append(
+                            f"{prefix}: great-wolf starts "
+                            f"{sim.max_great_start_after_wolf_s or 0.0:.2f}s "
+                            f"after first wolf "
+                            f"(> {MAX_GREAT_START_AFTER_WOLF_S:.1f}s)"
+                        )
+                    if (
+                        sim.min_great_wolf_count_ratio is None
+                        or sim.min_great_wolf_count_ratio
+                        < MIN_GREAT_WOLF_COUNT_RATIO
+                    ):
+                        errors.append(
+                            f"{prefix}: great-wolf/wolf spawned-count ratio "
+                            f"{(sim.min_great_wolf_count_ratio or 0.0) * 100:.0f}% "
+                            f"(< {MIN_GREAT_WOLF_COUNT_RATIO * 100:.0f}%)"
+                        )
+                    if (
+                        sim.min_boar_coverage is None
+                        or sim.min_boar_coverage < MIN_BOAR_COVERAGE
+                    ):
+                        errors.append(
+                            f"{prefix}: boar alive coverage "
+                            f"{(sim.min_boar_coverage or 0.0) * 100:.1f}% "
+                            f"(< {MIN_BOAR_COVERAGE * 100:.0f}%)"
+                        )
+                    if sim.max_boar_gap_s > MAX_BOAR_GAP_S:
+                        errors.append(
+                            f"{prefix}: max boar alive gap "
+                            f"{sim.max_boar_gap_s:.2f}s "
+                            f"(> {MAX_BOAR_GAP_S:.1f}s)"
+                        )
+                    if (
+                        sim.max_boar_start_after_wolf_s is None
+                        or sim.max_boar_start_after_wolf_s
+                        > MAX_BOAR_START_AFTER_WOLF_S
+                    ):
+                        errors.append(
+                            f"{prefix}: boar starts "
+                            f"{sim.max_boar_start_after_wolf_s or 0.0:.2f}s "
+                            f"after first wolf "
+                            f"(> {MAX_BOAR_START_AFTER_WOLF_S:.1f}s)"
+                        )
+                    if (
+                        sim.min_triad_coverage_ratio is None
+                        or sim.min_triad_coverage_ratio
+                        < MIN_TRIAD_COVERAGE_RATIO
+                    ):
+                        errors.append(
+                            f"{prefix}: wolf/great_wolf/boar triad coverage "
+                            f"{(sim.min_triad_coverage_ratio or 0.0) * 100:.1f}% "
+                            f"(< {MIN_TRIAD_COVERAGE_RATIO * 100:.0f}%)"
+                        )
+                    if (
+                        sim.min_low_level_concurrent_ratio is None
+                        or sim.min_low_level_concurrent_ratio
+                        < MIN_LOW_LEVEL_CONCURRENT_RATIO
+                    ):
+                        errors.append(
+                            f"{prefix}: low-level concurrent-type coverage "
+                            f"{(sim.min_low_level_concurrent_ratio or 0.0) * 100:.1f}% "
+                            f"(< {MIN_LOW_LEVEL_CONCURRENT_RATIO * 100:.0f}%)"
+                        )
+                if wave_number >= 8:
+                    if (
+                        sim.min_matted_coverage is None
+                        or sim.min_matted_coverage < MIN_MATTED_COVERAGE
+                    ):
+                        errors.append(
+                            f"{prefix}: matted-wolf alive coverage "
+                            f"{(sim.min_matted_coverage or 0.0) * 100:.1f}% "
+                            f"(< {MIN_MATTED_COVERAGE * 100:.0f}%)"
+                        )
+                    if sim.max_matted_gap_s > MAX_MATTED_GAP_S:
+                        errors.append(
+                            f"{prefix}: max matted-wolf alive gap "
+                            f"{sim.max_matted_gap_s:.2f}s "
+                            f"(> {MAX_MATTED_GAP_S:.1f}s)"
+                        )
+                    required_matted = MIN_MATTED_SPAWNED_BY_POINTS.get(
+                        spawn_point_count, 50
                     )
-                if sim.min_concurrent_type_s < MIN_CONCURRENT_TYPE_S:
-                    errors.append(
-                        f"{prefix}: minimum time with "
-                        f"{MIN_CONCURRENT_TYPES} concurrent mob types "
-                        f"{sim.min_concurrent_type_s:.2f}s "
-                        f"(< {MIN_CONCURRENT_TYPE_S:.1f}s)"
-                    )
-                if sim.min_triad_concurrency_s < MIN_TRIAD_CONCURRENCY_S:
-                    errors.append(
-                        f"{prefix}: minimum wolf/great_wolf/boar overlap "
-                        f"{sim.min_triad_concurrency_s:.2f}s "
-                        f"(< {MIN_TRIAD_CONCURRENCY_S:.1f}s)"
-                    )
-                if (
-                    sim.min_heavy_margin_s is not None
-                    and sim.min_heavy_margin_s < MIN_HEAVY_MARGIN_S
-                ):
-                    errors.append(
-                        f"{prefix}: last heavy spawn margin "
-                        f"{sim.min_heavy_margin_s:.2f}s "
-                        f"(< {MIN_HEAVY_MARGIN_S:.1f}s)"
-                    )
+                    if sim.min_matted_spawned < required_matted:
+                        errors.append(
+                            f"{prefix}: matted-wolf spawned count "
+                            f"{sim.min_matted_spawned} "
+                            f"(< {required_matted})"
+                        )
             rows.append(row)
         wave_rows[spawn_point_count] = rows
 
@@ -1396,9 +1927,15 @@ def print_report(report: check_report, samples: int) -> None:
     )
     header = (
         f"{'Wave':>4} {'Grps':>4} {'Entries':>7} {'Count':>9} {'Dur':>7} "
-        f"{'Bounty':>8} {'Gap':>5} {'1stNR':>6} {'RatOnly':>7} {'Trail':>5} "
-        f"{'Tail1':>5} {'TLow':>5} {'LLGap':>5} {'Conc':>5} {'Triad':>5} "
+        f"{'BountyMin':>9} {'Gap':>5} {'1stNR':>6} {'RatOnly':>7} {'Trail':>5} "
+        f"{'Tail1':>5} {'TLow':>5} {'Lull1':>5} {'Lull3':>5} "
+        f"{'LLGap':>5} {'Conc':>5} {'Triad':>5} "
         f"{'HMarg':>6} {'Sup':>4} {'Low':>4} {'TopOnly':>7}"
+    )
+    track_header = (
+        f"{'Wave':>4} {'Wolf%':>6} {'Wgap':>5} {'Great%':>6} {'Ggap':>5} "
+        f"{'G/W%':>5} {'GDel':>5} {'Boar%':>6} {'Bgap':>5} {'BDel':>5} "
+        f"{'Triad%':>6} {'LL3%':>5} {'Matt%':>6} {'Mgap':>5} {'MattN':>5}"
     )
     for spawn_point_count in report.spawn_point_counts:
         print(f"\n--- spawn points: {spawn_point_count} ---")
@@ -1408,23 +1945,46 @@ def print_report(report: check_report, samples: int) -> None:
             print(
                 f"{row['wave']:>4} {row['groups']:>4} {row['entries']:>7} "
                 f"{row['count_lo']:>4}-{row['count_hi']:<4} "
-                f"{row['duration_s']:>6.1f}s {row['bounty_mid']:>8.0f} "
+                f"{row['duration_s']:>6.1f}s {row['bounty_low']:>9.0f} "
                 f"{row['gap_s']:>5.1f} {row['first_nonrat_s']:>6.1f} "
                 f"{row['rat_only_s']:>7.1f} {row['trail_s']:>5.1f} "
                 f"{row['tail1_s']:>5.1f} {row['tail_low_s']:>5.1f} "
+                f"{row['single_lull_s']:>5.1f} {row['lowdiv_lull_s']:>5.1f} "
                 f"{row['ll_gap_s']:>5.1f} {row['conc_s']:>5.1f} "
                 f"{row['triad_s']:>5.1f} "
                 f"{row['heavy_margin_s']:>6.1f} "
                 f"{row['support_failures']:>4} {row['low_failures']:>4} "
                 f"{row['top_only_s']:>7.2f}"
             )
+        print(f"\n--- tracks (spawn points: {spawn_point_count}) ---")
+        print(track_header)
+        print("-" * len(track_header))
+        for row in report.wave_rows[spawn_point_count]:
+            print(
+                f"{row['wave']:>4} {row['wolf_cov']:>6.1f} "
+                f"{row['wolf_gap']:>5.1f} {row['great_cov']:>6.1f} "
+                f"{row['great_gap']:>5.1f} {row['great_ratio']:>5.0f} "
+                f"{row['great_delay']:>5.1f} {row['boar_cov']:>6.1f} "
+                f"{row['boar_gap']:>5.1f} {row['boar_delay']:>5.1f} "
+                f"{row['triad_pct']:>6.1f} {row['llvar_pct']:>5.1f} "
+                f"{row['matted_cov']:>6.1f} {row['matted_gap']:>5.1f} "
+                f"{row['matted_spawned']:>5}"
+            )
     print(
-        "\nSup = composite support failures, Low = low-level lane "
-        "concurrency failures, TopOnly = top-tier-only board seconds, "
-        "Conc = min time with >=4 concurrent mob types, Triad = min "
-        "wolf/great_wolf/boar overlap, Tail1/TLow = worst trailing "
-        "single-type/low-tier-only seconds, LLGap = worst low-level lane "
-        "spawn gap"
+        "\nBountyMin = conservative minimum nominal bounty; Sup = composite "
+        "support failures, Low = low-level lane concurrency failures, "
+        "TopOnly = max top-tier-only board seconds, Conc = min time with >=4 "
+        "concurrent mob types, Triad = min wolf/great_wolf/boar overlap, "
+        "Tail1/TLow = worst trailing single-type/low-tier-only seconds, "
+        "LLGap = worst low-level lane spawn gap"
+    )
+    print(
+        "Tracks: Wolf/Great/Boar/Matt% = worst effective-alive coverage of "
+        "the wave spawn span, gap = worst alive gap, G/W% = worst "
+        "great-wolf/wolf spawned-count ratio, GDel/BDel = worst start delay "
+        "after first wolf, Triad% = wolf+great_wolf+boar overlap coverage, "
+        "LL3% = >=3 concurrent low-level types coverage, MattN = minimum "
+        "spawned matted wolves"
     )
     if report.errors:
         print(f"\nFAILED ({len(report.errors)} issue(s)):", file=sys.stderr)

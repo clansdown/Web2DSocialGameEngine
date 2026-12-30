@@ -58,10 +58,9 @@ file carries only metadata and zero reward overrides.
 
 `wave_templates.json` is authoritative: the server has no internal TD mob
 fallback. Missing or invalid template data makes the wave generation return an
-error instead of synthesizing enemies. Template groups must keep early waves
-single-mob; multi-mob groups start at wave 5 using only low-tier mobs for that
-wave (`dire_rat`/`wolf`/`great_wolf` at waves 5–6, adding `boar` from wave 7),
-while higher-tier mobs stay on solo groups.
+error instead of synthesizing enemies. Early waves are single-mob only;
+multi-mob candidate groups start at wave 5 and may only choose from that wave's
+low-level mob pool (higher-tier non-low-level mobs stay in solo groups).
 
 ### Spawn-point streams (`spawn_point_mode`)
 
@@ -83,43 +82,48 @@ Wave-template groups support an optional `spawn_point_mode` field:
   entries keep any existing `spawn_point_id`; missing ids are filled with the
   same least-used bias. Escalation rounds reuse the same emitter, so recycled
   `"each"` groups expand and every escalated entry gets a spawn point.
-- From wave 5 onward, **every low-level group** uses `"each"` (not just
-  `dire_rat`), so low-level enemies arrive from all spawn points. Low-level is
-  wave-relative: `dire_rat`/`wolf` from wave 1, `great_wolf` from wave 4 (when
-  `matted_wolf` debuts), and `boar` from wave 6 (when `triboar` debuts).
-  `matted_wolf`, `triboar`, and `dire_wolf` remain solo heavy groups.
+- From wave 5 onward, **every low-level group** uses `"each"`, so low-level
+  enemies arrive from all spawn points. Low-level is wave-relative:
+  `dire_rat`/`wolf` from wave 1, `great_wolf` from wave 4 (when `matted_wolf`
+  debuts), `boar` from wave 6 (when `triboar` debuts), and `matted_wolf` itself
+  from wave 8 (when it becomes a high-volume regular stream member). `triboar`
+  and `dire_wolf` remain solo heavy groups.
 
 ### Wave progression and support rules
 
 Difficulty template `1` (the "easy"/general template used by Great Wolf Marche
-levels 10–25) freezes waves 1–3 and rewrites waves 4–13:
+levels 10–25) freezes waves 1–2 and the accepted retimed wave-3 snapshot (same
+roster/counts/intervals, streams retimed so there is no trailing dire-rat spawn
+run), and rewrites waves 4–13:
 
 - Introduction order in the general template: `matted_wolf` first appears on
   wave 4 with wide intro spacing (`interval_ms` ≥ 10000 ms), `triboar` first
   on wave 6 (`interval_ms` ≥ 12000 ms), and `dire_wolf` first on wave 7; each
   continues to appear through wave 13. `mob_unlocks` thresholds are unchanged
   and still gate availability by character progress.
-- Wave 4 sends denser, tighter boar groups and debuts `matted_wolf` as a few
-  widely spaced wolves. Wave 5 has simultaneous `boar`, `great_wolf`, and `wolf`
-  pressure with all low-level groups spanning every spawn point. Wave 6 removes
-  the isolated late great-wolf run, moves `boar` into the low-level `each` set,
-  and debuts spaced `triboar`s. Wave 7 debuts `dire_wolf`. Waves 7–13 share a
-  stable allocation that keeps all spawn-point coverage, concurrency, support,
-  and bounty-cap invariants.
-- Every unit type's within-group `interval_ms` is non-increasing across waves;
-  hard floors (ms) are `dire_rat` 650, `wolf` 800, `great_wolf` 550, `boar`
-  1000, `matted_wolf` 1200, `triboar` 2000, `dire_wolf` 3000, and no group may
-  declare `interval_ms` below its floor.
-- Every unit type's typical effective group size is non-decreasing across waves
-  (`"each"` groups count as per-lane count × 3 spawn points).
-- Wave durations strictly increase (wave 3 ~90 s, wave 4 ~97.5 s, wave 5 118 s,
-  wave 6 120 s, wave 7 122 s, waves 8–13 +0.1 s/step). Median bounty is
-  non-decreasing and below the 1000 per-wave cap for **every** modeled
-  spawn-point count (wave 4 476; wave 5 930 on 3-point / 668 on 2-point; wave 6
-  940 / 676; waves 7–13 971 / 730). Wave 13 keeps its escalation block.
-- Low-level lane coverage: from wave 5, low-level spawn windows on each spawn
-  point have a worst gap of at most 8 s, and all low-level groups expand to all
-  spawn points.
+- Hard per-mob interval floors (ms) are `dire_rat` 650, `wolf` 800,
+  `great_wolf` 550, `boar` 1000, `matted_wolf` 1200, `triboar` 2000,
+  `dire_wolf` 3000; no group may declare `interval_ms` below its floor.
+  There are no interval-monotonicity or group-size monotonicity requirements.
+- Bounty saturation: from wave 4 onward the **minimum** nominal wave bounty
+  (conservative over random ranges) must reach the 1000 per-wave cap for every
+  modeled spawn-point count. Waves 5+ must likewise hit the cap on both 2- and
+  3-spawn-point maps. Nominal bounty above the cap is expected and fine; the
+  server's actual payout is still clamped to `round_gold_limit`. Waves 1–3 are
+  not required to reach the cap.
+- Overlapping tier tracks (waves 5–13): wolves are near-continuous across the
+  wave; great wolves start shortly after the first wolf and have almost as many
+  spawns and similar alive coverage; boars arrive a little later and overlap
+  both, with sustained wolf + great-wolf + boar triad coverage and at least
+  three concurrent low-level types for most of the wave. The tracks carry
+  through and escalate to wave 13. `matted_wolf`, once low-level at wave 8,
+  appears in large numbers across the whole wave using many groups/lanes while
+  respecting its interval floor.
+- Variety in low-level runs: from wave 5, multi-mob candidate groups mix the
+  wave's low-level pool, every low-level mob appears in at least two distinct
+  groups and in at least one mixed-candidate group, and tougher wave-relative
+  low-level mobs (ordered by toughness) appear in at least as many distinct
+  template groups as weaker ones. Wave 13 keeps its escalation block.
 - Proportional support uses an effective-lifetime heuristic: alive windows use
   half the 2000 px reference crossing time (representing reaching a kill zone)
   rather than the full crossing time. Every heavy spawn must have lower-tier
@@ -130,22 +134,29 @@ levels 10–25) freezes waves 1–3 and rewrites waves 4–13:
   `triboar`/`matted_wolf`/`boar`, `great_wolf`, and `wolf`. On 2/3-point maps
   every heavy spawn also has at least two low-level streams alive on distinct
   spawn points.
-- Board composition and tails (waves 5–13): no top-tier-only board seconds;
-  no trailing single-type or low-tier-only tail over 3 s; the trailing rat-only
-  stretch is ≤3 s; the wave may not end with a solitary lower-tier run; and the
-  last heavy spawn is at least 5 s before wave end.
-- Concurrency and pacing (waves 5–13): at least 20 s of simultaneous ≥4 distinct
-  mob types, at least 15 s of overlapping `wolf`+`great_wolf`+`boar`, max
-  spawn-free gap ≤3 s (first spawn ≤2 s, first non-rat ≤20 s), rat-only
-  stretches ≤15 s.
+- Board composition and tails: no top-tier-only board seconds; no interior
+  low-diversity lull over 3 s (a stretch with fewer than two distinct alive mob
+  types, or fewer than three distinct alive mob types, within the spawn
+  schedule) for waves 3–13; from wave 4 no trailing single-type or low-tier-only
+  tail over 3 s and no trailing rat-only stretch over 3 s; wave 3 specifically
+  has no trailing dire-rat spawn run over 3 s and its existing streams are
+  retimed to remove low-diversity lulls while keeping its roster, counts, and
+  intervals unchanged; the last heavy spawn is at least 5 s before wave end.
+- Concurrency and pacing: from wave 4, max spawn-free gap ≤3 s (first spawn
+  ≤2 s, first non-rat ≤20 s), rat-only stretches ≤15 s, low-level lane gaps
+  ≤8 s, at least 20 s of ≥4 concurrent mob types, and at least 15 s of
+  `wolf`+`great_wolf`+`boar` overlap.
 
 `tools/td_wave_progression_check.py` verifies the frozen wave 1/2/3 snapshots,
-introduction waves/continuity/intro spacing, low-level `"each"` modes, grouping
-rules, floors, per-unit progression, duration and per-spawn-count bounty pacing,
-and sampled effective-lifetime support/board/concurrency/tail/pacing coverage
-for both 2- and 3-spawn-point Great Wolf maps (enemy lifetimes use a 2000 px
-reference path × 0.5 kill-zone fraction). It supports `--template-path` for
-fixture testing, is DB/network-free, and is run from the repository root.
+introduction waves/continuity/intro spacing, wave-relative low-level `"each"`
+modes, wave-relative multi-mob grouping rules, floors, bounty-cap saturation
+for every spawn-point count, low-level appearance variety, overlapping-track
+coverage/overlap targets, matted-wolf volume at W8+, low-diversity lull limits
+(<2 and <3 alive types ≤3 s for waves 3–13), and sampled effective-lifetime
+support/board/pacing/tail/concurrency coverage for both 2- and 3-spawn-point
+Great Wolf maps (enemy lifetimes use a 2000 px reference path × 0.5 kill-zone
+fraction). It supports `--template-path` for fixture testing, is
+DB/network-free, and is run from the repository root.
 
 ## Current campaign content
 

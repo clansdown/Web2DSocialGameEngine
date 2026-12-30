@@ -5171,11 +5171,17 @@ class ConfigValidator:
                                     mobs_val = []
                                 else:
                                     has_mob_group = True
+                                    # Multi-mob candidates may use only the
+                                    # wave's low-level pool: great_wolf from
+                                    # W4, boar from W6, matted_wolf from W8;
+                                    # triboar/dire_wolf remain solo heavies.
                                     allowed_multi: set[str] = {"dire_rat", "wolf"}
-                                    if round_idx >= 4:
+                                    if round_idx >= 3:
                                         allowed_multi.add("great_wolf")
-                                    if round_idx >= 6:
+                                    if round_idx >= 5:
                                         allowed_multi.add("boar")
+                                    if round_idx >= 7:
+                                        allowed_multi.add("matted_wolf")
                                     if len(mobs_val) > 1 and round_idx < 4:
                                         self._add_issue(
                                             wt_file, 1, None,
