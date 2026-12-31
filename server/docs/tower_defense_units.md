@@ -118,6 +118,22 @@ Currently enabled for:
 - `swordsman`
 - `alchemist`
 
+### Placed-unit dragging
+
+Dragging an already-placed unit preserves the pointer's grab offset from the
+unit's logical foot (the configured anchor): the grabbed point stays under the
+pointer while the drag moves. The logical foot is the single placement point —
+the sprite centre is always derived from it through the piece anchor, and the
+range/validity circle, exclusion checks, and path snap all use that same foot.
+Releasing commits the displayed candidate without reinterpreting the pointer or
+resolving a fresh snap; an invalid candidate restores the original centre.
+
+The grab offset is captured when SimpleGame's drag threshold engages (the engine
+does not expose the mouse-down point), so the piece does not jump at drag start.
+New-unit placement still treats the pointer as the foot. This anchor distinction
+matters for non-snapping tall units such as the longbowman, whose foot sits well
+below the sprite centre.
+
 ### Display size
 
 `width` and `height` are the sprite's displayed board-unit dimensions and do not

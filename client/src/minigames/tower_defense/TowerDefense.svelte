@@ -164,6 +164,16 @@
   let projectileConfigs = new Map<string, ProjectileConfig>();
 
   // Runtime state
+  interface drag_placement_state {
+    /** Pointer minus logical foot captured when the drag engages. */
+    grab_offset_x: number;
+    grab_offset_y: number;
+    /** Displayed logical foot and its validity for the active drag. */
+    candidate_foot_x: number;
+    candidate_foot_y: number;
+    candidate_valid: boolean;
+    candidate_snapped: boolean;
+  }
   interface PlayerCombatant {
     obj: GameObject;
     configId: string;
@@ -184,6 +194,7 @@
     _path_snap_side?: -1 | 0 | 1;
     _path_snap_foot_x?: number;
     _path_snap_foot_y?: number;
+    _drag_state?: drag_placement_state;
     selectableTarget?: { x: number; y: number };
     placementId: string;
   }
@@ -1630,17 +1641,71 @@
   }
 
   /**
-   * Applies pointer-driven path snapping to a placed unit while it is dragged.
+   * Clears path-snap hysteresis state for a piece.
    *
-   * @param tower - Runtime piece being dragged.
+   * @param tower - Runtime piece whose snap state should be reset.
    */
-  function apply_snap_to_dragging_unit(tower: PlayerCombatant): void {
+  function clear_path_snap_state(tower: PlayerCombatant): void {
+    tower._path_snap_active = false;
+    tower._path_snap_side = 0;
+    tower._path_snap_foot_x = undefined;
+    tower._path_snap_foot_y = undefined;
+  }
+
+  /**
+   * Captures the pointer's offset from a placed piece's logical foot when its
+   * drag engages, and initializes the displayed candidate at the original foot.
+   * The sprite stays in place until pointer movement resolves a new candidate.
+   *
+   * @param tower - Runtime piece whose drag is starting.
+   * @returns Initial drag state anchored to the current foot.
+   */
+  function capture_drag_placement_state(tower: PlayerCombatant): drag_placement_state {
+    const pointer = getMousePosition();
+    const foot_x = piece_logical_x(tower);
+    const foot_y = piece_logical_y(tower);
+    return {
+      grab_offset_x: pointer.x - foot_x,
+      grab_offset_y: pointer.y - foot_y,
+      candidate_foot_x: foot_x,
+      candidate_foot_y: foot_y,
+      candidate_valid: is_snap_position_valid(
+        foot_x,
+        foot_y,
+        tower.configId,
+        tower.obj
+      ),
+      candidate_snapped: false,
+    };
+  }
+
+  /**
+   * Resolves the logical foot candidate for the current pointer without
+   * manipulating the sprite position or validating the result.
+   *
+   * @param tower - Runtime piece being dragged; owns grab offset and snap state.
+   * @param pointer_x - Current pointer x in board units.
+   * @param pointer_y - Current pointer y in board units.
+   * @returns Candidate foot position and whether path snapping selected it.
+   */
+  function resolve_drag_candidate_foot(
+    tower: PlayerCombatant,
+    pointer_x: number,
+    pointer_y: number
+  ): { x: number; y: number; snapped: boolean } {
+    const drag_state = tower._drag_state;
+    if (!drag_state) {
+      return { x: pointer_x, y: pointer_y, snapped: false };
+    }
+    const raw_x = pointer_x - drag_state.grab_offset_x;
+    const raw_y = pointer_y - drag_state.grab_offset_y;
     const piece = pieceConfigs.get(tower.configId);
     const snap_distance = piece?.path_snap_distance || 0;
-    if (!piece || snap_distance <= 0) return;
+    if (!piece || snap_distance <= 0) {
+      return { x: raw_x, y: raw_y, snapped: false };
+    }
 
-    const pointer = getMousePosition();
-    const probe = probe_snap_side(pointer.x, pointer.y);
+    const probe = probe_snap_side(raw_x, raw_y);
     const current_side = tower._path_snap_side ?? 0;
     const pointer_side = probe.side !== 0 ? probe.side : current_side;
     const max_distance = (tower._path_snap_active ?? false)
@@ -1648,13 +1713,8 @@
       : snap_distance;
 
     if (probe.distance > max_distance) {
-      tower.obj.x = pointer.x - tower.originX;
-      tower.obj.y = pointer.y - tower.originY;
-      tower._path_snap_active = false;
-      tower._path_snap_side = 0;
-      tower._path_snap_foot_x = undefined;
-      tower._path_snap_foot_y = undefined;
-      return;
+      clear_path_snap_state(tower);
+      return { x: raw_x, y: raw_y, snapped: false };
     }
 
     const allowed_side: -1 | 1 = pointer_side !== 0
@@ -1662,21 +1722,19 @@
       : (current_side || 1);
     const result = resolve_snap_for_piece(
       tower.configId,
-      pointer.x,
-      pointer.y,
+      raw_x,
+      raw_y,
       allowed_side,
       max_distance,
       tower.obj
     );
 
     if (result.snapped) {
-      tower.obj.x = result.x - tower.originX;
-      tower.obj.y = result.y - tower.originY;
       tower._path_snap_active = true;
       tower._path_snap_side = result.side;
       tower._path_snap_foot_x = result.x;
       tower._path_snap_foot_y = result.y;
-      return;
+      return { x: result.x, y: result.y, snapped: true };
     }
 
     if (
@@ -1690,58 +1748,114 @@
         tower.obj
       )
     ) {
-      tower.obj.x = tower._path_snap_foot_x - tower.originX;
-      tower.obj.y = tower._path_snap_foot_y - tower.originY;
-      return;
+      return {
+        x: tower._path_snap_foot_x,
+        y: tower._path_snap_foot_y,
+        snapped: true,
+      };
     }
 
-    tower.obj.x = pointer.x - tower.originX;
-    tower.obj.y = pointer.y - tower.originY;
-    tower._path_snap_active = false;
-    tower._path_snap_side = 0;
-    tower._path_snap_foot_x = undefined;
-    tower._path_snap_foot_y = undefined;
+    clear_path_snap_state(tower);
+    return { x: raw_x, y: raw_y, snapped: false };
   }
 
   /**
-   * Attaches the shared drag/snap lifecycle to a placed soldier.
+   * Resolves, validates, stores, and displays the current drag candidate. The
+   * sprite center is always derived from the candidate foot so display,
+   * validity, and landings share one placement point.
+   *
+   * @param tower - Runtime piece being dragged.
+   */
+  function refresh_drag_candidate(tower: PlayerCombatant): void {
+    const drag_state = tower._drag_state;
+    if (!drag_state) return;
+    const pointer = getMousePosition();
+    const resolved = resolve_drag_candidate_foot(tower, pointer.x, pointer.y);
+    drag_state.candidate_foot_x = resolved.x;
+    drag_state.candidate_foot_y = resolved.y;
+    drag_state.candidate_snapped = resolved.snapped;
+    drag_state.candidate_valid = is_snap_position_valid(
+      resolved.x,
+      resolved.y,
+      tower.configId,
+      tower.obj
+    );
+    tower.obj.x = resolved.x - tower.originX;
+    tower.obj.y = resolved.y - tower.originY;
+  }
+
+  /**
+   * Restores a dragged piece's sprite to the center captured at drag start.
+   *
+   * @param tower - Runtime piece whose drag should be rejected.
+   */
+  function restore_drag_origin(tower: PlayerCombatant): void {
+    const drag_var = tower.obj.var as DragObjVar;
+    tower.obj.x = drag_var._dragOrigX;
+    tower.obj.y = drag_var._dragOrigY;
+  }
+
+  /**
+   * Commits the displayed drag candidate without reinterpreting the pointer or
+   * resolving a fresh snap. The original center is restored when the displayed
+   * candidate is illegal.
+   *
+   * @param tower - Runtime piece whose drag is ending.
+   * @returns True when the displayed candidate was committed.
+   */
+  function commit_drag_candidate(tower: PlayerCombatant): boolean {
+    const drag_state = tower._drag_state;
+    if (
+      drag_state &&
+      is_snap_position_valid(
+        drag_state.candidate_foot_x,
+        drag_state.candidate_foot_y,
+        tower.configId,
+        tower.obj
+      )
+    ) {
+      tower.obj.x = drag_state.candidate_foot_x - tower.originX;
+      tower.obj.y = drag_state.candidate_foot_y - tower.originY;
+      return true;
+    }
+    restore_drag_origin(tower);
+    return false;
+  }
+
+  /**
+   * Clears all transient state for an active placed-unit drag.
+   *
+   * @param tower - Runtime piece whose drag state should be discarded.
+   */
+  function clear_drag_placement_state(tower: PlayerCombatant): void {
+    tower._drag_state = undefined;
+    clear_path_snap_state(tower);
+  }
+
+  /**
+   * Attaches the shared drag/snap lifecycle to a placed soldier. TowerDefense
+   * owns the sprite position during a drag so the logical foot, not the sprite
+   * center, follows the grab-adjusted pointer.
    *
    * @param tower - Runtime piece that should become draggable.
    */
   function attach_unit_drag_handlers(tower: PlayerCombatant): void {
     const obj = tower.obj;
     obj.draggable = true;
-    obj.dragFollowsCursor = true;
+    obj.dragFollowsCursor = false;
     obj.canDrag = () => !roundStarted;
     obj.onDragStart(0, () => {
       (obj.var as DragObjVar)._dragOrigX = obj.x;
       (obj.var as DragObjVar)._dragOrigY = obj.y;
-      tower._path_snap_active = false;
-      tower._path_snap_side = 0;
-      tower._path_snap_foot_x = undefined;
-      tower._path_snap_foot_y = undefined;
+      clear_path_snap_state(tower);
+      tower._drag_state = capture_drag_placement_state(tower);
     });
     obj.onDrag(0, () => {
-      apply_snap_to_dragging_unit(tower);
+      refresh_drag_candidate(tower);
     });
     obj.onDragEnd(0, () => {
-      const pointer = getMousePosition();
-      obj.x = pointer.x - tower.originX;
-      obj.y = pointer.y - tower.originY;
-      apply_snap_to_dragging_unit(tower);
-      if (!is_snap_position_valid(
-        piece_logical_x(tower),
-        piece_logical_y(tower),
-        tower.configId,
-        obj
-      )) {
-        obj.x = (obj.var as DragObjVar)._dragOrigX;
-        obj.y = (obj.var as DragObjVar)._dragOrigY;
-      }
-      tower._path_snap_active = false;
-      tower._path_snap_side = 0;
-      tower._path_snap_foot_x = undefined;
-      tower._path_snap_foot_y = undefined;
+      commit_drag_candidate(tower);
+      clear_drag_placement_state(tower);
       cachePathSegTargets(tower, tower.piece.range || 0.2);
       recompute_wave_gold();
       dirty = true;
@@ -2875,12 +2989,15 @@
       // Ring buttons handled by ButtonClass via updateRingButtons()
       // Range circle for dragged placed units
       for (const t of activeCombatants) {
-        if (t.obj.isDragging && t.obj.draggable) {
+        if (t.obj.isDragging && t.obj.draggable && t._drag_state) {
           const range = t.piece.range || 0.2;  // range in board units
-          const lx = piece_logical_x(t);
-          const ly = piece_logical_y(t);
-          const canPlace = !isBlocked(lx, ly, t.configId, t.obj);
-          draw_range_circle(ctx, lx, ly, range, canPlace);
+          draw_range_circle(
+            ctx,
+            t._drag_state.candidate_foot_x,
+            t._drag_state.candidate_foot_y,
+            range,
+            t._drag_state.candidate_valid
+          );
         }
       }
     });
