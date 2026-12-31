@@ -153,6 +153,26 @@ snapshots before rewriting waves 4–13:
   a 6–8 total and starts 20–30 s in, with the new W6 retune rules below.
   `mob_unlocks` thresholds are unchanged and still gate availability by
   character progress.
+- W5–W13 cadence ladder: the main great-wolf and boar support streams tighten
+  progressively instead of W5 being denser than later waves. W5 anchors great
+  wolves at 1200 ms (all W5 great-wolf groups 1150–1250 ms) and boars at
+  1500 ms (1450–1550 ms); the single-mob great-wolf/boar stream caps are
+  1200/1500 W6, 1170/1450 W7, 1140/1400 W8, 1100/1350 W9, 1060/1300 W10,
+  1020/1250 W11, 980/1180 W12, and 940/1100 W13. Backdrop counts rise so the
+  streams keep covering the wave at the tighter cadence (e.g. W6 75 great
+  wolves and 57 boars per lane; W13 95 and 78). Mixed low-level groups are
+  also tightened where their member floors allow; floor conflicts can keep a
+  mixed group slower than the pure-stream cap. W5–W13 expanded midpoint spawn
+  rate (`Cnt/s`) must strictly rise each wave on every modeled layout.
+- W5–W13 heavy-window support: great wolves and boars must each cover at least
+  95% of the window from the first to the last heavy spawn (`boar`,
+  `matted_wolf`, `triboar`, `dire_wolf`), with no effective-alive gap over 2 s.
+  This is in addition to the per-heavy-instant composite support rule, so a
+  support track cannot finish early and starve a later run.
+- W5 retune: W5 joins the 85–95 s duration band, compresses wolf/rat/mixed
+  timing into that window, moves matted wolves earlier inside the support
+  window, and ends its low-level and top-tier tails together. W1/W2 are the
+  accepted hand-edited snapshots; W3's frozen hash is unchanged.
 - W6–W13 retune (about 90 s, checker band 85–95 s): density is preserved or
   increased rather than thinned; duplicate mixed low-level group signatures
   are removed and the remaining mixed groups are scheduled for distinct
@@ -216,7 +236,8 @@ snapshots before rewriting waves 4–13:
 introduction waves/continuity/intro spacing (matted W4 only), wave-relative
 low-level fan-out / pinning rules, wave-relative multi-mob grouping rules, the
 W6–W13 duration/start/roster/each/escalation/no-duplicate-mixed-group retune
-contract, floors, bounty-cap
+contract, W5–W13 cadence caps and strict density escalation, heavy-window
+great-wolf/boar support coverage/gap limits, floors, bounty-cap
 saturation for every modeled layout, low-level appearance variety,
 overlapping-track coverage/overlap targets, W6 matted late-window coverage,
 matted-wolf volume at W8+,

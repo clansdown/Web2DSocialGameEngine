@@ -34,6 +34,11 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
   multiple low-level types concurrently;
 - matted_wolf promotion (W8+): large spawned volume across the wave while
   respecting the per-mob interval floor;
+- W5-W13 cadence ladder: W5 great_wolf groups 1150-1250 ms and boars
+  1450-1550 ms; W6+ single-mob great_wolf/boar streams obey their per-wave
+  caps; W5-W13 expanded midpoint spawn rate strictly rises every wave;
+- W5-W13 heavy-window support: great_wolf and boar each cover >=95% of the
+  first-to-last heavy spawn window with no effective-alive gap >2 s;
 - W6-W13 retune contract: 85-95 s duration; W6 matted_wolf starts 8-12 s in
   and sustains most of the wave; W6 triboar total 6-8 with first spawn 20-30 s
   and no `"each"`; W7 triboar total >=30 with no `"each"`; W8+ has at least
@@ -50,7 +55,7 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
   types must stay <=3s for waves 3-13), no top-tier-only board seconds, heavy
   spawn margin, and per-spawn-point low-level spawn coverage;
 - report-only density diagnostics (`Cnt/s`) and expanded tri-boar/dire-wolf
-  minimum totals per layout.
+  minimum totals per layout plus heavy-window support coverage/gap columns.
 
 Board lifetime is approximated with a reference path length of 2000 px
 (within the 1828-4045 px routes of the Great Wolf Marche maps) so support is
@@ -127,7 +132,36 @@ MIN_LOW_LEVEL_MIXED_GROUPS: int = 3
 
 # W6-W13 retune contract.
 RETUNE_FROM_WAVE: int = 6
+# W5 cadence-ladder and duration contract.
+CADENCE_FROM_WAVE: int = 5
+DURATION_BAND_FROM_WAVE: int = 5
 WAVE_DURATION_BAND_S: tuple[float, float] = (85.0, 95.0)
+GREAT_WOLF_MAX_INTERVAL_MS_BY_WAVE: dict[int, int] = {
+    5: 1200,
+    6: 1200,
+    7: 1170,
+    8: 1140,
+    9: 1100,
+    10: 1060,
+    11: 1020,
+    12: 980,
+    13: 940,
+}
+BOAR_MAX_INTERVAL_MS_BY_WAVE: dict[int, int] = {
+    5: 1500,
+    6: 1500,
+    7: 1450,
+    8: 1400,
+    9: 1350,
+    10: 1300,
+    11: 1250,
+    12: 1180,
+    13: 1100,
+}
+W5_GREAT_WOLF_INTERVAL_BAND_MS: tuple[int, int] = (1150, 1250)
+W5_BOAR_INTERVAL_BAND_MS: tuple[int, int] = (1450, 1550)
+MIN_SUPPORT_TRACK_COVERAGE: float = 0.95
+MAX_SUPPORT_TRACK_GAP_S: float = 2.0
 W6_MATTED_START_BAND_S: tuple[float, float] = (8.0, 12.0)
 W6_MATTED_MIN_COVERAGE: float = 0.70
 W6_MATTED_COVERAGE_END_RATIO: float = 0.75
@@ -153,8 +187,8 @@ INTERVAL_FLOORS_MS: dict[str, int] = {
 }
 
 EXPECTED_FROZEN_HASHES: dict[int, str] = {
-    1: "73830f99743b31a59ba06669dfa22d0a1a2dd69920ba2a1164343890f9e660f2",
-    2: "80d2acf80ceb75e9fd4a92732e41a9d95c58a1914a9228ff112d697c9aebd994",
+    1: "6d1032d162b55ae30aa32120096ed5ae6f64872de52395c26652db59c2c384ef",
+    2: "c148cf92b68a020663ba9fc22a401e2b325c08411528adbe831996c0092cf19f",
     3: "b16315ac380b53dc0bc4f1d719661c139cec10c9d3dbacdb4eba29b392317daa",
 }
 
@@ -248,6 +282,10 @@ class wave_sim_result:
     max_matted_gap_s: float
     min_w6_matted_coverage: float | None
     max_w6_matted_gap_s: float
+    min_great_support_coverage: float | None
+    max_great_support_gap_s: float
+    min_boar_support_coverage: float | None
+    max_boar_support_gap_s: float
     min_matted_spawned: int
     min_triad_coverage_ratio: float | None
     min_low_level_concurrent_ratio: float | None
@@ -909,11 +947,13 @@ def validate_retune_timing(
     rounds: list[list[dict[str, Any]]],
     errors: list[str],
 ) -> None:
-    """Checks W6+ durations and requested first-spawn windows."""
+    """Checks W5+ durations and requested first-spawn windows."""
     duration_low, duration_high = WAVE_DURATION_BAND_S
     matted_low, matted_high = W6_MATTED_START_BAND_S
     heavy_low, heavy_high = HEAVY_START_WINDOW_S
-    for wave_number in range(RETUNE_FROM_WAVE, min(WAVE_COUNT, len(rounds)) + 1):
+    for wave_number in range(
+        DURATION_BAND_FROM_WAVE, min(WAVE_COUNT, len(rounds)) + 1
+    ):
         wave = rounds[wave_number - 1]
         if not isinstance(wave, list):
             continue
@@ -968,6 +1008,127 @@ def validate_retune_timing(
                     f"spawn bounds {dire_bounds[0]}-{dire_bounds[1]}ms "
                     f"outside {heavy_low:.0f}-{heavy_high:.0f}s"
                 )
+
+
+def wave_spawn_rate_mid(
+    wave: list[dict[str, Any]],
+    spawn_point_count: int,
+) -> float:
+    """Returns expanded midpoint spawns per second for a wave."""
+    count_mid = 0.0
+    for group in wave:
+        if not isinstance(group, dict) or "mobs" not in group:
+            continue
+        multiplier = spawn_point_count if group_mode(group) == "each" else 1
+        count_mid += (
+            (group["count"]["min"] + group["count"]["max"]) / 2.0
+            * multiplier
+        )
+    duration_s = wave_duration_ms(wave) / 1000.0
+    return count_mid / duration_s if duration_s > 1e-9 else 0.0
+
+
+def validate_cadence_ladder(
+    rounds: list[list[dict[str, Any]]],
+    errors: list[str],
+) -> None:
+    """Checks the W5-W13 great-wolf/boar interval caps and W5 anchors."""
+    w5_great_low, w5_great_high = W5_GREAT_WOLF_INTERVAL_BAND_MS
+    w5_boar_low, w5_boar_high = W5_BOAR_INTERVAL_BAND_MS
+    previous_great_cap: int | None = None
+    previous_boar_cap: int | None = None
+    for wave_number in range(
+        CADENCE_FROM_WAVE, min(WAVE_COUNT, len(rounds)) + 1
+    ):
+        wave = rounds[wave_number - 1]
+        if not isinstance(wave, list):
+            continue
+        great_cap = GREAT_WOLF_MAX_INTERVAL_MS_BY_WAVE.get(wave_number)
+        boar_cap = BOAR_MAX_INTERVAL_MS_BY_WAVE.get(wave_number)
+        if great_cap is None or boar_cap is None:
+            continue
+        if previous_great_cap is not None and great_cap > previous_great_cap:
+            errors.append(
+                f"cadence ladder: wave {wave_number} great_wolf cap "
+                f"{great_cap}ms loosens from wave {wave_number - 1} "
+                f"({previous_great_cap}ms)"
+            )
+        if previous_boar_cap is not None and boar_cap > previous_boar_cap:
+            errors.append(
+                f"cadence ladder: wave {wave_number} boar cap "
+                f"{boar_cap}ms loosens from wave {wave_number - 1} "
+                f"({previous_boar_cap}ms)"
+            )
+        previous_great_cap = great_cap
+        previous_boar_cap = boar_cap
+        for group_index, group in enumerate(wave):
+            if not isinstance(group, dict) or "mobs" not in group:
+                continue
+            mobs = group["mobs"]
+            interval = group["interval_ms"]
+            if wave_number == 5:
+                if "great_wolf" in mobs and (
+                    interval["min"] < w5_great_low
+                    or interval["max"] > w5_great_high
+                ):
+                    errors.append(
+                        f"cadence ladder: wave 5 group {group_index} "
+                        f"{mobs} great_wolf interval "
+                        f"{interval['min']}-{interval['max']}ms outside "
+                        f"{w5_great_low}-{w5_great_high}ms"
+                    )
+                if "boar" in mobs and (
+                    interval["min"] < w5_boar_low
+                    or interval["max"] > w5_boar_high
+                ):
+                    errors.append(
+                        f"cadence ladder: wave 5 group {group_index} "
+                        f"{mobs} boar interval "
+                        f"{interval['min']}-{interval['max']}ms outside "
+                        f"{w5_boar_low}-{w5_boar_high}ms"
+                    )
+            else:
+                # Mixed low-level groups must also respect mob floors, which
+                # can exceed a tight pure-stream cap in late waves; the
+                # ladder caps the main single-mob support streams.
+                if mobs == ["great_wolf"] and interval["max"] > great_cap:
+                    errors.append(
+                        f"cadence ladder: wave {wave_number} group "
+                        f"{group_index} great_wolf interval max "
+                        f"{interval['max']}ms above cap {great_cap}ms"
+                    )
+                if mobs == ["boar"] and interval["max"] > boar_cap:
+                    errors.append(
+                        f"cadence ladder: wave {wave_number} group "
+                        f"{group_index} boar interval max "
+                        f"{interval['max']}ms above cap {boar_cap}ms"
+                    )
+
+
+def validate_spawn_density_escalation(
+    rounds: list[list[dict[str, Any]]],
+    spawn_layouts: list[spawn_layout],
+    errors: list[str],
+) -> None:
+    """Checks that W5-W13 expanded midpoint spawn rate strictly rises."""
+    for layout in spawn_layouts:
+        previous_rate: float | None = None
+        previous_wave: int | None = None
+        for wave_number in range(
+            CADENCE_FROM_WAVE, min(WAVE_COUNT, len(rounds)) + 1
+        ):
+            wave = rounds[wave_number - 1]
+            if not isinstance(wave, list):
+                continue
+            rate = wave_spawn_rate_mid(wave, layout.point_count)
+            if previous_rate is not None and rate <= previous_rate + 1e-9:
+                errors.append(
+                    f"density escalation (layout={layout.layout_id}): wave "
+                    f"{wave_number} spawn rate {rate:.2f}/s must exceed "
+                    f"wave {previous_wave} {previous_rate:.2f}/s"
+                )
+            previous_rate = rate
+            previous_wave = wave_number
 
 
 def validate_retune_roster(
@@ -1404,6 +1565,23 @@ def alive_coverage_stats(
     return coverage, max_gap, first_start
 
 
+def heavy_window_bounds(
+    timed_entries: list[dict[str, Any]],
+) -> tuple[float, float] | None:
+    """Returns first heavy spawn and last heavy spawn times for a sample."""
+    heavy = [
+        entry
+        for entry in timed_entries
+        if entry["enemy_id"] in SUPPORT_REQUIRED_MOBS
+    ]
+    if not heavy:
+        return None
+    return (
+        min(entry["start_s"] for entry in heavy),
+        max(entry["last_s"] for entry in heavy),
+    )
+
+
 def alive_coverage_between(
     timed_entries: list[dict[str, Any]],
     mob_lifetimes: dict[str, float],
@@ -1579,6 +1757,10 @@ def simulate_wave(
     max_matted_gap_s = 0.0
     min_w6_matted_coverage: float | None = None
     max_w6_matted_gap_s = 0.0
+    min_great_support_coverage: float | None = None
+    max_great_support_gap_s = 0.0
+    min_boar_support_coverage: float | None = None
+    max_boar_support_gap_s = 0.0
     min_matted_spawned: int | None = None
     min_triad_coverage_ratio: float | None = None
     min_low_level_concurrent_ratio: float | None = None
@@ -1792,6 +1974,42 @@ def simulate_wave(
         # Track coverage / overlap metrics within the wave spawn span.
         span_end_s = total_end
         if span_end_s > 1e-9:
+            if wave_number >= CADENCE_FROM_WAVE:
+                heavy_window = heavy_window_bounds(timed_entries)
+                if (
+                    heavy_window is not None
+                    and heavy_window[1] > heavy_window[0] + 1e-9
+                ):
+                    great_sup_cov, great_sup_gap = alive_coverage_between(
+                        timed_entries,
+                        lifetimes,
+                        "great_wolf",
+                        heavy_window[0],
+                        heavy_window[1],
+                    )
+                    min_great_support_coverage = (
+                        great_sup_cov
+                        if min_great_support_coverage is None
+                        else min(min_great_support_coverage, great_sup_cov)
+                    )
+                    max_great_support_gap_s = max(
+                        max_great_support_gap_s, great_sup_gap
+                    )
+                    boar_sup_cov, boar_sup_gap = alive_coverage_between(
+                        timed_entries,
+                        lifetimes,
+                        "boar",
+                        heavy_window[0],
+                        heavy_window[1],
+                    )
+                    min_boar_support_coverage = (
+                        boar_sup_cov
+                        if min_boar_support_coverage is None
+                        else min(min_boar_support_coverage, boar_sup_cov)
+                    )
+                    max_boar_support_gap_s = max(
+                        max_boar_support_gap_s, boar_sup_gap
+                    )
             wolf_cov, wolf_gap, first_wolf = alive_coverage_stats(
                 timed_entries, lifetimes, "wolf", span_end_s
             )
@@ -2041,6 +2259,10 @@ def simulate_wave(
         max_matted_gap_s=max_matted_gap_s,
         min_w6_matted_coverage=min_w6_matted_coverage,
         max_w6_matted_gap_s=max_w6_matted_gap_s,
+        min_great_support_coverage=min_great_support_coverage,
+        max_great_support_gap_s=max_great_support_gap_s,
+        min_boar_support_coverage=min_boar_support_coverage,
+        max_boar_support_gap_s=max_boar_support_gap_s,
         min_matted_spawned=(
             min_matted_spawned if min_matted_spawned is not None else 0
         ),
@@ -2081,6 +2303,8 @@ def run_checks(
     validate_retune_timing(rounds, errors)
     validate_retune_roster(rounds, spawn_layouts, errors)
     validate_composition_variety(rounds, errors)
+    validate_cadence_ladder(rounds, errors)
+    validate_spawn_density_escalation(rounds, spawn_layouts, errors)
 
     wave_rows: dict[str, list[dict[str, Any]]] = {}
     for layout in spawn_layouts:
@@ -2151,6 +2375,10 @@ def run_checks(
                 "matted_gap": 0.0,
                 "w6_matted_cov": 0.0,
                 "w6_matted_gap": 0.0,
+                "great_support_cov": 0.0,
+                "great_support_gap": 0.0,
+                "boar_support_cov": 0.0,
+                "boar_support_gap": 0.0,
                 "matted_spawned": 0,
                 "heavy_margin_s": 0.0,
                 "support_failures": 0,
@@ -2215,6 +2443,14 @@ def run_checks(
                                 (sim.min_w6_matted_coverage or 0.0) * 100.0
                             ),
                             "w6_matted_gap": sim.max_w6_matted_gap_s,
+                            "great_support_cov": (
+                                (sim.min_great_support_coverage or 0.0) * 100.0
+                            ),
+                            "great_support_gap": sim.max_great_support_gap_s,
+                            "boar_support_cov": (
+                                (sim.min_boar_support_coverage or 0.0) * 100.0
+                            ),
+                            "boar_support_gap": sim.max_boar_support_gap_s,
                             "heavy_margin_s": (
                                 sim.min_heavy_margin_s
                                 if sim.min_heavy_margin_s is not None
@@ -2488,6 +2724,40 @@ def run_checks(
                             f"{sim.max_w6_matted_gap_s:.2f}s "
                             f"(> {MAX_MATTED_GAP_S:.1f}s)"
                         )
+                if wave_number >= CADENCE_FROM_WAVE:
+                    if (
+                        sim.min_great_support_coverage is None
+                        or sim.min_great_support_coverage
+                        < MIN_SUPPORT_TRACK_COVERAGE
+                    ):
+                        errors.append(
+                            f"{prefix}: great-wolf heavy-window support "
+                            f"coverage "
+                            f"{(sim.min_great_support_coverage or 0.0) * 100:.1f}% "
+                            f"(< {MIN_SUPPORT_TRACK_COVERAGE * 100:.0f}%)"
+                        )
+                    if sim.max_great_support_gap_s > MAX_SUPPORT_TRACK_GAP_S:
+                        errors.append(
+                            f"{prefix}: great-wolf heavy-window support gap "
+                            f"{sim.max_great_support_gap_s:.2f}s "
+                            f"(> {MAX_SUPPORT_TRACK_GAP_S:.1f}s)"
+                        )
+                    if (
+                        sim.min_boar_support_coverage is None
+                        or sim.min_boar_support_coverage
+                        < MIN_SUPPORT_TRACK_COVERAGE
+                    ):
+                        errors.append(
+                            f"{prefix}: boar heavy-window support coverage "
+                            f"{(sim.min_boar_support_coverage or 0.0) * 100:.1f}% "
+                            f"(< {MIN_SUPPORT_TRACK_COVERAGE * 100:.0f}%)"
+                        )
+                    if sim.max_boar_support_gap_s > MAX_SUPPORT_TRACK_GAP_S:
+                        errors.append(
+                            f"{prefix}: boar heavy-window support gap "
+                            f"{sim.max_boar_support_gap_s:.2f}s "
+                            f"(> {MAX_SUPPORT_TRACK_GAP_S:.1f}s)"
+                        )
             rows.append(row)
         wave_rows[layout.layout_id] = rows
 
@@ -2518,6 +2788,7 @@ def print_report(report: check_report, samples: int) -> None:
         f"{'Wave':>4} {'Wolf%':>6} {'Wgap':>5} {'Great%':>6} {'Ggap':>5} "
         f"{'G/W%':>5} {'GDel':>5} {'Boar%':>6} {'Bgap':>5} {'BDel':>5} "
         f"{'Triad%':>6} {'LL3%':>5} {'Matt%':>6} {'Mgap':>5} {'MattN':>5} "
+        f"{'GSup%':>6} {'GGap':>5} {'BSup%':>6} {'BGap':>5} "
         f"{'Tri':>4} {'Dire':>4}"
     )
     for layout in report.spawn_layouts:
@@ -2558,6 +2829,10 @@ def print_report(report: check_report, samples: int) -> None:
                 f"{row['triad_pct']:>6.1f} {row['llvar_pct']:>5.1f} "
                 f"{row['matted_cov']:>6.1f} {row['matted_gap']:>5.1f} "
                 f"{row['matted_spawned']:>5} "
+                f"{row['great_support_cov']:>6.1f} "
+                f"{row['great_support_gap']:>5.1f} "
+                f"{row['boar_support_cov']:>6.1f} "
+                f"{row['boar_support_gap']:>5.1f} "
                 f"{row['tri_total']:>4} {row['dire_total']:>4}"
             )
     print(
@@ -2574,8 +2849,9 @@ def print_report(report: check_report, samples: int) -> None:
         "great-wolf/wolf spawned-count ratio, GDel/BDel = worst start delay "
         "after first wolf, Triad% = wolf+great_wolf+boar overlap coverage, "
         "LL3% = >=3 concurrent low-level types coverage, MattN = minimum "
-        "spawned matted wolves, Tri/Dire = expanded minimum wave totals, "
-        "Cnt/s = expanded midpoint spawns per second"
+        "spawned matted wolves, GSup/BSup and GGap/BGap = worst heavy-window "
+        "great-wolf/boar support coverage and alive gap, Tri/Dire = expanded "
+        "minimum wave totals, Cnt/s = expanded midpoint spawns per second"
     )
     if report.errors:
         print(f"\nFAILED ({len(report.errors)} issue(s)):", file=sys.stderr)
