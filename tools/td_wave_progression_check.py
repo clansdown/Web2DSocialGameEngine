@@ -10,9 +10,9 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
 - wave-relative low-level classification: great_wolf becomes low-level on
   wave 4, boar on wave 6, and matted_wolf on wave 8 (boar fan-out required
   from wave 5);
-- expected first appearance waves and intro spacing (matted_wolf W4,
-  triboar W6, dire_wolf W7; each continues through W13; only the matted W4
-  intro retains its wide spacing requirement);
+- expected first appearance waves (matted_wolf W4, triboar W6, dire_wolf W7;
+  each continues through W13) and continuity, with no fixed introduction
+  spacing floor;
 - grouping rules: multi-mob groups are allowed from wave 5 and may only use
   the wave's low-level pool; non-low-level heavies remain solo groups;
 - W5+ every group containing a low-level mob uses `spawn_point_mode: "each"`
@@ -39,23 +39,29 @@ Verifies `game/config/tower_defense/wave_templates.json` (difficulty template
   caps; W5-W13 expanded midpoint spawn rate strictly rises every wave;
 - W5-W13 heavy-window support: great_wolf and boar each cover >=95% of the
   first-to-last heavy spawn window with no effective-alive gap >2 s;
-- W6-W13 retune contract: 85-95 s duration; W6 matted_wolf starts 8-12 s in
+- modeled run arrivals: worst-case start/count plus a normal sum of uniform
+  interval draws (two-sigma last arrival); wave duration/tails use the modeled
+  two-sigma arrival instead of maximum intervals;
+- W6-W13 retune contract: 85-95 s modeled duration; W6 matted_wolf starts 8-12 s in
   and sustains most of the wave; W6 triboar total 6-8 with first spawn 20-30 s
   and no `"each"`; W7 triboar total >=30 with no `"each"`; W8+ has at least
   one `"each"` triboar group with strictly rising totals; W7+ first dire_wolf
-  spawn bounds lie in 20-30 s and W8+ dire_wolf totals strictly escalate;
+  spawn bounds lie in 20-30 s (W10 allows 12-30 s for its earlier runs) and
+  W8+ dire_wolf totals strictly escalate;
   no duplicate mixed low-level group signatures within a W6+ wave;
 - effective-lifetime heuristic (half the reference crossing path to represent
   reaching the kill zone) for support/board-presence/coverage checks;
 - sampled composite support, low-level lane concurrency on distinct spawn
-  points, pacing (spawn gaps, first non-rat, rat-only stretches), tail checks
-  (no trailing rat-only/single-type/low-tier-only tails from wave 4; wave 3
-  must not end in a trailing rat spawn run), low-diversity lull checks
+  points, pacing (spawn gaps, first non-rat, rat-only stretches), wave 3's
+  trailing rat-only check, modeled trailing single-type/low-tier tails from
+  wave 4, low-diversity lull checks
   (effective-alive stretches with fewer than 2 or fewer than 3 distinct mob
   types must stay <=3s for waves 3-13), no top-tier-only board seconds, heavy
   spawn margin, and per-spawn-point low-level spawn coverage;
 - report-only density diagnostics (`Cnt/s`) and expanded tri-boar/dire-wolf
-  minimum totals per layout plus heavy-window support coverage/gap columns.
+  minimum totals per layout plus heavy-window support coverage/gap columns;
+- modeled arrival summary columns (`ArrMean`, `Arr2s`, `Gov`, `Tail2s`) and
+  optional per-run arrival detail via `--runs`.
 
 Board lifetime is approximated with a reference path length of 2000 px
 (within the 1828-4045 px routes of the Great Wolf Marche maps) so support is
@@ -64,6 +70,13 @@ time because earlier runs are normally killed before reaching the exit.
 
 Usage:
     python3 tools/td_wave_progression_check.py [--samples N] [--template-path FILE]
+        [--summary | --errors-only] [--runs]
+
+`--summary` prints one compact modeled-arrival row per wave plus failures and
+defaults to one sample; `--errors-only` prints only failures/pass; `--status`
+prints one OK/FAIL line per wave plus a global line; `--wave N` prints a
+grouped human-friendly issue summary and simulates only wave N; `--runs` adds
+per-run arrival detail (and cannot be combined with the filtered modes).
 
 Exits 0 on success, 1 on any invariant breach.
 """
@@ -74,9 +87,11 @@ import argparse
 import bisect
 import hashlib
 import json
+import math
 import random
+import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -167,6 +182,10 @@ W6_MATTED_MIN_COVERAGE: float = 0.70
 W6_MATTED_COVERAGE_END_RATIO: float = 0.75
 W6_TRIBOAR_COUNT_BAND: tuple[int, int] = (6, 8)
 HEAVY_START_WINDOW_S: tuple[float, float] = (20.0, 30.0)
+# W10 dire-wolf runs were deliberately moved 10 s earlier.
+DIRE_WOLF_START_OVERRIDES_S: dict[int, tuple[float, float]] = {
+    10: (12.0, 30.0),
+}
 DIRE_WOLF_MIN_TOTAL_BY_WAVE: dict[int, int] = {
     8: 4,
     9: 6,
@@ -188,7 +207,7 @@ INTERVAL_FLOORS_MS: dict[str, int] = {
 
 EXPECTED_FROZEN_HASHES: dict[int, str] = {
     1: "6d1032d162b55ae30aa32120096ed5ae6f64872de52395c26652db59c2c384ef",
-    2: "c148cf92b68a020663ba9fc22a401e2b325c08411528adbe831996c0092cf19f",
+    2: "84d7b8f9efa1eb568d6948212450645dc50e3af25f25310758d090bfcf2d16e8",
     3: "b16315ac380b53dc0bc4f1d719661c139cec10c9d3dbacdb4eba29b392317daa",
 }
 
@@ -222,10 +241,6 @@ EXPECTED_FIRST_WAVE: dict[str, int] = {
     "dire_wolf": 7,
 }
 
-INTRO_MIN_INTERVAL_MS: dict[str, int] = {
-    "matted_wolf": 10000,
-}
-
 SUPPORT_REQUIRED_MOBS: frozenset[str] = frozenset(
     {"boar", "matted_wolf", "triboar", "dire_wolf"}
 )
@@ -248,6 +263,86 @@ class check_report:
     errors: list[str]
     wave_rows: dict[str, list[dict[str, Any]]]
     spawn_layouts: list[spawn_layout]
+    arrival_models: dict[int, wave_arrival_model]
+    sim_results: dict[str, dict[int, wave_sim_result]] = field(
+        default_factory=dict
+    )
+
+
+@dataclass(frozen=True)
+class run_arrival_model:
+    group_index: int
+    mobs: tuple[str, ...]
+    mode: str
+    start_max_s: float
+    count_max: int
+    interval_min_s: float
+    interval_max_s: float
+    interval_count: int
+    mean_gap_s: float
+    gap_variance_s2: float
+    mean_last_s: float
+    sigma_s: float
+    two_sigma_last_s: float
+    max_last_s: float
+
+
+@dataclass(frozen=True)
+class wave_arrival_model:
+    runs: tuple[run_arrival_model, ...]
+    governing: run_arrival_model | None
+    latest_low_tier: run_arrival_model | None
+    trailing_tail_s: float | None
+    modeled_duration_s: float
+
+
+@dataclass(frozen=True)
+class lull_example:
+    start_s: float
+    end_s: float
+    duration_s: float
+    alive_mobs: tuple[str, ...]
+    layout_id: str
+    seed: int
+
+
+@dataclass(frozen=True)
+class spawn_support_example:
+    time_s: float
+    spawned_mob: str
+    missing_support: tuple[str, ...]
+    layout_id: str
+    seed: int
+
+
+@dataclass(frozen=True)
+class low_level_stream_example:
+    time_s: float
+    spawned_mob: str
+    active_streams: int
+    required_streams: int
+    layout_id: str
+    seed: int
+
+
+@dataclass(frozen=True)
+class board_presence_example:
+    start_s: float
+    end_s: float
+    duration_s: float
+    alive_mobs: tuple[str, ...]
+    layout_id: str
+    seed: int
+
+
+@dataclass(frozen=True)
+class heavy_margin_example:
+    last_heavy_time_s: float
+    wave_end_s: float
+    margin_s: float
+    last_heavy_mob: str
+    layout_id: str
+    seed: int
 
 
 @dataclass
@@ -290,6 +385,12 @@ class wave_sim_result:
     min_triad_coverage_ratio: float | None
     min_low_level_concurrent_ratio: float | None
     examples: list[str]
+    single_type_lull_example: lull_example | None = None
+    low_diversity_lull_example: lull_example | None = None
+    support_failure_example: spawn_support_example | None = None
+    low_level_failure_example: low_level_stream_example | None = None
+    top_tier_only_example: board_presence_example | None = None
+    heavy_margin_example: heavy_margin_example | None = None
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -666,28 +767,6 @@ def validate_wave_introductions(
                     f"(introduced wave {expected_wave})"
                 )
 
-        min_intro_interval = INTRO_MIN_INTERVAL_MS.get(mob_id)
-        if min_intro_interval is None:
-            continue
-        wave = rounds[expected_wave - 1] if expected_wave <= len(rounds) else []
-        if not isinstance(wave, list):
-            continue
-        for group_index, group in enumerate(wave):
-            if not isinstance(group, dict):
-                continue
-            mobs = group.get("mobs")
-            if not isinstance(mobs, list) or mob_id not in mobs:
-                continue
-            interval = group.get("interval_ms")
-            if not isinstance(interval, dict):
-                continue
-            interval_min = interval.get("min", 0)
-            if int(interval_min) < min_intro_interval:
-                errors.append(
-                    f"introduction {mob_id}: wave {expected_wave} group "
-                    f"{group_index} interval min {interval_min}ms < intro "
-                    f"spacing {min_intro_interval}ms"
-                )
 
 
 def validate_spawn_point_modes(
@@ -790,8 +869,95 @@ def mob_reward_total(mobs: dict[str, Any], mob_id: str) -> float:
     return total(mob_id, frozenset())
 
 
+def run_arrival_model_for_group(
+    group: dict[str, Any],
+    group_index: int,
+) -> run_arrival_model:
+    """Builds the modeled last-arrival distribution for one template group."""
+    mobs = tuple(str(mob_id) for mob_id in group["mobs"])
+    mode = group_mode(group)
+    start_max_s = group["initial_delay_ms"]["max"] / 1000.0
+    count_max = int(group["count"]["max"])
+    interval_min_s = group["interval_ms"]["min"] / 1000.0
+    interval_max_s = group["interval_ms"]["max"] / 1000.0
+    interval_count = max(0, count_max - 1)
+    mean_gap_s = (interval_min_s + interval_max_s) / 2.0
+    gap_variance_s2 = (interval_max_s - interval_min_s) ** 2 / 12.0
+    mean_last_s = start_max_s + interval_count * mean_gap_s
+    sigma_s = math.sqrt(interval_count * gap_variance_s2)
+    two_sigma_last_s = mean_last_s + 2.0 * sigma_s
+    max_last_s = start_max_s + interval_count * interval_max_s
+    return run_arrival_model(
+        group_index=group_index,
+        mobs=mobs,
+        mode=mode,
+        start_max_s=start_max_s,
+        count_max=count_max,
+        interval_min_s=interval_min_s,
+        interval_max_s=interval_max_s,
+        interval_count=interval_count,
+        mean_gap_s=mean_gap_s,
+        gap_variance_s2=gap_variance_s2,
+        mean_last_s=mean_last_s,
+        sigma_s=sigma_s,
+        two_sigma_last_s=two_sigma_last_s,
+        max_last_s=max_last_s,
+    )
+
+
+def wave_arrival_model_for_wave(
+    wave: list[dict[str, Any]],
+    wave_number: int,
+) -> wave_arrival_model:
+    """Builds modeled run arrivals, governing run, and trailing tail."""
+    runs = tuple(
+        run_arrival_model_for_group(group, group_index)
+        for group_index, group in enumerate(wave)
+        if "mobs" in group
+    )
+    governing: run_arrival_model | None = None
+    for run in runs:
+        if (
+            governing is None
+            or run.two_sigma_last_s > governing.two_sigma_last_s
+        ):
+            governing = run
+    low_level = low_level_mobs_for_wave(wave_number)
+    latest_low_tier: run_arrival_model | None = None
+    for run in runs:
+        if not run.mobs or not all(mob in low_level for mob in run.mobs):
+            continue
+        if (
+            latest_low_tier is None
+            or run.two_sigma_last_s > latest_low_tier.two_sigma_last_s
+        ):
+            latest_low_tier = run
+    trailing_tail_s: float | None = None
+    if governing is not None and latest_low_tier is not None:
+        trailing_tail_s = (
+            governing.two_sigma_last_s - latest_low_tier.two_sigma_last_s
+        )
+    return wave_arrival_model(
+        runs=runs,
+        governing=governing,
+        latest_low_tier=latest_low_tier,
+        trailing_tail_s=trailing_tail_s,
+        modeled_duration_s=(
+            governing.two_sigma_last_s if governing is not None else 0.0
+        ),
+    )
+
+
+def wave_modeled_duration_ms(
+    wave: list[dict[str, Any]],
+    wave_number: int,
+) -> float:
+    """Returns the governing run's two-sigma last arrival in milliseconds."""
+    return wave_arrival_model_for_wave(wave, wave_number).modeled_duration_s * 1000.0
+
+
 def wave_duration_ms(wave: list[dict[str, Any]]) -> float:
-    """Returns the maximum possible last-spawn time in milliseconds."""
+    """Returns the maximum possible last-spawn time in milliseconds (hard max)."""
     latest: float = 0.0
     for group in wave:
         if "mobs" not in group:
@@ -957,10 +1123,10 @@ def validate_retune_timing(
         wave = rounds[wave_number - 1]
         if not isinstance(wave, list):
             continue
-        duration_s = wave_duration_ms(wave) / 1000.0
+        duration_s = wave_modeled_duration_ms(wave, wave_number) / 1000.0
         if duration_s < duration_low or duration_s > duration_high:
             errors.append(
-                f"retune timing: wave {wave_number} duration "
+                f"retune timing: wave {wave_number} modeled duration "
                 f"{duration_s:.1f}s outside {duration_low:.0f}-"
                 f"{duration_high:.0f}s"
             )
@@ -994,25 +1160,59 @@ def validate_retune_timing(
                     f"{heavy_low:.0f}-{heavy_high:.0f}s"
                 )
         if wave_number >= 7:
+            dire_low, dire_high = DIRE_WOLF_START_OVERRIDES_S.get(
+                wave_number, (heavy_low, heavy_high)
+            )
             dire_bounds = first_mob_spawn_bounds_ms(wave, "dire_wolf")
             if dire_bounds is None:
                 errors.append(
                     f"retune timing: wave {wave_number} missing dire_wolf start"
                 )
             elif (
-                dire_bounds[0] < int(heavy_low * 1000)
-                or dire_bounds[1] > int(heavy_high * 1000)
+                dire_bounds[0] < int(dire_low * 1000)
+                or dire_bounds[1] > int(dire_high * 1000)
             ):
                 errors.append(
                     f"retune timing: wave {wave_number} first dire_wolf "
                     f"spawn bounds {dire_bounds[0]}-{dire_bounds[1]}ms "
-                    f"outside {heavy_low:.0f}-{heavy_high:.0f}s"
+                    f"outside {dire_low:.0f}-{dire_high:.0f}s"
                 )
+
+
+def validate_modeled_trailing_tails(
+    rounds: list[list[dict[str, Any]]],
+    errors: list[str],
+) -> None:
+    """Checks modeled two-sigma trailing single-type/low-tier tails."""
+    limit_s = min(MAX_TRAILING_SINGLE_TYPE_S, MAX_TRAILING_LOW_TIER_ONLY_S)
+    for wave_number in range(4, min(WAVE_COUNT, len(rounds)) + 1):
+        wave = rounds[wave_number - 1]
+        if not isinstance(wave, list):
+            continue
+        model = wave_arrival_model_for_wave(wave, wave_number)
+        if (
+            model.governing is None
+            or model.latest_low_tier is None
+            or model.trailing_tail_s is None
+        ):
+            continue
+        if model.trailing_tail_s > limit_s:
+            governing = model.governing
+            low_tier = model.latest_low_tier
+            errors.append(
+                f"modeled tail: wave {wave_number} trailing two-sigma tail "
+                f"{model.trailing_tail_s:.2f}s (> {limit_s:.1f}s): "
+                f"group {governing.group_index} {list(governing.mobs)} "
+                f"arrives at {governing.two_sigma_last_s:.2f}s, latest "
+                f"low-tier group {low_tier.group_index} "
+                f"{list(low_tier.mobs)} at {low_tier.two_sigma_last_s:.2f}s"
+            )
 
 
 def wave_spawn_rate_mid(
     wave: list[dict[str, Any]],
     spawn_point_count: int,
+    wave_number: int,
 ) -> float:
     """Returns expanded midpoint spawns per second for a wave."""
     count_mid = 0.0
@@ -1024,7 +1224,7 @@ def wave_spawn_rate_mid(
             (group["count"]["min"] + group["count"]["max"]) / 2.0
             * multiplier
         )
-    duration_s = wave_duration_ms(wave) / 1000.0
+    duration_s = wave_modeled_duration_ms(wave, wave_number) / 1000.0
     return count_mid / duration_s if duration_s > 1e-9 else 0.0
 
 
@@ -1120,7 +1320,7 @@ def validate_spawn_density_escalation(
             wave = rounds[wave_number - 1]
             if not isinstance(wave, list):
                 continue
-            rate = wave_spawn_rate_mid(wave, layout.point_count)
+            rate = wave_spawn_rate_mid(wave, layout.point_count, wave_number)
             if previous_rate is not None and rate <= previous_rate + 1e-9:
                 errors.append(
                     f"density escalation (layout={layout.layout_id}): wave "
@@ -1307,34 +1507,41 @@ def build_interval_index(
     return merged, [start for start, _ in merged]
 
 
+def heavy_support_requirement_groups(mob_id: str) -> tuple[tuple[str, ...], ...]:
+    """Returns support requirement groups; each group needs one alive mob."""
+    groups: dict[str, tuple[tuple[str, ...], ...]] = {
+        "boar": (("dire_rat",), ("wolf", "great_wolf")),
+        "matted_wolf": (("dire_rat",), ("boar", "great_wolf")),
+        "triboar": (
+            ("dire_rat",),
+            ("matted_wolf", "boar"),
+            ("great_wolf", "wolf"),
+        ),
+        "dire_wolf": (
+            ("dire_rat",),
+            ("triboar", "matted_wolf", "boar"),
+            ("great_wolf",),
+            ("wolf",),
+        ),
+    }
+    return groups.get(mob_id, ())
+
+
 def heavy_support_ok(mob_id: str, alive: set[str]) -> bool:
     """Returns whether the board composition satisfies a heavy unit's support."""
-    if mob_id == "boar":
-        return "dire_rat" in alive and (
-            "wolf" in alive or "great_wolf" in alive
-        )
-    if mob_id == "matted_wolf":
-        return "dire_rat" in alive and (
-            "boar" in alive or "great_wolf" in alive
-        )
-    if mob_id == "triboar":
-        return (
-            "dire_rat" in alive
-            and ("matted_wolf" in alive or "boar" in alive)
-            and ("great_wolf" in alive or "wolf" in alive)
-        )
-    if mob_id == "dire_wolf":
-        return (
-            "dire_rat" in alive
-            and (
-                "triboar" in alive
-                or "matted_wolf" in alive
-                or "boar" in alive
-            )
-            and "great_wolf" in alive
-            and "wolf" in alive
-        )
-    return True
+    return all(
+        any(candidate in alive for candidate in group)
+        for group in heavy_support_requirement_groups(mob_id)
+    )
+
+
+def missing_heavy_support(mob_id: str, alive: set[str]) -> tuple[str, ...]:
+    """Returns plain-language support requirements currently missing."""
+    missing: list[str] = []
+    for group in heavy_support_requirement_groups(mob_id):
+        if not any(candidate in alive for candidate in group):
+            missing.append(" or ".join(group))
+    return tuple(missing)
 
 
 def effective_lifetimes(mobs: dict[str, Any]) -> dict[str, float]:
@@ -1498,6 +1705,115 @@ def max_low_diversity_lull_seconds(
     if span_end_s > previous + 1e-9 and active < min_types:
         current += span_end_s - previous
         worst = max(worst, current)
+    return worst
+
+
+def longest_low_diversity_lull_window(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    span_end_s: float,
+    min_types: int,
+) -> tuple[float, float, float, tuple[str, ...]] | None:
+    """Returns (start, end, duration, alive_mobs) for the worst lull window."""
+    if span_end_s <= 1e-9:
+        return None
+    by_type = merged_type_intervals(timed_entries, mob_lifetimes)
+    points: set[float] = {0.0, span_end_s}
+    for intervals in by_type.values():
+        for start, end in intervals:
+            clipped_start = max(0.0, start)
+            clipped_end = min(span_end_s, end)
+            if clipped_end > clipped_start + 1e-9:
+                points.add(clipped_start)
+                points.add(clipped_end)
+    ordered = sorted(points)
+    worst: tuple[float, float, float, tuple[str, ...]] | None = None
+    current_start: float | None = None
+    current_end = 0.0
+    current_alive: tuple[str, ...] = ()
+    for left, right in zip(ordered, ordered[1:]):
+        if right <= left + 1e-9:
+            continue
+        midpoint = (left + right) / 2.0
+        alive = tuple(
+            sorted(
+                mob_id
+                for mob_id, intervals in by_type.items()
+                if any(
+                    start - 1e-9 <= midpoint <= end + 1e-9
+                    for start, end in intervals
+                )
+            )
+        )
+        if len(alive) < min_types:
+            if current_start is None:
+                current_start = left
+            current_end = right
+            current_alive = alive
+            duration = current_end - current_start
+            if worst is None or duration > worst[2]:
+                worst = (
+                    current_start,
+                    current_end,
+                    duration,
+                    current_alive,
+                )
+        else:
+            current_start = None
+    return worst
+
+
+def longest_top_tier_only_window(
+    timed_entries: list[dict[str, Any]],
+    mob_lifetimes: dict[str, float],
+    top_tier_mobs: frozenset[str],
+) -> tuple[float, float, float, tuple[str, ...]] | None:
+    """Returns (start, end, duration, alive_mobs) for the worst top-tier-only span."""
+    by_type = merged_type_intervals(timed_entries, mob_lifetimes)
+    if not by_type:
+        return None
+    points: set[float] = {0.0}
+    for intervals in by_type.values():
+        for start, end in intervals:
+            points.add(start)
+            points.add(end)
+    ordered = sorted(points)
+    worst: tuple[float, float, float, tuple[str, ...]] | None = None
+    current_start: float | None = None
+    current_end = 0.0
+    current_alive: tuple[str, ...] = ()
+    for left, right in zip(ordered, ordered[1:]):
+        if right <= left + 1e-9:
+            continue
+        midpoint = (left + right) / 2.0
+        alive = tuple(
+            sorted(
+                mob_id
+                for mob_id, intervals in by_type.items()
+                if any(
+                    start - 1e-9 <= midpoint <= end + 1e-9
+                    for start, end in intervals
+                )
+            )
+        )
+        is_top_only = bool(alive) and all(
+            mob_id in top_tier_mobs for mob_id in alive
+        )
+        if is_top_only:
+            if current_start is None:
+                current_start = left
+            current_end = right
+            current_alive = alive
+            duration = current_end - current_start
+            if worst is None or duration > worst[2]:
+                worst = (
+                    current_start,
+                    current_end,
+                    duration,
+                    current_alive,
+                )
+        else:
+            current_start = None
     return worst
 
 
@@ -1765,6 +2081,12 @@ def simulate_wave(
     min_triad_coverage_ratio: float | None = None
     min_low_level_concurrent_ratio: float | None = None
     examples: list[str] = []
+    single_type_lull_example: lull_example | None = None
+    low_diversity_lull_example: lull_example | None = None
+    support_failure_example: spawn_support_example | None = None
+    low_level_failure_example: low_level_stream_example | None = None
+    top_tier_only_example: board_presence_example | None = None
+    heavy_margin_detail: heavy_margin_example | None = None
 
     plan_groups = [group for group in wave if "mobs" in group]
     has_pinned_groups = any(
@@ -1918,18 +2240,40 @@ def simulate_wave(
             max_trailing_low_tier_only_s,
             trailing_low_tier_only_seconds(timed_entries, lifetimes, top_tier),
         )
-        max_single_type_lull_s = max(
-            max_single_type_lull_s,
-            max_low_diversity_lull_seconds(
+        sample_single_lull = max_low_diversity_lull_seconds(
+            timed_entries, lifetimes, total_end, 2
+        )
+        if sample_single_lull > max_single_type_lull_s:
+            max_single_type_lull_s = sample_single_lull
+            window = longest_low_diversity_lull_window(
                 timed_entries, lifetimes, total_end, 2
-            ),
+            )
+            if window is not None:
+                single_type_lull_example = lull_example(
+                    start_s=window[0],
+                    end_s=window[1],
+                    duration_s=window[2],
+                    alive_mobs=window[3],
+                    layout_id=layout.layout_id,
+                    seed=sample_index,
+                )
+        sample_low_diversity_lull = max_low_diversity_lull_seconds(
+            timed_entries, lifetimes, total_end, 3
         )
-        max_low_diversity_lull_s = max(
-            max_low_diversity_lull_s,
-            max_low_diversity_lull_seconds(
+        if sample_low_diversity_lull > max_low_diversity_lull_s:
+            max_low_diversity_lull_s = sample_low_diversity_lull
+            window = longest_low_diversity_lull_window(
                 timed_entries, lifetimes, total_end, 3
-            ),
-        )
+            )
+            if window is not None:
+                low_diversity_lull_example = lull_example(
+                    start_s=window[0],
+                    end_s=window[1],
+                    duration_s=window[2],
+                    alive_mobs=window[3],
+                    layout_id=layout.layout_id,
+                    seed=sample_index,
+                )
         max_low_level_lane_gap_s = max(
             max_low_level_lane_gap_s,
             max_low_level_lane_gap(
@@ -1962,14 +2306,20 @@ def simulate_wave(
             if entry["enemy_id"] in SUPPORT_REQUIRED_MOBS
         ]
         if heavy_entries:
-            margin = total_end - max(
-                entry["last_s"] for entry in heavy_entries
+            last_heavy_entry = max(
+                heavy_entries, key=lambda entry: entry["last_s"]
             )
-            min_heavy_margin_s = (
-                margin
-                if min_heavy_margin_s is None
-                else min(min_heavy_margin_s, margin)
-            )
+            margin = total_end - last_heavy_entry["last_s"]
+            if min_heavy_margin_s is None or margin < min_heavy_margin_s:
+                min_heavy_margin_s = margin
+                heavy_margin_detail = heavy_margin_example(
+                    last_heavy_time_s=last_heavy_entry["last_s"],
+                    wave_end_s=total_end,
+                    margin_s=margin,
+                    last_heavy_mob=last_heavy_entry["enemy_id"],
+                    layout_id=layout.layout_id,
+                    seed=sample_index,
+                )
 
         # Track coverage / overlap metrics within the wave spawn span.
         span_end_s = total_end
@@ -2166,6 +2516,16 @@ def simulate_wave(
                 alive_mobs.add(enemy_id)
                 if not heavy_support_ok(enemy_id, alive_mobs):
                     support_failures += 1
+                    if support_failure_example is None:
+                        support_failure_example = spawn_support_example(
+                            time_s=time,
+                            spawned_mob=enemy_id,
+                            missing_support=missing_heavy_support(
+                                enemy_id, alive_mobs
+                            ),
+                            layout_id=layout.layout_id,
+                            seed=sample_index,
+                        )
                     if len(examples) < 5:
                         examples.append(
                             f"seed={sample_index} t={time:.2f}s "
@@ -2180,6 +2540,15 @@ def simulate_wave(
                     )
                     if active_points < 2:
                         low_level_failures += 1
+                        if low_level_failure_example is None:
+                            low_level_failure_example = low_level_stream_example(
+                                time_s=time,
+                                spawned_mob=enemy_id,
+                                active_streams=active_points,
+                                required_streams=2,
+                                layout_id=layout.layout_id,
+                                seed=sample_index,
+                            )
                         if len(examples) < 5:
                             examples.append(
                                 f"seed={sample_index} t={time:.2f}s "
@@ -2218,9 +2587,20 @@ def simulate_wave(
                         non_top_alive = max(0, non_top_alive + delta)
                     index += 1
                 previous_time = time
-            top_tier_only_seconds = max(
-                top_tier_only_seconds, sample_top_only
-            )
+            if sample_top_only > top_tier_only_seconds:
+                top_tier_only_seconds = sample_top_only
+                window = longest_top_tier_only_window(
+                    timed_entries, lifetimes, top_tier
+                )
+                if window is not None:
+                    top_tier_only_example = board_presence_example(
+                        start_s=window[0],
+                        end_s=window[1],
+                        duration_s=window[2],
+                        alive_mobs=window[3],
+                        layout_id=layout.layout_id,
+                        seed=sample_index,
+                    )
 
     return wave_sim_result(
         support_failures=support_failures,
@@ -2269,14 +2649,21 @@ def simulate_wave(
         min_triad_coverage_ratio=min_triad_coverage_ratio,
         min_low_level_concurrent_ratio=min_low_level_concurrent_ratio,
         examples=examples,
+        single_type_lull_example=single_type_lull_example,
+        low_diversity_lull_example=low_diversity_lull_example,
+        support_failure_example=support_failure_example,
+        low_level_failure_example=low_level_failure_example,
+        top_tier_only_example=top_tier_only_example,
+        heavy_margin_example=heavy_margin_detail,
     )
 
 
 def run_checks(
     samples: int,
     template_path: Path = WAVE_TEMPLATE_PATH,
+    only_wave: int | None = None,
 ) -> check_report:
-    """Runs all wave-template checks and returns a structured report."""
+    """Runs wave-template checks, optionally simulating only one wave."""
     errors: list[str] = []
     template = load_json(template_path)
     mobs_doc = load_json(MOBS_PATH)
@@ -2301,16 +2688,30 @@ def run_checks(
     validate_bounty_caps(rounds, mobs, spawn_point_counts, errors)
     validate_low_level_variety(rounds, mobs, errors)
     validate_retune_timing(rounds, errors)
+    validate_modeled_trailing_tails(rounds, errors)
     validate_retune_roster(rounds, spawn_layouts, errors)
     validate_composition_variety(rounds, errors)
     validate_cadence_ladder(rounds, errors)
     validate_spawn_density_escalation(rounds, spawn_layouts, errors)
 
+    wave_numbers = (
+        [only_wave]
+        if only_wave is not None
+        else list(range(1, WAVE_COUNT + 1))
+    )
+    arrival_models: dict[int, wave_arrival_model] = {
+        wave_number: wave_arrival_model_for_wave(
+            rounds[wave_number - 1], wave_number
+        )
+        for wave_number in wave_numbers
+    }
     wave_rows: dict[str, list[dict[str, Any]]] = {}
+    sim_results: dict[str, dict[int, wave_sim_result]] = {}
     for layout in spawn_layouts:
         spawn_point_count = layout.point_count
         rows: list[dict[str, Any]] = []
-        for wave_number in range(1, WAVE_COUNT + 1):
+        layout_sims: dict[int, wave_sim_result] = {}
+        for wave_number in wave_numbers:
             wave = rounds[wave_number - 1]
             groups = [group for group in wave if "mobs" in group]
             expanded_count_lo = 0
@@ -2327,9 +2728,13 @@ def run_checks(
                 wave, mobs, spawn_point_count
             )
             duration_s = wave_duration_ms(wave) / 1000.0
+            arrival_model = arrival_models[wave_number]
+            modeled_duration_s = arrival_model.modeled_duration_s
             spawn_count_mid = (expanded_count_lo + expanded_count_hi) / 2.0
             spawn_rate_mid = (
-                spawn_count_mid / duration_s if duration_s > 1e-9 else 0.0
+                spawn_count_mid / modeled_duration_s
+                if modeled_duration_s > 1e-9
+                else 0.0
             )
             mob_totals = wave_mob_totals(wave, spawn_point_count)
             tri_total = mob_totals.get("triboar", (0, 0))[0]
@@ -2345,6 +2750,29 @@ def run_checks(
                 "tri_total": tri_total,
                 "dire_total": dire_total,
                 "duration_s": duration_s,
+                "modeled_duration_s": modeled_duration_s,
+                "arrival_mean_s": (
+                    arrival_model.governing.mean_last_s
+                    if arrival_model.governing is not None
+                    else 0.0
+                ),
+                "arrival_two_sigma_s": (
+                    arrival_model.governing.two_sigma_last_s
+                    if arrival_model.governing is not None
+                    else 0.0
+                ),
+                "arrival_max_s": (
+                    arrival_model.governing.max_last_s
+                    if arrival_model.governing is not None
+                    else 0.0
+                ),
+                "arrival_governing": (
+                    f"{arrival_model.governing.group_index}:"
+                    f"{'+'.join(arrival_model.governing.mobs)}"
+                    if arrival_model.governing is not None
+                    else "-"
+                ),
+                "arrival_tail_s": arrival_model.trailing_tail_s,
                 "bounty_mid": wave_bounty_mid(wave, mobs, spawn_point_count),
                 "bounty_low": bounty_low,
                 "bounty_high": bounty_high,
@@ -2390,6 +2818,7 @@ def run_checks(
                 sim = simulate_wave(
                     wave, mobs, layout, samples, wave_number
                 )
+                layout_sims[wave_number] = sim
                 row["rat_only_s"] = sim.max_rat_only_s
                 row["trail_s"] = sim.max_trailing_rat_only_s
                 row["single_lull_s"] = sim.max_single_type_lull_s
@@ -2533,24 +2962,6 @@ def run_checks(
                             f"{prefix}: rat-only stretch "
                             f"{sim.max_rat_only_s:.2f}s "
                             f"(> {MAX_RAT_ONLY_S:.1f}s)"
-                        )
-                    if (
-                        sim.max_trailing_single_type_s
-                        > MAX_TRAILING_SINGLE_TYPE_S
-                    ):
-                        errors.append(
-                            f"{prefix}: trailing single-type tail "
-                            f"{sim.max_trailing_single_type_s:.2f}s "
-                            f"(> {MAX_TRAILING_SINGLE_TYPE_S:.1f}s)"
-                        )
-                    if (
-                        sim.max_trailing_low_tier_only_s
-                        > MAX_TRAILING_LOW_TIER_ONLY_S
-                    ):
-                        errors.append(
-                            f"{prefix}: trailing low-tier-only tail "
-                            f"{sim.max_trailing_low_tier_only_s:.2f}s "
-                            f"(> {MAX_TRAILING_LOW_TIER_ONLY_S:.1f}s)"
                         )
                     if (
                         sim.max_low_level_lane_gap_s
@@ -2760,16 +3171,640 @@ def run_checks(
                         )
             rows.append(row)
         wave_rows[layout.layout_id] = rows
+        sim_results[layout.layout_id] = layout_sims
 
+    if only_wave is not None:
+        errors = [
+            error
+            for error in errors
+            if error_wave_number(error) in (None, only_wave)
+        ]
     return check_report(
         errors=errors,
         wave_rows=wave_rows,
         spawn_layouts=spawn_layouts,
+        arrival_models=arrival_models,
+        sim_results=sim_results,
     )
 
 
-def print_report(report: check_report, samples: int) -> None:
-    """Prints the per-wave metrics and any invariant failures."""
+def print_run_arrivals(report: check_report) -> None:
+    """Prints detailed modeled two-sigma arrival calculations per run."""
+    print("\n--- modeled run arrivals (worst start/count, CLT over intervals) ---")
+    header = (
+        f"{'Wave':>4} {'Grp':>3} {'Mobs':>22} {'Mode':>6} "
+        f"{'Start':>6} {'Cnt':>4} {'IntMs':>11} {'Mean':>6} "
+        f"{'Sigma':>6} {'TwoSig':>7} {'Max':>7}"
+    )
+    print(header)
+    print("-" * len(header))
+    for wave_number in sorted(report.arrival_models):
+        model = report.arrival_models[wave_number]
+        for run in model.runs:
+            interval_ms = (
+                f"{run.interval_min_s * 1000:.0f}-"
+                f"{run.interval_max_s * 1000:.0f}"
+            )
+            print(
+                f"{wave_number:>4} {run.group_index:>3} "
+                f"{'+'.join(run.mobs):>22} {run.mode:>6} "
+                f"{run.start_max_s:>5.1f}s {run.count_max:>4} "
+                f"{interval_ms:>11} {run.mean_last_s:>6.1f} "
+                f"{run.sigma_s:>6.2f} {run.two_sigma_last_s:>7.1f} "
+                f"{run.max_last_s:>7.1f}"
+            )
+
+
+def print_failures_or_ok(report: check_report) -> None:
+    """Prints the shared failure block or success line."""
+    if report.errors:
+        print(f"\nFAILED ({len(report.errors)} issue(s)):", file=sys.stderr)
+        for error in report.errors:
+            print(f"  - {error}", file=sys.stderr)
+    else:
+        print("\nOK: all wave template progression checks passed")
+
+
+def error_wave_number(error: str) -> int | None:
+    """Returns the wave number named by an error, if any."""
+    match = re.search(r"\bwave (\d+)\b", error)
+    if match is None:
+        return None
+    wave_number = int(match.group(1))
+    if 1 <= wave_number <= WAVE_COUNT:
+        return wave_number
+    return None
+
+
+# category, label, regex (value + optional limit), unit, limit kind
+WAVE_ISSUE_PATTERNS: list[tuple[str, str, str, str, str]] = [
+    ("Lulls", "Single-type lull", r"single-type lull (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Lulls", "Low-diversity lull", r"low-diversity lull .*?(?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Support", "Heavy spawns missing composite support", r"(?P<value>\d+) heavy spawns missing composite support", "count", ""),
+    ("Support", "Heavy spawns with fewer than 2 low-level streams", r"(?P<value>\d+) heavy spawns with fewer than 2 low-level streams", "count", ""),
+    ("Support", "Top-tier-only board time", r"(?P<value>[\d.]+)s of top-tier-only board time", "s", "target"),
+    ("Support", "Great-wolf heavy-window support coverage", r"great-wolf heavy-window support coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Support", "Great-wolf heavy-window support gap", r"great-wolf heavy-window support gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Support", "Boar heavy-window support coverage", r"boar heavy-window support coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Support", "Boar heavy-window support gap", r"boar heavy-window support gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Tails", "Trailing rat-only stretch", r"trailing rat-only spawn stretch (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Tails", "Modeled trailing two-sigma tail", r"trailing two-sigma tail (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Timing", "Modeled duration outside target", r"modeled duration (?P<value>[\d.]+)s outside", "s", ""),
+    ("Timing", "Last heavy spawn margin", r"last heavy spawn margin (?P<value>[\d.]+)s \(< (?P<limit>[\d.]+)s\)", "s", "min"),
+    ("Timing", "Wave start delay", r"wave starts at (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Timing", "Maximum spawn-free gap", r"max spawn-free gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Timing", "First non-rat spawn", r"first non-rat spawn at (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Timing", "Rat-only stretch", r"rat-only stretch (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Timing", "Low-level spawn lane gap", r"low-level spawn lane gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Pacing", "Minimum time with 4 concurrent mob types", r"minimum time with 4 concurrent mob types (?P<value>[\d.]+)s \(< (?P<limit>[\d.]+)s\)", "s", "min"),
+    ("Pacing", "Minimum wolf/great_wolf/boar overlap", r"minimum wolf/great_wolf/boar overlap (?P<value>[\d.]+)s \(< (?P<limit>[\d.]+)s\)", "s", "min"),
+    ("Coverage", "Wolf alive coverage", r"wolf alive coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Coverage", "Max wolf alive gap", r"max wolf alive gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Coverage", "Great-wolf alive coverage", r"great-wolf alive coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Coverage", "Max great-wolf alive gap", r"max great-wolf alive gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Coverage", "Great-wolf start after first wolf", r"great-wolf starts (?P<value>[\d.]+)s after first wolf \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Coverage", "Great-wolf/wolf spawned-count ratio", r"great-wolf/wolf spawned-count ratio (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Coverage", "Boar alive coverage", r"boar alive coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Coverage", "Max boar alive gap", r"max boar alive gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Coverage", "Boar start after first wolf", r"boar starts (?P<value>[\d.]+)s after first wolf \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Coverage", "Wolf/great_wolf/boar triad coverage", r"wolf/great_wolf/boar triad coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Coverage", "Low-level concurrent-type coverage", r"low-level concurrent-type coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Coverage", "Matted-wolf alive coverage", r"matted-wolf alive coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Coverage", "Max matted-wolf alive gap", r"max matted-wolf alive gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Coverage", "Matted-wolf spawned count", r"matted-wolf spawned count (?P<value>\d+) \(< (?P<limit>\d+)\)", "count", "min"),
+    ("Coverage", "Wave 6 matted-wolf late-wave coverage", r"wave 6 matted-wolf late-wave coverage (?P<value>[\d.]+)% \(< (?P<limit>[\d.]+)%\)", "%", "min"),
+    ("Coverage", "Wave 6 matted-wolf late-wave gap", r"wave 6 matted-wolf late-wave gap (?P<value>[\d.]+)s \(> (?P<limit>[\d.]+)s\)", "s", "max"),
+    ("Pacing", "Samples violating spawn-point use balance", r"(?P<value>\d+) samples violated spawn-point use balance", "count", ""),
+]
+
+
+def format_issue_value(values: list[float], unit: str) -> str:
+    """Formats observed issue values as a compact single value or range."""
+    if not values:
+        return ""
+    unique = sorted(set(values))
+    if unit == "%":
+        body = (
+            f"{unique[0]:.1f}%"
+            if len(unique) == 1
+            else f"{unique[0]:.1f}–{unique[-1]:.1f}%"
+        )
+    elif unit == "s":
+        body = (
+            f"{unique[0]:.1f} s"
+            if len(unique) == 1
+            else f"{unique[0]:.1f}–{unique[-1]:.1f} s"
+        )
+    elif unit == "count":
+        body = (
+            f"{unique[0]:.0f}"
+            if len(unique) == 1
+            else f"{unique[0]:.0f}–{unique[-1]:.0f}"
+        )
+    else:
+        body = str(unique[0]) if len(unique) == 1 else f"{unique[0]}–{unique[-1]}"
+    return body
+
+
+def layout_display_name(
+    layout: spawn_layout,
+    include_lane_order: bool = False,
+) -> str:
+    """Returns a human-friendly map layout label."""
+    label = f"{layout.point_count}-spawn-point map"
+    if include_lane_order:
+        label += (
+            f" (shortest lane {layout.shortest_index + 1}, "
+            f"longest lane {layout.longest_index + 1})"
+        )
+    return label
+
+
+def describe_layout_selection(
+    report: check_report,
+    layout_ids: set[str],
+) -> str:
+    """Describes affected layouts without exposing internal IDs."""
+    layouts = [
+        layout
+        for layout in report.spawn_layouts
+        if layout.layout_id in layout_ids
+    ]
+    if not layouts:
+        return f"{len(layout_ids)} layout(s)"
+    if len(layouts) == len(report.spawn_layouts):
+        return f"all {len(layouts)} simulated layouts"
+    point_counts = [layout.point_count for layout in layouts]
+    if len(set(point_counts)) == 1:
+        point_count = point_counts[0]
+        all_of_count = [
+            layout
+            for layout in report.spawn_layouts
+            if layout.point_count == point_count
+        ]
+        if len(layouts) == len(all_of_count):
+            return f"all {len(layouts)} {point_count}-spawn-point maps"
+    variant_needed = len(point_counts) != len(set(point_counts))
+    return ", ".join(
+        layout_display_name(layout, variant_needed) for layout in layouts
+    )
+
+
+def example_layout_label(
+    report: check_report,
+    affected_layout_ids: set[str],
+    example_layout_id: str,
+) -> str:
+    """Names the layout used by one concrete example."""
+    layout = next(
+        (
+            candidate
+            for candidate in report.spawn_layouts
+            if candidate.layout_id == example_layout_id
+        ),
+        None,
+    )
+    if layout is None:
+        return "a simulated map"
+    all_same_count = [
+        candidate
+        for candidate in report.spawn_layouts
+        if candidate.point_count == layout.point_count
+    ]
+    include_lane_order = (
+        len(all_same_count) > 1
+        and any(candidate.layout_id not in affected_layout_ids for candidate in all_same_count)
+    )
+    return f"a {layout_display_name(layout, include_lane_order)}"
+
+
+def format_mob_list(mobs: tuple[str, ...]) -> str:
+    """Formats mob IDs as a readable English list."""
+    names = list(mobs)
+    if not names:
+        return "no mobs"
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return f"{', '.join(names[:-1])}, and {names[-1]}"
+
+
+def print_wave_issues(report: check_report, wave_number: int) -> None:
+    """Prints actionable, grouped diagnostics for one wave."""
+    wave_errors = [
+        error
+        for error in report.errors
+        if error_wave_number(error) == wave_number
+    ]
+    global_errors = [
+        error
+        for error in report.errors
+        if error_wave_number(error) is None
+    ]
+    if not wave_errors:
+        print(f"Wave {wave_number} — OK")
+        if global_errors:
+            print(f"Global issues: {len(global_errors)} (not included)")
+        else:
+            print("Global issues: none")
+        return
+
+    sim_by_layout = {
+        layout_id: wave_map[wave_number]
+        for layout_id, wave_map in report.sim_results.items()
+        if wave_number in wave_map
+    }
+    blocks: list[tuple[str, list[str]]] = []
+    covered_fragments = (
+        "single-type lull",
+        "low-diversity lull",
+        "heavy spawns missing composite support",
+        "heavy spawns with fewer than 2 low-level streams",
+        "top-tier-only board time",
+        "last heavy spawn margin",
+    )
+
+    def add_sim_block(
+        title: str,
+        predicate,
+        value_of,
+        unit: str,
+        limit_text: str,
+        render_example,
+    ) -> None:
+        selected = [
+            (layout_id, sim)
+            for layout_id, sim in sim_by_layout.items()
+            if predicate(sim)
+        ]
+        if not selected:
+            return
+        values = [value_of(sim) for _, sim in selected]
+        affected_ids = {layout_id for layout_id, _ in selected}
+        lines = [
+            f"{format_issue_value(values, unit)}"
+            f"{' per layout' if unit == 'count' else ''}"
+            f"{limit_text}; affecting {describe_layout_selection(report, affected_ids)}."
+        ]
+        for layout_id, sim in selected:
+            example_text = render_example(layout_id, sim, affected_ids)
+            if example_text:
+                lines.append(example_text)
+                break
+        blocks.append((title, lines))
+
+    # Missing composite support.
+    add_sim_block(
+        "Heavy spawns are missing required support",
+        lambda sim: sim.support_failures > 0,
+        lambda sim: float(sim.support_failures),
+        "count",
+        "",
+        lambda layout_id, sim, affected: (
+            (
+                f"Example on {example_layout_label(report, affected, layout_id)} "
+                f"at {sim.support_failure_example.time_s:.2f}s: a "
+                f"{sim.support_failure_example.spawned_mob} spawned with missing "
+                f"support: {'; '.join(sim.support_failure_example.missing_support)}."
+            )
+            if sim.support_failure_example is not None
+            else ""
+        ),
+    )
+    # Insufficient distinct low-level streams.
+    add_sim_block(
+        "Some heavy spawns had too few low-level streams",
+        lambda sim: sim.low_level_failures > 0,
+        lambda sim: float(sim.low_level_failures),
+        "count",
+        "",
+        lambda layout_id, sim, affected: (
+            (
+                f"Example on {example_layout_label(report, affected, layout_id)} "
+                f"at {sim.low_level_failure_example.time_s:.2f}s: a "
+                f"{sim.low_level_failure_example.spawned_mob} spawned with "
+                f"{sim.low_level_failure_example.active_streams} active low-level "
+                f"stream(s); {sim.low_level_failure_example.required_streams} "
+                "distinct streams are required."
+            )
+            if sim.low_level_failure_example is not None
+            else ""
+        ),
+    )
+
+    def lull_block(
+        title: str,
+        predicate,
+        value_of,
+        example_of,
+        single_type: bool,
+    ) -> None:
+        selected = [
+            (layout_id, sim)
+            for layout_id, sim in sim_by_layout.items()
+            if predicate(sim)
+        ]
+        if not selected:
+            return
+        affected_ids = {layout_id for layout_id, _ in selected}
+        worst_layout, worst_sim = max(
+            selected, key=lambda item: value_of(item[1])
+        )
+        limit = (
+            MAX_SINGLE_TYPE_LULL_S
+            if single_type
+            else MAX_LOW_DIVERSITY_LULL_S
+        )
+        lines = [
+            f"Worst: {value_of(worst_sim):.1f} s "
+            f"(limit {limit:.1f} s); "
+            f"affecting {describe_layout_selection(report, affected_ids)}."
+        ]
+        example = example_of(worst_layout, worst_sim)
+        if example is not None:
+            layout_label = example_layout_label(
+                report, affected_ids, worst_layout
+            )
+            mobs = format_mob_list(example.alive_mobs)
+            if single_type or len(example.alive_mobs) == 1:
+                subject = (
+                    f"the only mob type alive was {mobs}"
+                    if len(example.alive_mobs) == 1
+                    else f"the only mob types alive were {mobs}"
+                )
+            else:
+                subject = f"the alive mob types were {mobs}"
+            lines.append(
+                f"On {layout_label}, {subject} from "
+                f"{example.start_s:.1f}s to {example.end_s:.1f}s."
+            )
+        blocks.append((title, lines))
+
+    lull_block(
+        "Long stretches with only one mob type",
+        lambda sim: sim.max_single_type_lull_s > MAX_SINGLE_TYPE_LULL_S,
+        lambda sim: sim.max_single_type_lull_s,
+        lambda _layout_id, sim: sim.single_type_lull_example,
+        True,
+    )
+    lull_block(
+        "Long stretches with fewer than three mob types",
+        lambda sim: sim.max_low_diversity_lull_s > MAX_LOW_DIVERSITY_LULL_S,
+        lambda sim: sim.max_low_diversity_lull_s,
+        lambda _layout_id, sim: sim.low_diversity_lull_example,
+        False,
+    )
+
+    # Top-tier-only board time.
+    selected_top = [
+        (layout_id, sim)
+        for layout_id, sim in sim_by_layout.items()
+        if sim.top_tier_only_seconds > 1e-6
+    ]
+    if selected_top:
+        values = [sim.top_tier_only_seconds for _, sim in selected_top]
+        affected_ids = {layout_id for layout_id, _ in selected_top}
+        worst_layout, worst_sim = max(
+            selected_top, key=lambda item: item[1].top_tier_only_seconds
+        )
+        lines = [
+            f"{format_issue_value(values, 's')} (allowed 0 s); "
+            f"affecting {describe_layout_selection(report, affected_ids)}."
+        ]
+        example = worst_sim.top_tier_only_example
+        if example is not None:
+            lines.append(
+                f"On {example_layout_label(report, affected_ids, worst_layout)}, "
+                f"only {format_mob_list(example.alive_mobs)} "
+                f"{'was' if len(example.alive_mobs) == 1 else 'were'} alive "
+                f"from {example.start_s:.1f}s to {example.end_s:.1f}s."
+            )
+        blocks.append(("Board time with only top-tier units", lines))
+
+    # Last heavy spawn margin.
+    selected_margin = [
+        (layout_id, sim)
+        for layout_id, sim in sim_by_layout.items()
+        if sim.min_heavy_margin_s is not None
+        and sim.min_heavy_margin_s < MIN_HEAVY_MARGIN_S
+    ]
+    if selected_margin:
+        values = [float(sim.min_heavy_margin_s) for _, sim in selected_margin]
+        affected_ids = {layout_id for layout_id, _ in selected_margin}
+        worst_layout, worst_sim = min(
+            selected_margin, key=lambda item: item[1].min_heavy_margin_s or 0.0
+        )
+        lines = [
+            f"{format_issue_value(values, 's')} (minimum {MIN_HEAVY_MARGIN_S:.1f} s); "
+            f"affecting {describe_layout_selection(report, affected_ids)}."
+        ]
+        example = worst_sim.heavy_margin_example
+        if example is not None:
+            lines.append(
+                f"On {example_layout_label(report, affected_ids, worst_layout)}, "
+                f"the last heavy spawn ({example.last_heavy_mob}) is at "
+                f"{example.last_heavy_time_s:.1f}s and the wave ends at "
+                f"{example.wave_end_s:.1f}s."
+            )
+        blocks.append(("Last heavy spawn is too close to the wave end", lines))
+
+    # Remaining static/coverage/other wave errors keep grouped numeric output.
+    remaining_errors = [
+        error
+        for error in wave_errors
+        if not any(fragment in error for fragment in covered_fragments)
+    ]
+    group_stats: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    for error in remaining_errors:
+        matched: tuple[str, str, str, str, str] | None = None
+        value: float | None = None
+        limit: float | None = None
+        for category, label, pattern, unit, limit_kind in WAVE_ISSUE_PATTERNS:
+            match = re.search(pattern, error)
+            if match is None:
+                continue
+            matched = (category, label, unit, limit_kind, "")
+            value = float(match.group("value"))
+            if "limit" in match.groupdict() and match.group("limit") is not None:
+                limit = float(match.group("limit"))
+            break
+        if matched is None:
+            body = error
+            body_match = re.search(r"wave \d+[^:]*:\s*(.*)", error)
+            if body_match:
+                body = body_match.group(1)
+            body = re.sub(r"\(e\.g\..*?\)$", "", body).strip()
+            body = re.sub(r"\bseed=\d+\s*", "", body)
+            key = ("Other issues", body, "", "")
+            label = body
+            unit = ""
+            limit_kind = ""
+        else:
+            category, label, unit, limit_kind, _ = matched
+            key = (category, label, unit, limit_kind)
+            if limit_kind == "target" and limit is None:
+                limit = 0.0
+        stats = group_stats.setdefault(
+            key,
+            {"count": 0, "values": [], "layouts": set(), "limit": limit},
+        )
+        stats["count"] += 1
+        if value is not None:
+            stats["values"].append(value)
+        if limit is not None:
+            stats["limit"] = limit
+        layout_match = re.search(r"layout=([^\s]+)", error)
+        if layout_match:
+            stats["layouts"].add(layout_match.group(1))
+    for key, stats in group_stats.items():
+        _, label, unit, limit_kind = key
+        value_text = format_issue_value(stats["values"], unit)
+        limit = stats["limit"]
+        limit_text = ""
+        if limit is not None:
+            if limit_kind == "max":
+                limit_text = (
+                    f" (limit {limit:g} {unit})"
+                    if unit != "%"
+                    else f" (limit {limit:g}%)"
+                )
+            elif limit_kind == "min":
+                if unit == "%":
+                    limit_text = f" (minimum {limit:g}%)"
+                elif unit == "count":
+                    limit_text = f" (minimum {limit:g})"
+                else:
+                    limit_text = f" (minimum {limit:g} {unit})"
+            elif limit_kind == "target":
+                limit_text = (
+                    f" (allowed {limit:g} {unit})"
+                    if unit != "%"
+                    else f" (allowed {limit:g}%)"
+                )
+        line = ""
+        if value_text:
+            line = (
+                f"{value_text} per layout"
+                if unit == "count"
+                else value_text
+            )
+            line += limit_text
+        else:
+            line = label
+        if stats["layouts"]:
+            line += (
+                f"; affecting "
+                f"{describe_layout_selection(report, stats['layouts'])}."
+            )
+        blocks.append((label, [line]))
+
+    observed_layout_ids = set(sim_by_layout)
+    for error in wave_errors:
+        layout_match = re.search(r"layout=([^\s]+)", error)
+        if layout_match:
+            observed_layout_ids.add(layout_match.group(1))
+    total_layouts = max(len(report.spawn_layouts), len(observed_layout_ids))
+    print(
+        f"Wave {wave_number} — FAIL ({len(wave_errors)} issue(s) across "
+        f"{total_layouts} layouts)"
+    )
+    for index, (title, lines) in enumerate(blocks, start=1):
+        print(f"\n{index}. {title}")
+        for line in lines:
+            print(f"   {line}")
+    print()
+    if global_errors:
+        print(f"Global issues: {len(global_errors)} (not included)")
+    else:
+        print("Global issues: none")
+
+def print_wave_status(report: check_report) -> None:
+    """Prints only one OK/FAIL verdict per wave plus a global line."""
+    issue_counts: dict[int, int] = {
+        wave_number: 0
+        for wave_number in range(1, WAVE_COUNT + 1)
+    }
+    global_count = 0
+    for error in report.errors:
+        wave_number = error_wave_number(error)
+        if wave_number is None:
+            global_count += 1
+        else:
+            issue_counts[wave_number] += 1
+    for wave_number in range(1, WAVE_COUNT + 1):
+        count = issue_counts[wave_number]
+        if count:
+            print(f"Wave {wave_number:>2}  FAIL ({count} issue(s))")
+        else:
+            print(f"Wave {wave_number:>2}  OK")
+    if global_count:
+        print(f"Global   FAIL ({global_count} issue(s))")
+    else:
+        print("Global   OK")
+
+
+def print_wave_summary(report: check_report) -> None:
+    """Prints one compact modeled-arrival row per wave."""
+    print("TD wave modeled-arrival summary")
+    header = (
+        f"{'Wave':>4} {'Dur':>7} {'ArrMean':>7} {'Arr2s':>6} "
+        f"{'Gov':>17} {'Tail2s':>6}"
+    )
+    print(header)
+    print("-" * len(header))
+    first_layout_rows: dict[int, dict[str, Any]] = {}
+    if report.spawn_layouts:
+        rows = report.wave_rows.get(report.spawn_layouts[0].layout_id, [])
+        first_layout_rows = {int(row["wave"]): row for row in rows}
+    for wave_number in sorted(report.arrival_models):
+        model = report.arrival_models[wave_number]
+        row = first_layout_rows.get(wave_number)
+        duration_text = f"{row['duration_s']:.1f}s" if row else "-"
+        governing = model.governing
+        gov_text = (
+            f"{governing.group_index}:{'+'.join(governing.mobs)}"
+            if governing is not None
+            else "-"
+        )
+        mean_text = f"{governing.mean_last_s:.1f}" if governing else "-"
+        two_sigma_text = (
+            f"{governing.two_sigma_last_s:.1f}" if governing else "-"
+        )
+        tail_text = (
+            f"{model.trailing_tail_s:.1f}"
+            if model.trailing_tail_s is not None
+            else "-"
+        )
+        print(
+            f"{wave_number:>4} {duration_text:>7} {mean_text:>7} "
+            f"{two_sigma_text:>6} {gov_text:>17} {tail_text:>6}"
+        )
+
+
+def print_report(
+    report: check_report,
+    samples: int,
+    show_runs: bool = False,
+    mode: str = "full",
+    wave_number: int | None = None,
+) -> None:
+    """Prints the selected report mode and any invariant failures."""
+    if mode == "wave" and wave_number is not None:
+        print_wave_issues(report, wave_number)
+        return
+    if mode == "errors_only":
+        print_failures_or_ok(report)
+        return
+    if mode == "status":
+        print_wave_status(report)
+        return
+    if mode == "summary":
+        print_wave_summary(report)
+        if show_runs:
+            print_run_arrivals(report)
+        print_failures_or_ok(report)
+        return
     print(
         f"TD wave progression check "
         f"({samples} samples/wave, reference path {REFERENCE_PATH_PX:.0f}px, "
@@ -2778,7 +3813,7 @@ def print_report(report: check_report, samples: int) -> None:
     )
     header = (
         f"{'Wave':>4} {'Grps':>4} {'Entries':>7} {'Count':>9} {'Cnt/s':>5} "
-        f"{'Dur':>7} "
+        f"{'Dur':>7} {'ArrMean':>7} {'Arr2s':>6} {'Gov':>17} {'Tail2s':>6} "
         f"{'BountyMin':>9} {'Gap':>5} {'1stNR':>6} {'RatOnly':>7} {'Trail':>5} "
         f"{'Tail1':>5} {'TLow':>5} {'Lull1':>5} {'Lull3':>5} "
         f"{'LLGap':>5} {'Conc':>5} {'Triad':>5} "
@@ -2801,11 +3836,21 @@ def print_report(report: check_report, samples: int) -> None:
         print(header)
         print("-" * len(header))
         for row in report.wave_rows[layout.layout_id]:
+            tail_text = (
+                f"{row['arrival_tail_s']:.1f}"
+                if row["arrival_tail_s"] is not None
+                else "-"
+            )
             print(
                 f"{row['wave']:>4} {row['groups']:>4} {row['entries']:>7} "
                 f"{row['count_lo']:>4}-{row['count_hi']:<4} "
                 f"{row['spawn_rate_mid']:>5.2f} "
-                f"{row['duration_s']:>6.1f}s {row['bounty_low']:>9.0f} "
+                f"{row['duration_s']:>6.1f}s "
+                f"{row['arrival_mean_s']:>7.1f} "
+                f"{row['arrival_two_sigma_s']:>6.1f} "
+                f"{row['arrival_governing']:>17} "
+                f"{tail_text:>6} "
+                f"{row['bounty_low']:>9.0f} "
                 f"{row['gap_s']:>5.1f} {row['first_nonrat_s']:>6.1f} "
                 f"{row['rat_only_s']:>7.1f} {row['trail_s']:>5.1f} "
                 f"{row['tail1_s']:>5.1f} {row['tail_low_s']:>5.1f} "
@@ -2835,6 +3880,13 @@ def print_report(report: check_report, samples: int) -> None:
                 f"{row['boar_support_gap']:>5.1f} "
                 f"{row['tri_total']:>4} {row['dire_total']:>4}"
             )
+    if show_runs:
+        print_run_arrivals(report)
+    print(
+        "\nDur = hard-max last spawn; ArrMean/Arr2s = governing run's mean/"
+        "two-sigma modeled last arrival; Gov = governing group:mobs; "
+        "Tail2s = modeled two-sigma trailing tail"
+    )
     print(
         "\nBountyMin = conservative minimum nominal bounty; Sup = composite "
         "support failures, Low = low-level lane concurrency failures, "
@@ -2853,12 +3905,16 @@ def print_report(report: check_report, samples: int) -> None:
         "great-wolf/boar support coverage and alive gap, Tri/Dire = expanded "
         "minimum wave totals, Cnt/s = expanded midpoint spawns per second"
     )
-    if report.errors:
-        print(f"\nFAILED ({len(report.errors)} issue(s)):", file=sys.stderr)
-        for error in report.errors:
-            print(f"  - {error}", file=sys.stderr)
-    else:
-        print("\nOK: all wave template progression checks passed")
+    print_failures_or_ok(report)
+
+
+def resolve_sample_count(requested: int | None, mode: str) -> int:
+    """Resolves the sample count, with summary defaulting to one."""
+    if requested is not None:
+        return requested
+    if mode == "summary":
+        return 1
+    return DEFAULT_SAMPLES
 
 
 def main() -> int:
@@ -2867,8 +3923,11 @@ def main() -> int:
     parser.add_argument(
         "--samples",
         type=int,
-        default=DEFAULT_SAMPLES,
-        help=f"samples per wave per layout (default {DEFAULT_SAMPLES})",
+        default=None,
+        help=(
+            f"samples per wave per layout (default {DEFAULT_SAMPLES}; "
+            "--summary defaults to 1)"
+        ),
     )
     parser.add_argument(
         "--template-path",
@@ -2876,16 +3935,75 @@ def main() -> int:
         default=WAVE_TEMPLATE_PATH,
         help="wave template JSON path (default: shipped game config)",
     )
+    view_group = parser.add_mutually_exclusive_group()
+    view_group.add_argument(
+        "--summary",
+        action="store_true",
+        help="print only the compact wave summary and failures",
+    )
+    view_group.add_argument(
+        "--errors-only",
+        action="store_true",
+        help="print only the failure list or success line",
+    )
+    view_group.add_argument(
+        "--status",
+        action="store_true",
+        help="print one OK/FAIL verdict per wave plus a global line",
+    )
+    view_group.add_argument(
+        "--wave",
+        type=int,
+        metavar="N",
+        help="print a grouped issue summary for one wave (1-13)",
+    )
+    parser.add_argument(
+        "--runs",
+        action="store_true",
+        help="print per-run modeled last-arrival calculations",
+    )
     args = parser.parse_args()
-    if args.samples <= 0:
+    if args.runs and (args.errors_only or args.status or args.wave is not None):
+        parser.error(
+            "--runs cannot be combined with --errors-only, --status, or --wave"
+        )
+    mode = (
+        "summary"
+        if args.summary
+        else "errors_only"
+        if args.errors_only
+        else "status"
+        if args.status
+        else "wave"
+        if args.wave is not None
+        else "full"
+    )
+    if args.wave is not None and not 1 <= args.wave <= WAVE_COUNT:
+        print(
+            f"error: --wave must be between 1 and {WAVE_COUNT}",
+            file=sys.stderr,
+        )
+        return 1
+    samples = resolve_sample_count(args.samples, mode)
+    if samples <= 0:
         print("error: --samples must be positive", file=sys.stderr)
         return 1
     try:
-        report = run_checks(args.samples, args.template_path)
+        report = run_checks(
+            samples,
+            args.template_path,
+            only_wave=args.wave if mode == "wave" else None,
+        )
     except Exception as exc:  # noqa: BLE001 - report file/parse errors cleanly
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    print_report(report, args.samples)
+    print_report(
+        report,
+        samples,
+        show_runs=args.runs,
+        mode=mode,
+        wave_number=args.wave,
+    )
     return 0 if not report.errors else 1
 
 

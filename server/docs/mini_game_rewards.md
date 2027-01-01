@@ -147,12 +147,28 @@ snapshots before rewriting waves 4–13:
   conservative minimum bounty at the 1000 cap. Wave 5 boars use `"each"`; wave
   5 is the first wave where boar runs expand across every spawn point.
 - Introduction order in the general template: `matted_wolf` first appears on
-  wave 4 with wide intro spacing (`interval_ms` ≥ 10000 ms), `triboar` first
-  on wave 6, and `dire_wolf` first on wave 7; each continues to appear through
-  wave 13. `triboar`'s W6 intro is no longer a single wide-spaced run: it has
-  a 6–8 total and starts 20–30 s in, with the new W6 retune rules below.
-  `mob_unlocks` thresholds are unchanged and still gate availability by
-  character progress.
+  wave 4, `triboar` first on wave 6, and `dire_wolf` first on wave 7; each
+  continues to appear through wave 13. There is no fixed introduction interval
+  floor; modeled duration/tails and the sampled support checks judge the intro
+  cadence. `triboar`'s W6 intro is a 6–8 total starting 20–30 s in, with the
+  W6 retune rules below. `mob_unlocks` thresholds are unchanged and still gate
+  availability by character progress.
+- Modeled run arrivals (checker): run completion uses the worst-case initial
+  delay and count, with the sum of the `count − 1` independent uniform interval
+  draws approximated as normal by the central limit theorem. For each run,
+  `mean = start_max + n·μ` and `σ = √(n·(gap_max − gap_min)²/12)`. The reported
+  last arrival is `mean + 2σ`; a wave's modeled duration is the latest such
+  arrival across its runs (lane expansion does not multiply the arrival time).
+  W5–W13 duration and trailing single-type/low-tier tail checks use the modeled
+  two-sigma values rather than maximum-interval arithmetic; sampled tail maxima
+  remain report-only diagnostics. The checker reports `ArrMean`, `Arr2s`,
+  `Gov`, and `Tail2s`; `--summary` prints only one compact wave table plus
+  failures and defaults to one sample unless `--samples` is explicit,
+  `--errors-only` prints only failures/pass, `--status` prints one OK/FAIL
+  line per wave plus a global line, `--wave N` prints actionable grouped
+  diagnostics (times, mobs, missing support, friendly layout names; no seeds or
+  internal layout IDs) and simulates only that wave, and `--runs` adds the
+  per-run calculation to full or summary output.
 - W5–W13 cadence ladder: the main great-wolf and boar support streams tighten
   progressively instead of W5 being denser than later waves. W5 anchors great
   wolves at 1200 ms (all W5 great-wolf groups 1150–1250 ms) and boars at
@@ -173,7 +189,7 @@ snapshots before rewriting waves 4–13:
   timing into that window, moves matted wolves earlier inside the support
   window, and ends its low-level and top-tier tails together. W1/W2 are the
   accepted hand-edited snapshots; W3's frozen hash is unchanged.
-- W6–W13 retune (about 90 s, checker band 85–95 s): density is preserved or
+- W6–W13 retune (about 90 s, checker band 85–95 s modeled): density is preserved or
   increased rather than thinned; duplicate mixed low-level group signatures
   are removed and the remaining mixed groups are scheduled for distinct
   transition/support roles. W6 `matted_wolf` starts 8–12 s in and sustains
@@ -181,9 +197,10 @@ snapshots before rewriting waves 4–13:
   >4 s); W6 `triboar` totals 6–8 and first spawns 20–30 s in; W7 `triboar`
   totals ≥30 with no `"each"`; W8 is the first wave with a `triboar`
   `"each"` run and W8+ tri-boar totals strictly rise every wave. `dire_wolf`
-  still debuts on W7; every W7+ wave has its first dire wolf 20–30 s in, and
-  W8+ dire-wolf totals strictly escalate (minimum expanded totals 4, 6, 9,
-  13, 18, 24 for W8–W13). Existing support, lull, tail, coverage, interval,
+  still debuts on W7; every W7+ wave except W10 has its first dire wolf
+  20–30 s in, W8+ dire-wolf totals strictly escalate (minimum expanded totals
+  4, 6, 9, 13, 18, 24 for W8–W13), and W10's three 9-unit dire-wolf runs start
+  at 12/30/48 s with 3–4 s intervals (first spawn 12–30 s allowed for W10). Existing support, lull, tail, coverage, interval,
   and bounty rules still apply; the checker also reports expanded midpoint
   spawns/second (`Cnt/s`) and minimum tri-boar/dire-wolf totals per layout.
 - Hard per-mob interval floors (ms) are `dire_rat` 650, `wolf` 800,
@@ -233,7 +250,8 @@ snapshots before rewriting waves 4–13:
   `wolf`+`great_wolf`+`boar` overlap.
 
 `tools/td_wave_progression_check.py` verifies the wave 1/2/3 snapshots,
-introduction waves/continuity/intro spacing (matted W4 only), wave-relative
+introduction waves/continuity (no fixed intro-spacing floor), modeled
+two-sigma run arrivals used for duration/tails, wave-relative
 low-level fan-out / pinning rules, wave-relative multi-mob grouping rules, the
 W6–W13 duration/start/roster/each/escalation/no-duplicate-mixed-group retune
 contract, W5–W13 cadence caps and strict density escalation, heavy-window
@@ -242,7 +260,7 @@ saturation for every modeled layout, low-level appearance variety,
 overlapping-track coverage/overlap targets, W6 matted late-window coverage,
 matted-wolf volume at W8+,
 low-diversity lull limits (<2 and <3 alive types ≤3 s for waves 3–13), and
-sampled effective-lifetime support/board/pacing/tail/concurrency coverage for
+sampled effective-lifetime support/board/pacing/concurrency coverage for
 the unique 2- and 3-spawn-point Great Wolf map layouts (layout identity is the
 ordered point count plus shortest/longest route indices; enemy lifetimes use a
 2000 px reference path × 0.5 kill-zone fraction). Per-lane cadence models the
