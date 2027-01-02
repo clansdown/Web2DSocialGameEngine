@@ -1,6 +1,7 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include "db/postgres_sqlite_compat.hpp"
+#include <optional>
 #include <string>
 
 namespace ongoing_rewards {
@@ -31,6 +32,19 @@ int compute_base_reward_pence(const nlohmann::json& ongoing_config, int difficul
  * @returns bool - True if both values are offered by the config
  */
 bool validate_ongoing_options(const nlohmann::json& ongoing_config, int difficulty, int size);
+
+/**
+ * Resolves the optional unspent-copper bonus rate for an ongoing game from
+ * the matching size_options entry. Returns std::nullopt when the entry/config
+ * does not permit a bonus for the given difficulty.
+ *
+ * @param ongoing_config - The game's ongoing.json config
+ * @param difficulty - Chosen difficulty (1..n, per difficulty_options)
+ * @param size - Chosen size (rounds for TD, tile count for weeding)
+ * @returns Copper-per-penny rate, or std::nullopt when not permitted.
+ */
+std::optional<int> resolve_unspent_copper_rate(
+    const nlohmann::json& ongoing_config, int difficulty, int size);
 
 /**
  * Formats a silver amount (pence) using the old-English system configured in

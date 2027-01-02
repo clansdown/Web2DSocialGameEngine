@@ -65,6 +65,11 @@ export interface MobConfig {
   forward_vector?: [number, number];
   sprite_up_vector?: [number, number];
   image_url?: string;
+  /**
+   * Optional normalized sprite anchor. `(0, 0)` is the top-left and
+   * `(1, 1)` is the bottom-right. Defaults to `{ x: 0.5, y: 0.95 }`.
+   */
+  anchor?: { x: number; y: number };
   reward_gold?: number;
   spawn_on_death?: string[];
   [key: string]: unknown;
@@ -264,6 +269,14 @@ export interface KickoffResponse {
   resumed?: boolean;
 }
 
+export interface UnspentCopperBonusBreakdown {
+  unspent_copper: number;
+  copper_per_penny: number;
+  base_bonus_pence: number;
+  bonus_pence: number;
+  pool_multiplier?: number;
+}
+
 export interface AdvanceResponse {
   next_round: boolean;
   round_number: number;
@@ -292,6 +305,7 @@ export interface AdvanceResponse {
   next_level_id?: number | null;
   rewards?: Record<string, number>;
   completion_bonus?: Record<string, number>;
+  unspent_copper_bonus?: UnspentCopperBonusBreakdown;
   land_patent_earned?: boolean;
   baron_right_earned?: boolean;
   new_unlocks?: unknown;

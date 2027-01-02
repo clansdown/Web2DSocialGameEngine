@@ -8,6 +8,7 @@
  *   - getGameInfo includes the tower-defense configs (getAllConfigs key fix)
  *   - a changed building config is served after SIGHUP
  *   - a malformed building config aborts the reload and keeps the old value
+ *   - a changed mob anchor is served after SIGHUP
  *   - a changed dynamic spawn schedule is served after SIGHUP
  *   - a malformed spawn schedule keeps the previous schedule active
  *   - an in-place combat map edit is reloaded
@@ -160,11 +161,41 @@ try {
     throw new Error(`unexpected round-1 counts: ${JSON.stringify(counts)}`);
   }
 
-  // 2. getGameInfo now carries the tower-defense configs.
+  // 2. getGameInfo now carries the tower-defense configs, including mob anchors.
   const info = await post('getGameInfo', { auth: account.auth });
-  const mobs = info.data?.configs?.tower_defense_mobs;
-  if (!mobs || !Array.isArray(mobs.mobs) || mobs.mobs.length === 0) {
+  const mobs_config = info.data?.configs?.tower_defense_mobs;
+  const mob_entries = mobs_config?.mobs;
+  if (!mob_entries || typeof mob_entries !== 'object' || Array.isArray(mob_entries)) {
     throw new Error(`getGameInfo missing tower_defense_mobs: ${JSON.stringify(info).slice(0, 400)}`);
+  }
+  const mobsRel = 'tower_defense/mobs.json';
+  const pristineMobs = read_json(mobsRel);
+  const originalMobs = JSON.parse(JSON.stringify(pristineMobs));
+  originalMobs.mobs.dire_rat.anchor = { x: 0.25, y: 0.8 };
+  write_json(mobsRel, originalMobs);
+  await wait_for_reload();
+  await wait_for(
+    'mob anchor reload',
+    () => post('getGameInfo', { auth: account.auth }),
+    (r) => {
+      const anchor = r.data?.configs?.tower_defense_mobs?.mobs?.dire_rat?.anchor;
+      return anchor?.x === 0.25 && anchor?.y === 0.8;
+    }
+  );
+  write_json(mobsRel, pristineMobs);
+  await wait_for_reload();
+
+  // 2b. getMiniGameConfig carries the ongoing unspent-copper bonus config.
+  const td_config = await post('getMiniGameConfig', {
+    auth: account.auth,
+    mini_game: 'tower_defense'
+  });
+  const size_options = td_config.data?.tower_defense?.ongoing?.size_options;
+  if (
+    !Array.isArray(size_options) ||
+    !size_options.some((opt) => opt?.unspent_copper_bonus?.['1'] === 600)
+  ) {
+    throw new Error(`getMiniGameConfig missing ongoing unspent bonus: ${JSON.stringify(td_config).slice(0, 400)}`);
   }
 
   // 3. A changed building config is served after SIGHUP.

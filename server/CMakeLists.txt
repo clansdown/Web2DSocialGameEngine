@@ -70,7 +70,7 @@ foreach(header IN LISTS UWS_HEADERS)
     execute_process(COMMAND ln -sf "${UWS_SRC_DIR}/src/${header_name}" "${UWS_INCLUDE_DIR}/uWebSockets/${header_name}" OUTPUT_QUIET ERROR_QUIET)
 endforeach()
 
-add_executable(server main.cpp ImageReader.cpp SafeNameGenerator.cpp init_db.cpp FiefdomFetcher.cpp combatants.cpp heroes.cpp fiefdom_officials.cpp GameConfigCache.cpp ConfigReloadService.cpp MoraleCalculator.cpp WaterNetwork.cpp ActionHandlers.cpp game_logic.cpp DigitalCredentialsVerifier.cpp images/ImageCache.cpp PlayerStateDB.cpp Letters.cpp Progression.cpp TourProgress.cpp TowerDefenseMapCache.cpp TextManager.cpp GridCollision.cpp UnitUnlockCalculator.cpp TDPlacementValidator.cpp TDGoldCalculator.cpp TDCompletionGold.cpp TowerDefenseSpawn.cpp mini_games/tower_defense_handler.cpp WeedingGameLogic.cpp WeedingBoard.cpp OngoingRewards.cpp Money.cpp RetinueDB.cpp RetinueMarket.cpp RetinueStrength.cpp MissionGenerator.cpp MissionOfferings.cpp AvatarPool.cpp AvatarUrl.cpp Visibility.cpp Hash.cpp Base64.cpp ThreadPool.cpp avatars/AvatarKey.cpp avatars/AvatarValidation.cpp avatars/AvatarStore.cpp avatars/R2Client.cpp avatars/AvatarUploadManager.cpp avatars/CloudflarePurge.cpp combat/CombatCodecJson.cpp combat/CombatCodecBinary.cpp combat/CombatMatch.cpp combat/CombatantStats.cpp combat/CombatMatchManager.cpp combat/CombatMapCache.cpp combat/CombatPathfinding.cpp CosmeticsDB.cpp MonthlyPass.cpp ReeveConfig.cpp ReeveAdvisor.cpp ReevePlacement.cpp ReeveHandlers.cpp chat/ChatDB.cpp chat/ChatService.cpp chat/ChatHandlers.cpp chat/MadladTranslationEngine.cpp chat/TranslationQueue.cpp chat/Presence.cpp chat/PushSender.cpp chat/PushEndpointPolicy.cpp chat/PushRateLimiter.cpp chat/PushDispatcher.cpp staff/StaffStore.cpp staff/StaffAuth.cpp staff/StaffActionEngine.cpp staff/StaffHandlers.cpp registration/RegistrationSettings.cpp registration/InvitationStore.cpp registration/InvitationService.cpp registration/RegistrationRateLimiter.cpp registration/InvitationHandlers.cpp db/Schema.cpp auth/Argon2.cpp auth/SessionManager.cpp runtime/LoopDispatcher.cpp db/PostgresConnection.cpp http/StaticAssets.cpp BuildingImages.cpp)
+add_executable(server main.cpp ImageReader.cpp SafeNameGenerator.cpp init_db.cpp FiefdomFetcher.cpp combatants.cpp heroes.cpp fiefdom_officials.cpp GameConfigCache.cpp ConfigReloadService.cpp MoraleCalculator.cpp WaterNetwork.cpp ActionHandlers.cpp game_logic.cpp DigitalCredentialsVerifier.cpp images/ImageCache.cpp PlayerStateDB.cpp Letters.cpp Progression.cpp TourProgress.cpp TowerDefenseMapCache.cpp TextManager.cpp GridCollision.cpp UnitUnlockCalculator.cpp TDPlacementValidator.cpp TDGoldCalculator.cpp TDCompletionGold.cpp UnspentCopperReward.cpp TowerDefenseSpawn.cpp mini_games/tower_defense_handler.cpp WeedingGameLogic.cpp WeedingBoard.cpp OngoingRewards.cpp Money.cpp RetinueDB.cpp RetinueMarket.cpp RetinueStrength.cpp MissionGenerator.cpp MissionOfferings.cpp AvatarPool.cpp AvatarUrl.cpp Visibility.cpp Hash.cpp Base64.cpp ThreadPool.cpp avatars/AvatarKey.cpp avatars/AvatarValidation.cpp avatars/AvatarStore.cpp avatars/R2Client.cpp avatars/AvatarUploadManager.cpp avatars/CloudflarePurge.cpp combat/CombatCodecJson.cpp combat/CombatCodecBinary.cpp combat/CombatMatch.cpp combat/CombatantStats.cpp combat/CombatMatchManager.cpp combat/CombatMapCache.cpp combat/CombatPathfinding.cpp CosmeticsDB.cpp MonthlyPass.cpp ReeveConfig.cpp ReeveAdvisor.cpp ReevePlacement.cpp ReeveHandlers.cpp chat/ChatDB.cpp chat/ChatService.cpp chat/ChatHandlers.cpp chat/MadladTranslationEngine.cpp chat/TranslationQueue.cpp chat/Presence.cpp chat/PushSender.cpp chat/PushEndpointPolicy.cpp chat/PushRateLimiter.cpp chat/PushDispatcher.cpp staff/StaffStore.cpp staff/StaffAuth.cpp staff/StaffActionEngine.cpp staff/StaffHandlers.cpp registration/RegistrationSettings.cpp registration/InvitationStore.cpp registration/InvitationService.cpp registration/RegistrationRateLimiter.cpp registration/InvitationHandlers.cpp db/Schema.cpp auth/Argon2.cpp auth/SessionManager.cpp runtime/LoopDispatcher.cpp db/PostgresConnection.cpp http/StaticAssets.cpp BuildingImages.cpp)
 
 target_include_directories(server PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/vendor/nlohmann"
@@ -142,6 +142,17 @@ add_executable(td_completion_gold_test
     TDCompletionGold.cpp
 )
 target_include_directories(td_completion_gold_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/nlohmann"
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+)
+
+
+# Pure Tower Defense unspent-copper bonus regression test.
+add_executable(unspent_copper_reward_test
+    UnspentCopperRewardTest.cpp
+    UnspentCopperReward.cpp
+)
+target_include_directories(unspent_copper_reward_test PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/vendor/nlohmann"
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )

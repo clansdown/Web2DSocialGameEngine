@@ -1,4 +1,5 @@
 #include "OngoingRewards.hpp"
+#include "UnspentCopperReward.hpp"
 #include <algorithm>
 #include <iostream>
 
@@ -32,6 +33,21 @@ int compute_base_reward_pence(const nlohmann::json& ongoing_config, int difficul
     if (difficulty < 1) difficulty = 1;
 
     return table_reward + coeff * (difficulty - 1);
+}
+
+std::optional<int> resolve_unspent_copper_rate(
+    const nlohmann::json& ongoing_config, int difficulty, int size) {
+    if (!ongoing_config.is_object()) return std::nullopt;
+    if (!ongoing_config.contains("size_options") ||
+        !ongoing_config["size_options"].is_array()) {
+        return std::nullopt;
+    }
+    for (const auto& opt : ongoing_config["size_options"]) {
+        if (!opt.is_object() || opt.value("value", -1) != size) continue;
+        if (!opt.contains("unspent_copper_bonus")) return std::nullopt;
+        return unspent_copper_reward::resolve_rate(opt["unspent_copper_bonus"], difficulty);
+    }
+    return std::nullopt;
 }
 
 bool validate_ongoing_options(const nlohmann::json& ongoing_config, int difficulty, int size) {

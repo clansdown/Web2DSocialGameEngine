@@ -60,6 +60,10 @@
     'ui_kings_seal_alt',
     'ui_minigame_completion_bonus',
     'ui_minigame_silver_reward',
+    'ui_minigame_unspent_copper',
+    'ui_minigame_unspent_copper_bonus',
+    'ui_minigame_unspent_copper_rate',
+    'ui_minigame_unspent_copper_pool',
     'ui_minigame_reward_entry',
     'ui_minigame_tower_defense_title',
     'ui_minigame_weeding_title',
@@ -95,10 +99,15 @@
     )
   );
 
+  let unspent_copper_breakdown = $derived(
+    gameResults?.unspent_copper_bonus ?? null
+  );
+
   let has_visible_rewards = $derived(
     visible_silver_pence > 0 ||
     visible_reward_entries.length > 0 ||
-    visible_completion_bonus_entries.length > 0
+    visible_completion_bonus_entries.length > 0 ||
+    unspent_copper_breakdown !== null
   );
 
   $effect(() => {
@@ -526,6 +535,32 @@
                       })}
                     </span>
                   {/each}
+                </div>
+              {/if}
+              {#if unspent_copper_breakdown}
+                <div class="mt-2">
+                  <div class="small text-muted mb-1">
+                    {apply_text_tokens(ui['ui_minigame_unspent_copper'] ?? '', {
+                      amount: String(unspent_copper_breakdown.unspent_copper)
+                    })}
+                  </div>
+                  <span class="badge bg-success me-2">
+                    {apply_text_tokens(ui['ui_minigame_unspent_copper_bonus'] ?? '', {
+                      amount: format_silver_pence(unspent_copper_breakdown.bonus_pence)
+                    })}
+                  </span>
+                  <span class="small text-muted me-2">
+                    {apply_text_tokens(ui['ui_minigame_unspent_copper_rate'] ?? '', {
+                      rate: String(unspent_copper_breakdown.copper_per_penny)
+                    })}
+                  </span>
+                  {#if unspent_copper_breakdown.pool_multiplier !== undefined && unspent_copper_breakdown.pool_multiplier < 1}
+                    <div class="small text-muted mt-1">
+                      {apply_text_tokens(ui['ui_minigame_unspent_copper_pool'] ?? '', {
+                        multiplier: String(unspent_copper_breakdown.pool_multiplier)
+                      })}
+                    </div>
+                  {/if}
                 </div>
               {/if}
             </div>

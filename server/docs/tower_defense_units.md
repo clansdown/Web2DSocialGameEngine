@@ -186,13 +186,44 @@ The ballista is a slow single-target siege tower, not an area-damage piece:
   that also earns the Land Patent, the client shows the Land Patent overlay
   first, then the unlock overlay, then the results card.
 
+## Mob sprite anchors (`mobs.json`)
+
+Tower Defense mobs use the same normalized anchor convention as placed pieces,
+but with a mob-specific default:
+
+```json
+"anchor": { "x": 0.5, "y": 0.95 }
+```
+
+- `(0, 0)` is the top-left of the sprite rectangle and `(1, 1)` is the
+  bottom-right. The default is bottom-centre lifted 5% of the sprite's height
+  above the very bottom; placed units/towers keep their `{ "x": 0.5, "y": 1.0 }`
+  default.
+- The anchor is the mob's logical path point (`e.x` / `e.y`). Movement,
+  waypoints, range/target selection, projectile aim/intercept, AoE centres,
+  death-child spawn points, and the off-board sweep continue to use that point.
+  The combat hitbox remains the authored `width × height` centred there.
+- SimpleGame draws sprites centred on `obj.x / obj.y` and rotates/reflects them
+  around that centre. To keep the anchor on the path through turns and
+  reflections without modifying SimpleGame, the client transparently pads each
+  mob image at load time so the configured anchor becomes the padded image
+  centre. The visible art keeps its configured `width × height`; only the
+  class's draw dimensions include the transparent padding. The raw sprite's
+  `forward_vector` / `sprite_up_vector` frame is unchanged.
+- If image loading or padding fails, the mob falls back to the original centred
+  image (or a transparent placeholder) so the game loop never stalls waiting for
+  a mob class to become loaded.
+- `spawn_death_children` spacing uses the authored mob width, not the padded draw
+  width.
+
 ## Validation
 
 `tools/check_configs.py` validates:
 
 - catalog root objects and entry shapes;
 - `path_snap_distance` is a non-negative finite number;
-- `anchor` is an object with finite `x`/`y` values in `[0, 1]`;
+- `anchor` is an object with finite `x`/`y` values in `[0, 1]` (units, towers,
+  and mobs);
 - `path_clearance` is a non-negative finite number;
 - `projectile_id` / `projectile_ids` reference existing entries in
   `projectiles.json`;

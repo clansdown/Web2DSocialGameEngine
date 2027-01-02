@@ -56,10 +56,26 @@ Returns mini-game configuration data. Can filter by specific mini-game or return
         "default_difficulty": 1,
         "difficulty_coeff_pence": 1,
         "size_options": [
-          { "value": 3, "reward_pence": 1 },
-          { "value": 5, "reward_pence": 2 },
-          { "value": 10, "reward_pence": 4 },
-          { "value": 20, "reward_pence": 5 }
+          {
+            "value": 3,
+            "reward_pence": 1,
+            "unspent_copper_bonus": { "1": 600, "2": 400, "3": 200 }
+          },
+          {
+            "value": 5,
+            "reward_pence": 2,
+            "unspent_copper_bonus": { "1": 600, "2": 400, "3": 200 }
+          },
+          {
+            "value": 10,
+            "reward_pence": 4,
+            "unspent_copper_bonus": { "1": 600, "2": 400, "3": 200 }
+          },
+          {
+            "value": 20,
+            "reward_pence": 5,
+            "unspent_copper_bonus": { "1": 600, "2": 400, "3": 200 }
+          }
         ],
         "default_size": 5
       }

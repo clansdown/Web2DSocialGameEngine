@@ -17,13 +17,15 @@ Each quest file may define:
 {
   "display_name_key": "campaign_wolf_marche",
   "default_level_reward": { "gold": 0, "grain": 0 },
+  "default_unspent_copper_bonus": { "1": 600 },
   "completion_bonus": {
     "base_unlock": true,
     "resources": { "gold": 0, "wood": 0, "grain": 0 }
   },
   "levels": {
     "1": {
-      "reward": { "gold": 0, "grain": 0 }
+      "reward": { "gold": 0, "grain": 0 },
+      "unspent_copper_bonus": { "1": 600 }
     }
   }
 }
@@ -42,6 +44,77 @@ Precedence for the one-time completion bonus:
 
 An explicit zero map is still an override; it does not fall through to the
 default table. Omitting the quest fields keeps the `mini_games.json` behavior.
+
+### Unspent copper bonus
+
+Tower Defense reward entries may carry an optional `unspent_copper_bonus`
+object keyed by difficulty (`"1"` = easy, `"2"` = medium, `"3"` = hard) with a
+positive integer copper-per-penny rate:
+
+```json
+"unspent_copper_bonus": { "1": 600, "2": 400, "3": 200 }
+```
+
+Supported locations:
+
+- `game/config/tower_defense/ongoing.json` each `size_options[]` entry (the
+  reward-bearing entry; the initial 600/400/200 values are configured on all
+  four TD sizes).
+- `game/config/mini_games.json` Tower Defense `levels[]` / `baron_levels[]`
+  entries (optional sibling of `reward`).
+- Tower Defense spawn-schedule quest files: `levels.<id>.unspent_copper_bonus`
+  and optional top-level `default_unspent_copper_bonus`.
+
+Tower Defense campaign levels do not have a selectable difficulty rating;
+every `tower_defense.levels[]` / `baron_levels[]` entry uses `difficulty: 1`.
+Wolf Marche and Great Wolf Marche omit the bonus fields entirely, so they never
+permit or display an unspent-copper bonus.
+
+The bonus config is resolved from the **same reward source** as the base
+reward; absence never falls through across quest and `mini_games.json` reward
+sources:
+
+1. If the quest file defines `levels.<id>.reward` or `default_level_reward`,
+   the quest is the reward source: `levels.<id>.unspent_copper_bonus` wins over
+   the quest's `default_unspent_copper_bonus`, and an omitted bonus means none.
+2. Otherwise the matching `mini_games.json` level entry supplies both its
+   `reward` and `unspent_copper_bonus`.
+3. Ongoing games use the matching `size_options` entry and its
+   `unspent_copper_bonus`.
+
+Bonus calculation uses the server-authoritative final copper (`new_gold` from
+`TDGoldCalculator`, returned as `gold`):
+
+- `base_bonus_pence = floor(unspent_copper / copper_per_penny)`.
+- Campaign (first completion only): the bonus is added to
+  `rewards.silver_pence` and credited with the base reward. Replays and losses
+  pay nothing.
+- Ongoing (every win, when the base ongoing reward applies): the base reward
+  consumes one reward-pool draw; the bonus is scaled by the same multiplier
+  (`full 1.0`, `half 0.5`, `quarter 0.25`):
+  `bonus_pence = floor(base_bonus_pence * multiplier)`, and
+  `rewards.silver_pence = base_awarded + bonus_pence`. `silver_formatted`
+  formats the combined total. Losses pay nothing.
+
+The game-over response includes an optional breakdown whenever the effective
+config permits a rate for the session difficulty, even when the player earned
+0:
+
+```json
+"unspent_copper_bonus": {
+  "unspent_copper": 1450,
+  "copper_per_penny": 400,
+  "base_bonus_pence": 3,
+  "bonus_pence": 3,
+  "pool_multiplier": 1.0
+}
+```
+
+`pool_multiplier` is present for ongoing rewards (when the pool was consumed)
+and omitted for campaign rewards. The field is absent when the config does not
+permit a bonus for that difficulty, and the client hides the corresponding
+lines. Ongoing reward estimates (`estimateOngoingRewards`) do not predict the
+unspent-copper bonus because leftover copper cannot be known before play.
 
 ## Tower Defense spawn schedule fallback
 
@@ -299,10 +372,12 @@ Regular/replay mini-game events continue to use
 - Rewards are credited to the character's fiefdom through
   `FiefdomFetcher::updateFiefdomResources`. Pre-manor rewards are not banked;
   keep pre-manor quest rewards at zero.
-- In-match currency (`mobs.json.reward_gold`, Tower Defense gold) is a separate
-  system and is never used for these rewards.
+- In-match currency (`mobs.json.reward_gold`, Tower Defense copper) is a
+  separate system and is never used for these rewards except through the
+  explicit unspent-copper bonus conversion described above.
 - Ongoing mode already credits its silver pool via `apply_ongoing_reward`; do
-  not credit it a second time as a campaign reward.
+  not credit it a second time as a campaign reward. The unspent-copper bonus is
+  included in that same single pool-scaled credit.
 - Weeding ongoing boards are generated per tile count. Its base reward is
   `max(1, tile_count / tiles_per_reward_pence)` plus the configured difficulty
   coefficient; the selected generated `board_option` supplies the tile count.
@@ -313,6 +388,16 @@ Regular/replay mini-game events continue to use
 bonus entries to positive amounts and hides the whole Rewards block when
 nothing positive remains. The `Completion bonus` label is
 `ui_minigame_completion_bonus`.
+
+When the response carries `unspent_copper_bonus`, the results Rewards block
+also shows the final unspent copper, the unspent-copper bonus (formatted with
+the existing silver formatter, including `+0d`), the copper-per-penny rate,
+and an optional reward-pool note when `pool_multiplier < 1`. The breakdown is
+shown even when the bonus is 0, because its presence means the config permits
+a bonus; it is omitted entirely (and its lines are hidden) when the config does
+not permit one. Its presence alone also makes the Rewards block visible, and
+the total silver badge includes the awarded bonus because `rewards.silver_pence`
+is the combined amount.
 
 Completed campaign levels are not clickable in the campaign grids, and a
 manually entered `#/game/<game>/<level>` URL is redirected back to the task

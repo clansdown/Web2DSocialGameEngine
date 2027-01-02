@@ -4911,6 +4911,12 @@ class ConfigValidator:
             self._validate_completion_bonus(
                 schedule_file, "completion_bonus", data.get("completion_bonus")
             )
+            if "default_unspent_copper_bonus" in data:
+                self._validate_unspent_copper_bonus(
+                    schedule_file,
+                    "default_unspent_copper_bonus",
+                    data.get("default_unspent_copper_bonus"),
+                )
 
             if "levels" not in data:
                 self._add_issue(
@@ -4948,6 +4954,12 @@ class ConfigValidator:
                 if "reward" in level_data:
                     self._validate_reward_map(
                         schedule_file, f"Level '{level_key}'.reward", level_data.get("reward")
+                    )
+                if "unspent_copper_bonus" in level_data:
+                    self._validate_unspent_copper_bonus(
+                        schedule_file,
+                        f"Level '{level_key}'.unspent_copper_bonus",
+                        level_data.get("unspent_copper_bonus"),
                     )
 
                 # A level with no authored enemy rounds uses the general
@@ -5387,6 +5399,39 @@ class ConfigValidator:
             return
         self._validate_reward_map(file, f"{label}.resources", bonus.get("resources"))
 
+    def _validate_unspent_copper_bonus(self, file: Path, label: str, bonus: object) -> None:
+        """Validate a difficulty-keyed unspent-copper bonus map (copper per penny)."""
+        if not isinstance(bonus, dict):
+            self._add_issue(
+                file, 1, None,
+                f"{label} must be an object mapping difficulty keys to positive integers",
+                Severity.ERROR,
+            )
+            return
+        for difficulty_key, rate in bonus.items():
+            if (
+                not isinstance(difficulty_key, str)
+                or not difficulty_key.isdigit()
+                or str(int(difficulty_key)) != difficulty_key
+                or int(difficulty_key) < 1
+            ):
+                self._add_issue(
+                    file, 1, None,
+                    f"{label} key '{difficulty_key}' must be a canonical positive integer string",
+                    Severity.ERROR,
+                )
+                continue
+            if (
+                isinstance(rate, bool)
+                or not isinstance(rate, int)
+                or rate < 1
+            ):
+                self._add_issue(
+                    file, 1, None,
+                    f"{label}['{difficulty_key}'] must be a positive integer (copper per penny)",
+                    Severity.ERROR,
+                )
+
     def validate_mini_games_weeding_levels(self, file: Path) -> None:
         """Validate mini_games.json weeding section — schedule_file and baron_schedule_file must exist."""
         try:
@@ -5507,6 +5552,13 @@ class ConfigValidator:
                             "'round_gold_limit' must be a non-negative integer",
                             Severity.ERROR,
                         )
+                if "unspent_copper_bonus" in level_entry:
+                    level_id = level_entry.get("id")
+                    self._validate_unspent_copper_bonus(
+                        file,
+                        f"tower_defense {tier_name} level {level_id}.unspent_copper_bonus",
+                        level_entry.get("unspent_copper_bonus"),
+                    )
 
     def validate_mini_games_tower_defense_levels(
         self, file: Path, game_config_dir: Path
@@ -6412,6 +6464,52 @@ class ConfigValidator:
                     Severity.ERROR,
                 )
 
+    def _validate_sprite_anchor(self, file: Path, label: str, anchor: object) -> None:
+        """Validate a normalized sprite anchor ({x, y} in 0..1)."""
+        if not isinstance(anchor, dict):
+            self._add_issue(
+                file,
+                1,
+                None,
+                f"{label} must be an object with numeric x and y",
+                Severity.ERROR,
+            )
+            return
+        for axis in ("x", "y"):
+            if axis not in anchor:
+                self._add_issue(
+                    file,
+                    1,
+                    None,
+                    f"{label}.{axis} is required",
+                    Severity.ERROR,
+                )
+                continue
+            axis_value: object = anchor[axis]
+            if (
+                isinstance(axis_value, bool)
+                or not isinstance(axis_value, (int, float))
+                or (isinstance(axis_value, float) and not math.isfinite(axis_value))
+                or axis_value < 0
+                or axis_value > 1
+            ):
+                self._add_issue(
+                    file,
+                    1,
+                    None,
+                    f"{label}.{axis} must be a finite number between 0 and 1",
+                    Severity.ERROR,
+                )
+        for unknown_key in anchor:
+            if unknown_key not in ("x", "y"):
+                self._add_issue(
+                    file,
+                    1,
+                    None,
+                    f"{label} has unknown key '{unknown_key}'",
+                    Severity.WARN,
+                )
+
     def validate_tower_defense_sprites(self, game_config_dir: Path) -> None:
         """Validate the local sprite frame on tower-defense mobs and projectiles."""
         sprite_files: list[tuple[Path, str]] = [
@@ -6446,6 +6544,12 @@ class ConfigValidator:
                     entry.get("forward_vector"),
                     entry.get("sprite_up_vector"),
                 )
+                if root_key == "mobs" and "anchor" in entry:
+                    self._validate_sprite_anchor(
+                        file,
+                        f"{root_key}['{entry_id}'].anchor",
+                        entry.get("anchor"),
+                    )
 
     def validate_tower_defense_pieces(self, game_config_dir: Path) -> None:
         """Validate TD piece catalogs, path-snap distances, and unlock milestones."""
@@ -6509,50 +6613,11 @@ class ConfigValidator:
                             Severity.ERROR,
                         )
                 if "anchor" in entry:
-                    anchor: object = entry["anchor"]
-                    if not isinstance(anchor, dict):
-                        self._add_issue(
-                            file_path,
-                            1,
-                            None,
-                            f"{root_key}['{entry_id}'].anchor must be an object with numeric x and y",
-                            Severity.ERROR,
-                        )
-                    else:
-                        for axis in ("x", "y"):
-                            if axis not in anchor:
-                                self._add_issue(
-                                    file_path,
-                                    1,
-                                    None,
-                                    f"{root_key}['{entry_id}'].anchor.{axis} is required",
-                                    Severity.ERROR,
-                                )
-                                continue
-                            axis_value: object = anchor[axis]
-                            if (
-                                isinstance(axis_value, bool)
-                                or not isinstance(axis_value, (int, float))
-                                or (isinstance(axis_value, float) and not math.isfinite(axis_value))
-                                or axis_value < 0
-                                or axis_value > 1
-                            ):
-                                self._add_issue(
-                                    file_path,
-                                    1,
-                                    None,
-                                    f"{root_key}['{entry_id}'].anchor.{axis} must be a finite number between 0 and 1",
-                                    Severity.ERROR,
-                                )
-                        for unknown_key in anchor:
-                            if unknown_key not in ("x", "y"):
-                                self._add_issue(
-                                    file_path,
-                                    1,
-                                    None,
-                                    f"{root_key}['{entry_id}'].anchor has unknown key '{unknown_key}'",
-                                    Severity.WARN,
-                                )
+                    self._validate_sprite_anchor(
+                        file_path,
+                        f"{root_key}['{entry_id}'].anchor",
+                        entry.get("anchor"),
+                    )
                 if "path_clearance" in entry:
                     clearance: object = entry["path_clearance"]
                     if (
@@ -6842,6 +6907,12 @@ class ConfigValidator:
                 seen_sizes.add(value)
             if not isinstance(reward, int) or reward < 0:
                 self._add_issue(file, 1, None, f"'size_options[{i}].reward_pence' must be a non-negative integer", Severity.ERROR)
+            if "unspent_copper_bonus" in opt:
+                self._validate_unspent_copper_bonus(
+                    file,
+                    f"'size_options[{i}].unspent_copper_bonus'",
+                    opt.get("unspent_copper_bonus"),
+                )
 
         # default_size must be offered
         default_size: object = data.get("default_size")

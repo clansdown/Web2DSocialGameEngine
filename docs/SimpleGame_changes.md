@@ -28,6 +28,19 @@ Ravenest uses them as follows:
   and crop buttons, Forfeit, and the Tour button on a single `is_input_locked()`
   predicate.
 
+## Sprite anchor/origin (requested)
+
+**Request:** add a native per-game-object sprite anchor/origin offset
+(`spriteAnchor: { x, y }`, normalized in the image rectangle) so `draw()`
+places and rotates/reflects the sprite around a configured anchor rather than
+always around the image centre.
+
+**Current Ravenest workaround:** Tower Defense mob sprites are transparently
+padded client-side in `mob_sprite_loader.ts` so the anchor becomes the padded
+image centre; SimpleGame's existing rotated/reflected draw then pivots around
+the anchor. No SimpleGame files are modified. A native origin would let
+Ravenest drop the padding step.
+
 ## Previously requested
 
 The earlier callback-type, transform-aware input-mapping, text-measurement,

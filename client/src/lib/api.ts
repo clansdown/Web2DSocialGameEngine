@@ -4,7 +4,10 @@ import { get } from 'svelte/store';
 import { language } from './stores';
 import { connection_state } from './connection_state';
 import { is_auth_rejection } from './auth_retry';
-import type { td_ui_theme } from './tower_defense_types';
+import type {
+  td_ui_theme,
+  UnspentCopperBonusBreakdown
+} from './tower_defense_types';
 import type { tour_definition, tour_progress, tour_status } from './tours/tour_types';
 
 export interface api_session {
@@ -963,6 +966,7 @@ export interface EndMiniGameResponse {
   next_level_id: number | null;
   rewards: Record<string, number>;
   completion_bonus?: Record<string, number>;
+  unspent_copper_bonus?: UnspentCopperBonusBreakdown;
   land_patent_earned?: boolean;
   baron_right_earned?: boolean;
   new_unlocks?: NewUnlocks;
@@ -1072,6 +1076,7 @@ export interface TDRoundCompleteResponse {
   score: number;
   rewards: Record<string, number>;
   completion_bonus?: Record<string, number>;
+  unspent_copper_bonus?: UnspentCopperBonusBreakdown;
   completed: boolean;
   new_best_score: number;
   times_played: number;

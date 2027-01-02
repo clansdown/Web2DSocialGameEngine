@@ -244,8 +244,14 @@ logical report (including auth/transport retries); a new action gets a new id.
             { "id": "p_1", "config_id": "swordsman", "x": 700, "y": 400, "level": 0 }
         ],
         "score": 125,
-        "rewards": { "gold": 10, "grain": 5 },
+        "rewards": { "gold": 10, "grain": 5, "silver_pence": 3 },
         "completion_bonus": { "gold": 0, "wood": 0, "grain": 0 },
+        "unspent_copper_bonus": {
+            "unspent_copper": 1450,
+            "copper_per_penny": 400,
+            "base_bonus_pence": 3,
+            "bonus_pence": 3
+        },
         "completed": true,
         "new_best_score": 125,
         "times_played": 1,
@@ -263,6 +269,21 @@ Campaign rewards resolve from the quest file first (`levels.<id>.reward`, then
 `completion_bonus` resolves from the quest file then `mini_games.json`. Rewards
 are credited to the fiefdom only on first completion; replays return
 `rewards: {}` and pay nothing. See `server/docs/mini_game_rewards.md`.
+
+Tower Defense reward entries and ongoing `size_options` entries may carry an
+optional `unspent_copper_bonus` map keyed by difficulty (`"1"` easy, `"2"`
+medium, `"3"` hard) with copper-per-penny rates (initial values 600/400/200).
+The server computes the final unspent copper from its own `gold` calculation
+(no request field) and, when the effective config permits a rate for the
+session difficulty, returns an optional `unspent_copper_bonus` breakdown with
+`unspent_copper`, `copper_per_penny`, `base_bonus_pence`, `bonus_pence`, and
+(for ongoing rewards) `pool_multiplier`. The breakdown is present even when
+`bonus_pence` is 0, and absent when no bonus is permitted. On a winning eligible
+completion the bonus is credited as `silver_pence` and included in `rewards`;
+ongoing rewards apply the reward-pool multiplier to the bonus with the base
+reward, and campaign rewards pay on first completion only. Retrying a completion
+with the same `request_id` returns the stored response (including the breakdown)
+without paying twice.
 
 ## Error Responses
 

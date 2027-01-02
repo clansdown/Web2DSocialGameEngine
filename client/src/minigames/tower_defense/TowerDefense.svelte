@@ -68,6 +68,11 @@
     resolve_piece_anchor,
     type piece_anchor
   } from './piece_anchor';
+  import {
+    resolve_mob_anchor,
+    type mob_anchor_geometry
+  } from './mob_anchor';
+  import { load_anchored_mob_sprite } from './mob_sprite_loader';
   import { asset_url } from '../../lib/public_urls';
   import {
     add_round_earned_gold,
@@ -161,6 +166,8 @@
   // Typed config lookups (replaces (cls as any).pieceConfig etc.)
   let pieceConfigs = new Map<string, PieceConfig>();
   let mobConfigs = new Map<string, MobConfig>();
+  let mob_sprite_geometry_map = new Map<string, mob_anchor_geometry>();
+  let mob_sprite_load_generation = 0;
   let projectileConfigs = new Map<string, ProjectileConfig>();
 
   // Runtime state
@@ -974,6 +981,19 @@
     tokens: Record<string, string | number> = {}
   ): string {
     return apply_text_tokens(text(text_id), tokens);
+  }
+
+  /**
+   * Returns a mob's authored visual width in board units (not the padded
+   * draw width installed on the EnemyClass for anchor rendering).
+   *
+   * @param mob_id - Mob config id.
+   * @returns Authored visual width, falling back to 40.
+   */
+  function mob_visual_width(mob_id: string): number {
+    const geometry = mob_sprite_geometry_map.get(mob_id);
+    if (geometry) return geometry.visual_width;
+    return mobConfigs.get(mob_id)?.width ?? 40;
   }
 
   /**
@@ -2596,18 +2616,51 @@
     // Enemy classes
     const mobs = data.mobs?.mobs || {};
     player_piece_z_index = compute_player_piece_z_index(mobs);
+    const load_generation = ++mob_sprite_load_generation;
+    mob_sprite_geometry_map = new Map();
     for (const id of Object.keys(mobs)) {
       const m = mobs[id];
-      const cls = new EnemyClass(`m_${id}`, m.image_url || null, m.hp || 20);
+      const mob_width = m.width || 48;
+      const mob_height = m.height || 48;
+      // Construct without an image so the engine's own image-load callback
+      // cannot mark the class loaded before the anchored padded sprite is ready.
+      const cls = new EnemyClass(`m_${id}`, null, m.hp || 20);
+      cls.loaded = false;
       cls.setDefaultSpeed(m.speed || 1);
-      cls.defaultWidth = m.width || 48;
-      cls.defaultHeight = m.height || 48;
-      cls.setBoundingBox(cls.defaultWidth, cls.defaultHeight);
+      cls.defaultWidth = mob_width;
+      cls.defaultHeight = mob_height;
+      cls.setBoundingBox(mob_width, mob_height);
       // The sprite's local frame: the source art may face any direction.
       cls.defaultSpriteForwardVector = m.forward_vector || [1, 0];
       cls.defaultSpriteUpVector = m.sprite_up_vector || [0, -1];
       mobConfigs.set(id, m);
       mobEnemyClassMap.set(id, cls);
+      const anchor = resolve_mob_anchor(m);
+      load_anchored_mob_sprite(m.image_url || '', mob_width, mob_height, anchor)
+        .then((sprite) => {
+          if (load_generation !== mob_sprite_load_generation) return;
+          // SimpleGame types `image` as HTMLImageElement but only reads
+          // width/height and passes it to drawImage; the padded offscreen
+          // canvas is a valid drawable source and avoids tainted-canvas encode
+          // failures for cross-origin sprite art.
+          cls.image = sprite.image as unknown as HTMLImageElement;
+          if (sprite.geometry) {
+            cls.defaultWidth = sprite.geometry.padded_display_width;
+            cls.defaultHeight = sprite.geometry.padded_display_height;
+            mob_sprite_geometry_map.set(id, sprite.geometry);
+          } else {
+            cls.defaultWidth = mob_width;
+            cls.defaultHeight = mob_height;
+          }
+          cls.loaded = true;
+        })
+        .catch((err) => {
+          if (load_generation !== mob_sprite_load_generation) return;
+          console.warn('[TD] mob sprite installation failed', id, err);
+          cls.defaultWidth = mob_width;
+          cls.defaultHeight = mob_height;
+          cls.loaded = true;
+        });
     }
     init_mob_off_board_check();
 
@@ -3446,7 +3499,7 @@
     }
 
     const child_width = Math.max(
-      ...spawn_ids.map(id => mobEnemyClassMap.get(id)?.defaultWidth ?? 40)
+      ...spawn_ids.map(id => mob_visual_width(id))
     );
     const spacing = Math.max(18, child_width);
 
@@ -3774,6 +3827,7 @@
       next_level_id: null,
       rewards: ar.rewards || {},
       completion_bonus: ar.completion_bonus,
+      unspent_copper_bonus: ar.unspent_copper_bonus,
       land_patent_earned: ar.land_patent_earned || false,
       baron_right_earned: ar.baron_right_earned || false,
       new_unlocks: ar.new_unlocks as NewUnlocks | undefined,
@@ -3958,6 +4012,7 @@
       next_level_id: null,
       rewards: cr.rewards || {},
       completion_bonus: cr.completion_bonus,
+      unspent_copper_bonus: cr.unspent_copper_bonus,
       land_patent_earned: cr.land_patent_earned || false,
       baron_right_earned: cr.baron_right_earned || false,
       new_unlocks: cr.new_unlocks,
@@ -4134,6 +4189,7 @@
   });
 
   onDestroy(() => {
+    mob_sprite_load_generation += 1;
     if (saveInterval) clearInterval(saveInterval);
     savePlacements();
     native_placement_cleanup?.();

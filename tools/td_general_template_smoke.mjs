@@ -124,8 +124,8 @@ try {
   if (kickoff.data.gold !== 120) {
     throw new Error(`expected starting gold 120, got ${kickoff.data.gold}`);
   }
-  if (kickoff.data.difficulty !== 6) {
-    throw new Error(`expected difficulty 6, got ${kickoff.data.difficulty}`);
+  if (kickoff.data.difficulty !== 1) {
+    throw new Error(`expected difficulty 1, got ${kickoff.data.difficulty}`);
   }
   if (kickoff.data.display_name_key !== 'campaign_great_wolf_marche') {
     throw new Error(
@@ -237,6 +237,11 @@ try {
         `expected zero Great Wolf reward override, got ${resource}=${amount}`
       );
     }
+  }
+  if (final_result.unspent_copper_bonus !== undefined) {
+    throw new Error(
+      `expected no unspent_copper_bonus on Great Wolf Marche, got ${JSON.stringify(final_result.unspent_copper_bonus)}`
+    );
   }
 
   console.log('td_general_template_smoke: ok');

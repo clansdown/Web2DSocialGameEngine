@@ -58,6 +58,7 @@
 #include "JsonHelpers.hpp"
 #include "WeedingGameLogic.hpp"
 #include "OngoingRewards.hpp"
+#include "UnspentCopperReward.hpp"
 #include "combat/CombatTypes.hpp"
 #include "combat/CombatCodec.hpp"
 #include "combat/CombatMatch.hpp"
@@ -357,15 +358,34 @@ static config_handle resolve_ongoing_config(GameConfigCache& config_cache, const
  * reward pool, and credits the fiefdom's silver_pence balance when one exists.
  * Returns a JSON object with silver_pence / silver_formatted / reward_tier, or
  * an empty object when no ongoing reward applies (e.g. campaign levels, losses).
+ *
+ * When the matching size option permits an unspent-copper bonus for
+ * `difficulty`, `breakdown_out` is populated even for a loss (bonus 0). On a
+ * win the bonus is scaled by the same pool multiplier as the base reward and
+ * added to the single pool-credited total.
  */
 static json apply_ongoing_reward(GameConfigCache& config_cache, sqlite::database& db,
                                  int character_id, const std::string& mini_game,
-                                 int difficulty, int size, bool won, int64_t now) {
+                                 int difficulty, int size, bool won, int64_t now,
+                                 int unspent_copper, json* breakdown_out) {
     json result = json::object();
-    if (!won) return result;
+    if (breakdown_out != nullptr) *breakdown_out = nullptr;
 
     const auto ongoing_config = resolve_ongoing_config(config_cache, mini_game);
     if (ongoing_config.isNull()) return result;
+
+    const std::optional<int> unspent_rate =
+        ongoing_rewards::resolve_unspent_copper_rate(*ongoing_config, difficulty, size);
+    int raw_bonus = 0;
+    if (unspent_rate.has_value()) {
+        raw_bonus = unspent_copper_reward::compute_raw_bonus_pence(unspent_copper, *unspent_rate);
+        if (breakdown_out != nullptr) {
+            *breakdown_out = unspent_copper_reward::build_breakdown(
+                unspent_copper, *unspent_rate, raw_bonus, 0, std::nullopt);
+        }
+    }
+
+    if (!won) return result;
 
     int base = ongoing_rewards::compute_base_reward_pence(*ongoing_config, difficulty, size);
     if (base <= 0) return result;
@@ -373,6 +393,11 @@ static json apply_ongoing_reward(GameConfigCache& config_cache, sqlite::database
     const auto& economy = config_cache.getEconomyConfig();
     const json reward_pools_cfg = economy.value("reward_pools", json::object());
     auto consumed = ongoing_rewards::consume_pool(db, character_id, base, reward_pools_cfg, now);
+
+    const int bonus_awarded = unspent_rate.has_value()
+        ? unspent_copper_reward::apply_pool_multiplier(raw_bonus, consumed.multiplier)
+        : 0;
+    const int total_reward_pence = consumed.reward_pence + bonus_awarded;
 
     // Credit the fiefdom when the character has one (none exists pre-manor).
     int fiefdom_id = 0;
@@ -383,7 +408,7 @@ static json apply_ongoing_reward(GameConfigCache& config_cache, sqlite::database
         if (fiefdom.has_value()) {
             FiefdomFetcher::FiefdomResources res;
             res.gold = fiefdom->gold;
-            res.silver_pence = fiefdom->silver_pence + consumed.reward_pence;
+            res.silver_pence = fiefdom->silver_pence + total_reward_pence;
             res.grain = fiefdom->grain;
             res.wood = fiefdom->wood;
             res.steel = fiefdom->steel;
@@ -402,23 +427,35 @@ static json apply_ongoing_reward(GameConfigCache& config_cache, sqlite::database
     }
 
     const json currency_cfg = economy.value("currency", json::object());
-    result["silver_pence"] = consumed.reward_pence;
-    result["silver_formatted"] = ongoing_rewards::format_silver_pence(consumed.reward_pence, currency_cfg);
+    result["silver_pence"] = total_reward_pence;
+    result["silver_formatted"] =
+        ongoing_rewards::format_silver_pence(total_reward_pence, currency_cfg);
     result["reward_tier"] = consumed.tier;
+
+    if (unspent_rate.has_value() && breakdown_out != nullptr) {
+        *breakdown_out = unspent_copper_reward::build_breakdown(
+            unspent_copper, *unspent_rate, raw_bonus, bonus_awarded, consumed.multiplier);
+    }
     return result;
 }
 
 /**
- * Fills the rewards object for an ongoing (level 0) won game by computing and
+ * Fills the rewards object for an ongoing (level 0) game by computing and
  * consuming the shared reward pool. Writes silver_pence into rewards and sets
- * response.data["silver_formatted"]. No-op when ongoing result is empty.
+ * response.data["silver_formatted"] / ["unspent_copper_bonus"] when present.
  */
 static void fill_ongoing_rewards(GameConfigCache& config_cache, sqlite::database& db,
                                  json& level_rewards, json& response_data,
                                  int character_id, const std::string& mini_game,
-                                 int difficulty, int size, bool won, int64_t now) {
+                                 int difficulty, int size, bool won, int64_t now,
+                                 int unspent_copper = 0) {
+    json breakdown = nullptr;
     json ongoing = apply_ongoing_reward(config_cache, db, character_id, mini_game,
-                                        difficulty, size, won, now);
+                                        difficulty, size, won, now, unspent_copper,
+                                        &breakdown);
+    if (breakdown.is_object()) {
+        response_data["unspent_copper_bonus"] = breakdown;
+    }
     if (ongoing.empty()) return;
     level_rewards["silver_pence"] = ongoing["silver_pence"];
     response_data["silver_formatted"] = ongoing["silver_formatted"];
@@ -2818,6 +2855,92 @@ static std::optional<nlohmann::json> load_campaign_quest_config(
 }
 
 /**
+ * Coupled reward + unspent-copper bonus entry for a campaign level.
+ * `unspent_copper_bonus` is std::nullopt when the selected reward source does
+ * not permit a bonus (absence never falls through across quest/mini-games
+ * reward sources).
+ */
+struct campaign_reward_entry {
+    nlohmann::json rewards = nlohmann::json::object();
+    std::optional<nlohmann::json> unspent_copper_bonus;
+};
+
+/**
+ * Resolve a campaign level's resource reward and optional unspent-copper bonus
+ * from the same selected source. Quest-specific entries win over mini_games.json:
+ * an explicit level reward first, then the quest default. Within the quest
+ * source, the level bonus wins over the quest default bonus.
+ */
+static campaign_reward_entry resolve_campaign_level_reward_entry(
+    GameConfigCache& config_cache,
+    const nlohmann::json& mini_game_config,
+    const std::string& mini_game,
+    int level_id)
+{
+    campaign_reward_entry entry;
+    if (level_id <= 0) {
+        return entry;
+    }
+
+    if (auto quest = load_campaign_quest_config(config_cache, mini_game_config, mini_game, level_id)) {
+        const std::string level_key = std::to_string(level_id);
+        const nlohmann::json* quest_level = nullptr;
+        if (quest->contains("levels") && (*quest)["levels"].is_object() &&
+            (*quest)["levels"].contains(level_key)) {
+            const auto& level = (*quest)["levels"][level_key];
+            if (level.is_object()) {
+                quest_level = &level;
+            }
+        }
+
+        bool has_quest_reward = false;
+        if (quest_level != nullptr && quest_level->contains("reward")) {
+            entry.rewards = (*quest_level)["reward"];
+            has_quest_reward = true;
+        } else if (quest->contains("default_level_reward")) {
+            entry.rewards = (*quest)["default_level_reward"];
+            has_quest_reward = true;
+        }
+
+        if (has_quest_reward) {
+            if (quest_level != nullptr && quest_level->contains("unspent_copper_bonus")) {
+                entry.unspent_copper_bonus = (*quest_level)["unspent_copper_bonus"];
+            } else if (quest->contains("default_unspent_copper_bonus")) {
+                entry.unspent_copper_bonus = (*quest)["default_unspent_copper_bonus"];
+            }
+            return entry;
+        }
+    }
+
+    auto find_level = [level_id](const nlohmann::json& levels) -> const nlohmann::json* {
+        if (!levels.is_array()) {
+            return nullptr;
+        }
+        for (const auto& level : levels) {
+            if (level.is_object() && level.contains("id") && level["id"] == level_id) {
+                return &level;
+            }
+        }
+        return nullptr;
+    };
+
+    const nlohmann::json* matched =
+        find_level(mini_game_config.value("levels", nlohmann::json::array()));
+    if (matched == nullptr) {
+        matched = find_level(mini_game_config.value("baron_levels", nlohmann::json::array()));
+    }
+    if (matched != nullptr) {
+        if (matched->contains("reward")) {
+            entry.rewards = (*matched)["reward"];
+        }
+        if (matched->contains("unspent_copper_bonus")) {
+            entry.unspent_copper_bonus = (*matched)["unspent_copper_bonus"];
+        }
+    }
+    return entry;
+}
+
+/**
  * Resolve a campaign level's resource reward. Quest-specific entries win over
  * mini_games.json: an explicit level reward first, then the quest default.
  */
@@ -2827,41 +2950,8 @@ static nlohmann::json resolve_campaign_level_reward(
     const std::string& mini_game,
     int level_id)
 {
-    if (level_id <= 0) {
-        return nlohmann::json::object();
-    }
-
-    if (auto quest = load_campaign_quest_config(config_cache, mini_game_config, mini_game, level_id)) {
-        const std::string level_key = std::to_string(level_id);
-        if (quest->contains("levels") && (*quest)["levels"].is_object() &&
-            (*quest)["levels"].contains(level_key)) {
-            const auto& level = (*quest)["levels"][level_key];
-            if (level.contains("reward")) {
-                return level["reward"];
-            }
-        }
-        if (quest->contains("default_level_reward")) {
-            return (*quest)["default_level_reward"];
-        }
-    }
-
-    auto find_reward = [level_id](const nlohmann::json& levels) -> nlohmann::json {
-        if (!levels.is_array()) {
-            return nlohmann::json::object();
-        }
-        for (const auto& level : levels) {
-            if (level.contains("id") && level["id"] == level_id && level.contains("reward")) {
-                return level["reward"];
-            }
-        }
-        return nlohmann::json::object();
-    };
-
-    nlohmann::json reward = find_reward(mini_game_config.value("levels", nlohmann::json::array()));
-    if (reward.empty()) {
-        reward = find_reward(mini_game_config.value("baron_levels", nlohmann::json::array()));
-    }
-    return reward;
+    return resolve_campaign_level_reward_entry(
+        config_cache, mini_game_config, mini_game, level_id).rewards;
 }
 
 /**
@@ -3395,8 +3485,57 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                 );
 
                 // Apply campaign level rewards only on the first completion.
+                // The unspent-copper bonus is resolved from the same reward
+                // entry; its breakdown is present whenever config permits it,
+                // even when the player did not earn it.
                 json level_rewards = json::object();
-                if (won && session->level_id > 0 && end_result.first_completion) {
+                if (session->level_id > 0 && session->mini_game == "tower_defense") {
+                    const auto& mini_games_config = config_cache.getMiniGames();
+                    if (mini_games_config.contains(session->mini_game)) {
+                        const auto& mg_config = mini_games_config[session->mini_game];
+                        const campaign_reward_entry reward_entry =
+                            resolve_campaign_level_reward_entry(
+                                config_cache, mg_config, session->mini_game, session->level_id);
+                        const bool eligible = won && end_result.first_completion;
+                        std::optional<int> unspent_rate;
+                        if (reward_entry.unspent_copper_bonus.has_value()) {
+                            unspent_rate = unspent_copper_reward::resolve_rate(
+                                *reward_entry.unspent_copper_bonus, session->difficulty);
+                        }
+
+                        if (unspent_rate.has_value()) {
+                            const int raw_bonus = unspent_copper_reward::compute_raw_bonus_pence(
+                                new_gold, *unspent_rate);
+                            if (eligible) {
+                                level_rewards = reward_entry.rewards.is_object()
+                                    ? reward_entry.rewards
+                                    : json::object();
+                                if (raw_bonus > 0) {
+                                    if (level_rewards.contains("silver_pence") &&
+                                        level_rewards["silver_pence"].is_number()) {
+                                        level_rewards["silver_pence"] =
+                                            level_rewards["silver_pence"].get<double>() + raw_bonus;
+                                    } else {
+                                        level_rewards["silver_pence"] = raw_bonus;
+                                    }
+                                }
+                                credit_fiefdom_resource_map(db, character_id, level_rewards);
+                            }
+                            response.data["unspent_copper_bonus"] =
+                                unspent_copper_reward::build_breakdown(
+                                    new_gold,
+                                    *unspent_rate,
+                                    raw_bonus,
+                                    eligible ? raw_bonus : 0,
+                                    std::nullopt);
+                        } else if (eligible) {
+                            level_rewards = reward_entry.rewards.is_object()
+                                ? reward_entry.rewards
+                                : json::object();
+                            credit_fiefdom_resource_map(db, character_id, level_rewards);
+                        }
+                    }
+                } else if (won && session->level_id > 0 && end_result.first_completion) {
                     const auto& mini_games_config = config_cache.getMiniGames();
                     if (mini_games_config.contains(session->mini_game)) {
                         const auto& mg_config = mini_games_config[session->mini_game];
@@ -3406,11 +3545,13 @@ ApiResponse handleTDRound(GameConfigCache& config_cache, const json& body,
                     }
                 }
 
-                // Ongoing (level 0) games pay silver from the shared reward pool
+                // Ongoing (level 0) games pay silver from the shared reward pool.
+                // The final new_gold is passed as unspent copper for the bonus.
                 if (level_rewards.empty() && session->level_id == 0) {
                     fill_ongoing_rewards(config_cache, db, level_rewards, response.data,
                                          character_id, session->mini_game,
-                                         session->difficulty, session->total_rounds, won, now);
+                                         session->difficulty, session->total_rounds, won, now,
+                                         new_gold);
                 }
 
                 // Check and grant milestone unlocks
