@@ -213,6 +213,10 @@ but with a mob-specific default:
 - If image loading or padding fails, the mob falls back to the original centred
   image (or a transparent placeholder) so the game loop never stalls waiting for
   a mob class to become loaded.
+- Mob classes use a 15° SimpleGame reflection deadband
+  (`defaultSpriteReflectionHysteresisDeg`) instead of the engine's 6° default,
+  so side-view sprites moving near-vertically do not flip horizontally on small
+  left/right track drift.
 - `spawn_death_children` spacing uses the authored mob width, not the padded draw
   width.
 

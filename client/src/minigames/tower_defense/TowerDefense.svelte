@@ -381,6 +381,8 @@
   const PATH_SNAP_SIDE_DEAD_ZONE = 0.5;
   /** Release distance multiplier for snap hysteresis. */
   const PATH_SNAP_RELEASE_FACTOR = 1.25;
+  /** Reflection deadband (degrees) so vertical-track side-view sprites do not flicker-flip on slight left/right drift. */
+  const MOB_REFLECTION_HYSTERESIS_DEG = 15;
   /** Top HUD strip: inset from the sidebar edges, then a fixed top margin. */
   const HUD_SIDE_MARGIN = 20;
   const HUD_TOP_MARGIN = 16;
@@ -2633,6 +2635,8 @@
       // The sprite's local frame: the source art may face any direction.
       cls.defaultSpriteForwardVector = m.forward_vector || [1, 0];
       cls.defaultSpriteUpVector = m.sprite_up_vector || [0, -1];
+      // Wider deadband prevents flicker-flipping on near-vertical tracks.
+      cls.defaultSpriteReflectionHysteresisDeg = MOB_REFLECTION_HYSTERESIS_DEG;
       mobConfigs.set(id, m);
       mobEnemyClassMap.set(id, cls);
       const anchor = resolve_mob_anchor(m);
