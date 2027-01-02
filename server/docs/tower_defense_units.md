@@ -192,11 +192,11 @@ Tower Defense mobs use the same normalized anchor convention as placed pieces,
 but with a mob-specific default:
 
 ```json
-"anchor": { "x": 0.5, "y": 0.95 }
+"anchor": { "x": 0.5, "y": 0.9 }
 ```
 
 - `(0, 0)` is the top-left of the sprite rectangle and `(1, 1)` is the
-  bottom-right. The default is bottom-centre lifted 5% of the sprite's height
+  bottom-right. The default is bottom-centre lifted 10% of the sprite's height
   above the very bottom; placed units/towers keep their `{ "x": 0.5, "y": 1.0 }`
   default.
 - The anchor is the mob's logical path point (`e.x` / `e.y`). Movement,

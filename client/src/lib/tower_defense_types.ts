@@ -67,7 +67,7 @@ export interface MobConfig {
   image_url?: string;
   /**
    * Optional normalized sprite anchor. `(0, 0)` is the top-left and
-   * `(1, 1)` is the bottom-right. Defaults to `{ x: 0.5, y: 0.95 }`.
+   * `(1, 1)` is the bottom-right. Defaults to `{ x: 0.5, y: 0.9 }`.
    */
   anchor?: { x: number; y: number };
   reward_gold?: number;

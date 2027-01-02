@@ -7,7 +7,7 @@
  * and rotates/reflected them around that centre, so mob sprites are transparently
  * padded to place the anchor at the image centre before installation.
  *
- * The mob default is `{ x: 0.5, y: 0.95 }` (bottom-centre, 5% up from the
+ * The mob default is `{ x: 0.5, y: 0.9 }` (bottom-centre, 10% up from the
  * bottom). This is intentionally separate from the piece default `{0.5, 1.0}`.
  */
 
@@ -34,10 +34,10 @@ export interface mob_anchor_geometry {
   anchor: piece_anchor;
 }
 
-export const DEFAULT_MOB_ANCHOR: piece_anchor = { x: 0.5, y: 0.95 };
+export const DEFAULT_MOB_ANCHOR: piece_anchor = { x: 0.5, y: 0.9 };
 
 /**
- * Returns the configured mob anchor, or the 5%-up bottom-centre default.
+ * Returns the configured mob anchor, or the 10%-up bottom-centre default.
  *
  * @param mob - Mob config that may carry an optional normalized anchor.
  * @returns Normalized anchor coordinates.

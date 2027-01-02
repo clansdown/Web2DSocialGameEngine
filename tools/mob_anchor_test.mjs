@@ -57,7 +57,7 @@ try {
     compute_mob_anchor_geometry
   } = await import(pathToFileURL(bundle_path).href);
 
-  assert.deepEqual(DEFAULT_MOB_ANCHOR, { x: 0.5, y: 0.95 });
+  assert.deepEqual(DEFAULT_MOB_ANCHOR, { x: 0.5, y: 0.9 });
   assert.deepEqual(resolve_mob_anchor({}), DEFAULT_MOB_ANCHOR);
   assert.deepEqual(
     resolve_mob_anchor({ anchor: { x: Number.NaN, y: 0.5 } }),
@@ -75,15 +75,15 @@ try {
     'explicit anchor is preserved'
   );
 
-  // Default: bottom-centre 5% up. The raw image sits at the canvas top-left
+  // Default: bottom-centre 10% up. The raw image sits at the canvas top-left
   // and the padded canvas extends below it so the anchor is the centre.
   const default_geometry = compute_mob_anchor_geometry(100, 80, 40, 30, DEFAULT_MOB_ANCHOR);
   assert.equal(default_geometry.source_padded_width, 100);
-  assert.equal(default_geometry.source_padded_height, 152);
+  assert.equal(default_geometry.source_padded_height, 144);
   assert.equal(default_geometry.source_draw_x, 0);
   assert.equal(default_geometry.source_draw_y, 0);
   assert.ok(Math.abs(default_geometry.padded_display_width - 40) < 1e-9);
-  assert.ok(Math.abs(default_geometry.padded_display_height - 57) < 1e-9);
+  assert.ok(Math.abs(default_geometry.padded_display_height - 54) < 1e-9);
 
   // Anchor maps to the padded source image centre.
   const assert_anchor_centred = (geometry, raw_width, raw_height, anchor) => {
@@ -130,7 +130,7 @@ try {
   assert.equal(asymmetric.source_draw_y, 0);
 
   // Degenerate inputs fall back to safe geometry rather than NaN/zero sizes.
-  const degenerate = compute_mob_anchor_geometry(0, -1, 0, 0, { x: 0.5, y: 0.95 });
+  const degenerate = compute_mob_anchor_geometry(0, -1, 0, 0, { x: 0.5, y: 0.9 });
   assert.ok(Number.isFinite(degenerate.padded_display_width));
   assert.ok(Number.isFinite(degenerate.padded_display_height));
   assert.ok(degenerate.source_padded_width >= 1);
